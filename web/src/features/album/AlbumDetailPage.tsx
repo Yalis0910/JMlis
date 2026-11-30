@@ -379,7 +379,7 @@ export function AlbumDetailPage() {
                     type="button"
                     onClick={() => {
                       const folders = favFoldersMeta?.folders || [];
-                      if (!album.is_favorite && folders.length > 0) {
+                      if (folders.length > 0) {
                         setFavSheetOpen(true);
                       } else {
                         favMutation.mutate({ isFav: album.is_favorite });
@@ -733,27 +733,45 @@ export function AlbumDetailPage() {
         </div>
       </BottomSheet>
 
-      {/* 选夹收藏 Sheet */}
-      <BottomSheet open={favSheetOpen} onClose={() => setFavSheetOpen(false)} title="选择收藏夹">
-        <InsetGroup>
-          <InsetRow
-            label="默认收藏夹"
-            sublabel="不指定分类直接收藏"
-            icon={<FolderHeart className="w-4 h-4" />}
-            isLast={(favFoldersMeta?.folders?.length || 0) === 0}
-            onClick={() => favMutation.mutate({ isFav: false, folderId: '0' })}
-          />
-          {(favFoldersMeta?.folders || []).map((f, idx, arr) => (
+      {/* 选夹收藏 / 管理收藏 Sheet */}
+      <BottomSheet
+        open={favSheetOpen}
+        onClose={() => setFavSheetOpen(false)}
+        title={album.is_favorite ? '管理云端收藏夹' : '选择收藏夹'}
+      >
+        <div className="space-y-3">
+          <InsetGroup title={album.is_favorite ? '添加到指定云端文件夹' : undefined}>
             <InsetRow
-              key={f.folder_id}
-              label={f.name}
-              sublabel={`收藏夹 #${f.folder_id}`}
+              label="默认收藏夹"
+              sublabel="不指定分类直接收藏"
               icon={<FolderHeart className="w-4 h-4" />}
-              isLast={idx === arr.length - 1}
-              onClick={() => favMutation.mutate({ isFav: false, folderId: f.folder_id })}
+              isLast={(favFoldersMeta?.folders?.length || 0) === 0}
+              onClick={() => favMutation.mutate({ isFav: false, folderId: '0' })}
             />
-          ))}
-        </InsetGroup>
+            {(favFoldersMeta?.folders || []).map((f, idx, arr) => (
+              <InsetRow
+                key={f.folder_id}
+                label={f.name}
+                sublabel={`收藏夹 #${f.folder_id}`}
+                icon={<FolderHeart className="w-4 h-4" />}
+                isLast={idx === arr.length - 1}
+                onClick={() => favMutation.mutate({ isFav: false, folderId: f.folder_id })}
+              />
+            ))}
+          </InsetGroup>
+          {album.is_favorite && (
+            <InsetGroup>
+              <InsetRow
+                label="取消收藏本作品"
+                sublabel="从云端收藏列表中移除"
+                destructive
+                isLast
+                icon={<Trash2 className="w-4 h-4" />}
+                onClick={() => favMutation.mutate({ isFav: true })}
+              />
+            </InsetGroup>
+          )}
+        </div>
       </BottomSheet>
 
       {/* 完整评论区 Sheet */}

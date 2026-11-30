@@ -319,9 +319,14 @@ class LanServerSource implements ComicDataSource {
   }
 
   @override
-  Future<Uint8List> fetchChapterImageBytes(ChapterImageItem item) async {
+  Future<Uint8List> fetchChapterImageBytes(
+    ChapterImageItem item, {
+    CancelToken? cancelToken,
+    bool fastDecode = false,
+  }) async {
     final resp = await _dio.get<List<int>>(
       item.url,
+      cancelToken: cancelToken,
       options: Options(responseType: ResponseType.bytes),
     );
     return Uint8List.fromList(resp.data ?? const []);

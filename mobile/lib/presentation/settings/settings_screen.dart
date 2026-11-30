@@ -2,12 +2,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/app_proxy.dart';
+import '../../core/network/app_updater.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
+import 'update_sheet.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -91,11 +93,58 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  Future<void> _checkUpdates() async {
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    try {
+      final info = await ctrl.checkForUpdates(silent: false);
+      if (!mounted || info == null) return;
+      if (info.hasUpdate) {
+        await showAppUpdateSheet(
+          context,
+          release: info,
+          onIgnoreVersion: (tag) => ctrl.ignoreUpdateVersion(tag),
+        );
+      } else {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('已是最新版本'),
+            content: Text('当前版本 v$kAppVersion 已是最新（远端最新：${info.tagName}）。'),
+            actions: [
+              CupertinoDialogAction(
+                child: const Text('好'),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('检查更新失败'),
+          content: Text('$e'.replaceFirst('Exception: ', '')),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('好'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(hybridControllerProvider);
+    final settings = ref.watch(hybridControllerProvider.select((s) => s.settings));
+    final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
+    final probing = ref.watch(hybridControllerProvider.select((s) => s.probing));
+    final acc = ref.watch(hybridControllerProvider.select((s) => s.account));
+    final state = HybridState(settings: settings, activeMode: activeMode, probing: probing, account: acc);
     final ctrl = ref.read(hybridControllerProvider.notifier);
-    final acc = state.account;
 
     ref.listen<HybridSettings>(
       hybridControllerProvider.select((s) => s.settings),
@@ -767,12 +816,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         Container(height: 0.7, color: LiquidTokens.separator(context)),
                         CupertinoListTile(
+                          title: const Text('启动时自动检查更新'),
+                          subtitle: const Text('自动检索 GitHub Releases 最新版本并提示更新'),
+                          trailing: CupertinoSwitch(
+                            value: state.settings.autoCheckUpdates,
+                            onChanged: (enabled) => ctrl.updateSettings(
+                              state.settings.copyWith(autoCheckUpdates: enabled),
+                            ),
+                          ),
+                        ),
+                        Container(height: 0.7, color: LiquidTokens.separator(context)),
+                        CupertinoListTile(
+                          title: const Text('检查应用更新'),
+                          subtitle: Text(
+                            state.checkingUpdate
+                                ? '正在检索 GitHub Releases...'
+                                : (state.latestRelease?.hasUpdate == true
+                                    ? '发现新版本 ${state.latestRelease!.tagName}，点击下载并安装'
+                                    : '从 GitHub Releases 检查并下载新版 APK'),
+                          ),
+                          trailing: state.checkingUpdate
+                              ? const CupertinoActivityIndicator()
+                              : (state.latestRelease?.hasUpdate == true
+                                  ? Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: CupertinoColors.systemRed,
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: const Text(
+                                        '新版本',
+                                        style: TextStyle(
+                                          color: CupertinoColors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    )
+                                  : const CupertinoListTileChevron()),
+                          onTap: state.checkingUpdate ? null : _checkUpdates,
+                        ),
+                        Container(height: 0.7, color: LiquidTokens.separator(context)),
+                        CupertinoListTile(
                           leading: ClipRRect(
                             borderRadius: BorderRadius.circular(10),
                             child: Image.asset('assets/icon/app_icon.png', width: 28, height: 28),
                           ),
                           title: const Text('JMlis'),
-                          subtitle: const Text('v2.1.0 · Liquid Glass 跨平台漫画阅读器'),
+                          subtitle: const Text('v$kAppVersion · Liquid Glass 跨平台漫画阅读器'),
                         ),
                       ],
                     ),

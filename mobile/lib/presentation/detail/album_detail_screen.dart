@@ -99,6 +99,31 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     }
   }
 
+  Future<String?> _pickCloudFolder(List<FavoriteFolder> folders, {String title = '选择云端收藏夹'}) {
+    return showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(title),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, '0'),
+            child: const Text('默认收藏夹 (全部)'),
+          ),
+          for (final f in folders)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, f.folderId),
+              child: Text(f.name),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          isDestructiveAction: true,
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleFavorite() async {
     if (_favBusy) return;
     final hybrid = ref.read(hybridControllerProvider);
@@ -110,42 +135,59 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     setState(() => _favBusy = true);
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      final favPage = await src.getFavorites(page: 1).catchError((_) => const FavoritePageResult());
+      if (!mounted) return;
+
       if (_isFavorite) {
-        await src.removeFavorite(widget.albumId);
-        if (mounted) setState(() => _isFavorite = false);
-      } else {
-        var folderId = '0';
-        if (src.supportsWebOnlyFilters) {
-          final favPage = await src.getFavorites(page: 1).catchError((_) => const FavoritePageResult());
-          if (favPage.folders.isNotEmpty && mounted) {
-            final chosen = await showCupertinoModalPopup<String>(
-              context: context,
-              builder: (ctx) => CupertinoActionSheet(
-                title: const Text('选择收藏夹'),
-                actions: [
-                  CupertinoActionSheetAction(
-                    onPressed: () => Navigator.pop(ctx, '0'),
-                    child: const Text('默认收藏夹'),
-                  ),
-                  for (final f in favPage.folders)
-                    CupertinoActionSheetAction(
-                      onPressed: () => Navigator.pop(ctx, f.folderId),
-                      child: Text(f.name),
-                    ),
-                ],
-                cancelButton: CupertinoActionSheetAction(
-                  isDestructiveAction: true,
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('取消'),
+        if (favPage.folders.isNotEmpty) {
+          final action = await showCupertinoModalPopup<String>(
+            context: context,
+            builder: (ctx) => CupertinoActionSheet(
+              title: const Text('管理云端收藏'),
+              actions: [
+                CupertinoActionSheetAction(
+                  onPressed: () => Navigator.pop(ctx, 'move'),
+                  child: const Text('添加到其他云端文件夹'),
                 ),
+                CupertinoActionSheetAction(
+                  isDestructiveAction: true,
+                  onPressed: () => Navigator.pop(ctx, 'remove'),
+                  child: const Text('取消收藏'),
+                ),
+              ],
+              cancelButton: CupertinoActionSheetAction(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('关闭'),
               ),
-            );
+            ),
+          );
+          if (action == null) {
+            if (mounted) setState(() => _favBusy = false);
+            return;
+          }
+          if (action == 'move') {
+            if (!mounted) return;
+            final chosen = await _pickCloudFolder(favPage.folders, title: '选择目标云端文件夹');
             if (chosen == null) {
               if (mounted) setState(() => _favBusy = false);
               return;
             }
-            folderId = chosen;
+            await src.addFavorite(widget.albumId, folderId: chosen);
+            if (mounted) setState(() => _isFavorite = true);
+            return;
           }
+        }
+        await src.removeFavorite(widget.albumId);
+        if (mounted) setState(() => _isFavorite = false);
+      } else {
+        var folderId = '0';
+        if (favPage.folders.isNotEmpty && mounted) {
+          final chosen = await _pickCloudFolder(favPage.folders);
+          if (chosen == null) {
+            if (mounted) setState(() => _favBusy = false);
+            return;
+          }
+          folderId = chosen;
         }
         await src.addFavorite(widget.albumId, folderId: folderId);
         if (mounted) setState(() => _isFavorite = true);
@@ -265,24 +307,11 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<void> _openLocalShelfPicker(ComicDetail d) async {
-    final hybrid = ref.read(hybridControllerProvider);
-    if (hybrid.activeMode != ActiveMode.lanServer) {
-      showCupertinoDialog(
-        context: context,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: const Text('仅局域网模式支持本地书单'),
-          content: const Text('当前处于直连模式，请连接局域网服务端后再将作品加入本地书单。'),
-          actions: [CupertinoDialogAction(child: const Text('知道了'), onPressed: () => Navigator.pop(ctx))],
-        ),
-      );
-      return;
-    }
-
-    final lan = ref.read(hybridControllerProvider.notifier).lanSource;
+    final ctrl = ref.read(hybridControllerProvider.notifier);
     try {
       final results = await Future.wait([
-        lan.listShelves(),
-        lan.listAlbumShelves(d.albumId),
+        ctrl.listShelves(),
+        ctrl.listAlbumShelves(d.albumId),
       ]);
       var shelves = results[0] as List<LocalShelfModel>;
       var joined = (results[1] as List<String>).toSet();
@@ -293,29 +322,29 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSheetState) {
             Future<void> createAndAdd() async {
-              final ctrl = TextEditingController();
+              final textCtrl = TextEditingController();
               final name = await showCupertinoDialog<String>(
                 context: ctx,
                 builder: (dctx) => CupertinoAlertDialog(
                   title: const Text('新建本地书单'),
                   content: Padding(
                     padding: const EdgeInsets.only(top: 10),
-                    child: CupertinoTextField(controller: ctrl, placeholder: '输入书单名称'),
+                    child: CupertinoTextField(controller: textCtrl, placeholder: '输入书单名称'),
                   ),
                   actions: [
                     CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(dctx)),
                     CupertinoDialogAction(
                       isDefaultAction: true,
-                      onPressed: () => Navigator.pop(dctx, ctrl.text.trim()),
+                      onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
                       child: const Text('创建并加入'),
                     ),
                   ],
                 ),
               );
-              ctrl.dispose();
+              textCtrl.dispose();
               if (name == null || name.isEmpty) return;
-              final created = await lan.saveShelf(name);
-              await lan.addShelfItem(
+              final created = await ctrl.saveShelf(name);
+              await ctrl.addShelfItem(
                 created.shelfId,
                 albumId: d.albumId,
                 title: d.title,
@@ -323,9 +352,65 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 coverUrl: d.coverUrl,
                 tags: d.tags,
               );
-              shelves = await lan.listShelves();
+              shelves = await ctrl.listShelves();
               joined.add(created.shelfId);
               if (ctx.mounted) setSheetState(() {});
+            }
+
+            Future<void> manageShelf(LocalShelfModel s) async {
+              final action = await showCupertinoModalPopup<String>(
+                context: ctx,
+                builder: (actx) => CupertinoActionSheet(
+                  title: Text(s.name),
+                  actions: [
+                    CupertinoActionSheetAction(
+                      onPressed: () => Navigator.pop(actx, 'rename'),
+                      child: const Text('重命名文件夹'),
+                    ),
+                    CupertinoActionSheetAction(
+                      isDestructiveAction: true,
+                      onPressed: () => Navigator.pop(actx, 'delete'),
+                      child: const Text('删除文件夹'),
+                    ),
+                  ],
+                  cancelButton: CupertinoActionSheetAction(
+                    onPressed: () => Navigator.pop(actx),
+                    child: const Text('取消'),
+                  ),
+                ),
+              );
+              if (action == 'rename' && ctx.mounted) {
+                final textCtrl = TextEditingController(text: s.name);
+                final nextName = await showCupertinoDialog<String>(
+                  context: ctx,
+                  builder: (dctx) => CupertinoAlertDialog(
+                    title: const Text('重命名本地书单'),
+                    content: Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: CupertinoTextField(controller: textCtrl, placeholder: '输入新名称'),
+                    ),
+                    actions: [
+                      CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(dctx)),
+                      CupertinoDialogAction(
+                        isDefaultAction: true,
+                        onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
+                        child: const Text('保存'),
+                      ),
+                    ],
+                  ),
+                );
+                textCtrl.dispose();
+                if (nextName != null && nextName.isNotEmpty && nextName != s.name) {
+                  await ctrl.saveShelf(nextName, shelfId: s.shelfId);
+                  shelves = await ctrl.listShelves();
+                  if (ctx.mounted) setSheetState(() {});
+                }
+              } else if (action == 'delete' && ctx.mounted) {
+                await ctrl.deleteShelf(s.shelfId);
+                joined.remove(s.shelfId);
+                shelves = await ctrl.listShelves();
+                if (ctx.mounted) setSheetState(() {});
+              }
             }
 
             return ClipRRect(
@@ -372,16 +457,31 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       return CupertinoListTile(
                                         title: Text(s.name),
                                         subtitle: Text('${s.itemCount} 部作品'),
-                                        trailing: Icon(
-                                          active ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                                          color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.muted(ctx),
+                                        trailing: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              active ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
+                                              color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.muted(ctx),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            CupertinoButton(
+                                              padding: const EdgeInsets.all(4),
+                                              onPressed: () => manageShelf(s),
+                                              child: Icon(
+                                                CupertinoIcons.ellipsis,
+                                                size: 18,
+                                                color: LiquidTokens.muted(ctx),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                         onTap: () async {
                                           if (active) {
-                                            await lan.removeShelfItem(s.shelfId, d.albumId);
+                                            await ctrl.removeShelfItem(s.shelfId, d.albumId);
                                             joined.remove(s.shelfId);
                                           } else {
-                                            await lan.addShelfItem(
+                                            await ctrl.addShelfItem(
                                               s.shelfId,
                                               albumId: d.albumId,
                                               title: d.title,
@@ -391,6 +491,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                             );
                                             joined.add(s.shelfId);
                                           }
+                                          shelves = await ctrl.listShelves();
                                           if (ctx.mounted) setSheetState(() {});
                                         },
                                       );
@@ -1245,9 +1346,10 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final d = _detail;
-    final hybrid = ref.watch(hybridControllerProvider);
+    final history = ref.watch(hybridControllerProvider.select((s) => s.history));
+    final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
     HistoryRecord? historyMatch;
-    for (final h in hybrid.history) {
+    for (final h in history) {
       if (h.albumId == widget.albumId) {
         historyMatch = h;
         break;
@@ -1289,7 +1391,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                _buildHeroBanner(context, d, hybrid.settings.showCovers),
+                                _buildHeroBanner(context, d, showCovers),
                                 const SizedBox(height: 14),
                                 LiquidSegmentedPill<_DetailTab>(
                                   value: _activeTab,

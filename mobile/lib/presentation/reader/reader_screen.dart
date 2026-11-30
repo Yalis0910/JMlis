@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,6 +12,31 @@ import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/liquid_glass.dart';
+
+class _AsyncSemaphore {
+  final int maxConcurrent;
+  int _active = 0;
+  final Queue<Completer<void>> _waiters = Queue();
+
+  _AsyncSemaphore(this.maxConcurrent);
+
+  Future<T> run<T>(Future<T> Function() task) async {
+    if (_active >= maxConcurrent) {
+      final c = Completer<void>();
+      _waiters.add(c);
+      await c.future;
+    }
+    _active++;
+    try {
+      return await task();
+    } finally {
+      _active--;
+      if (_waiters.isNotEmpty) {
+        _waiters.removeFirst().complete();
+      }
+    }
+  }
+}
 
 class ReaderScreen extends ConsumerStatefulWidget {
   final String albumId;
@@ -37,10 +63,13 @@ class ReaderScreen extends ConsumerStatefulWidget {
 }
 
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
-  static const int _maxMemCachePages = 30;
+  static const int _maxMemCachePages = 12;
 
   final ScrollController _scrollCtrl = ScrollController();
   late PageController _pageCtrl;
+  final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(0);
+  final _AsyncSemaphore _fetchSemaphore = _AsyncSemaphore(2);
+  CancelToken _chapterCancelToken = CancelToken();
 
   late String _photoId;
   List<ComicEpisode> _episodes = const [];
@@ -48,9 +77,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final Map<String, List<ChapterImageItem>> _chapterImagesCache = {};
   final LinkedHashMap<String, Uint8List> _memCache = LinkedHashMap();
   final Map<String, Future<Uint8List>> _inFlight = {};
+  final Map<int, double> _pageAspectRatios = {};
 
   bool _loading = true;
+  String? _loadError;
   bool _hudVisible = true;
+  bool _hudMounted = true;
+  Timer? _hudUnmountTimer;
   bool _epReverse = false;
   MobileReaderMode _mode = MobileReaderMode.vertical;
   int _currentPage = 0;
@@ -66,6 +99,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _photoId = widget.photoId;
     _episodes = widget.initialEpisodes;
     _currentPage = widget.initialPage;
+    _pageNotifier.value = widget.initialPage;
     _mode = ref.read(hybridControllerProvider).settings.readerMode;
     _pageCtrl = PageController(initialPage: widget.initialPage);
     _scrollCtrl.addListener(_onVerticalScroll);
@@ -82,10 +116,41 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _historyDebounce?.cancel();
     _flushHistorySave(deferred: true);
     _bannerTimer?.cancel();
+    _hudUnmountTimer?.cancel();
+    if (!_chapterCancelToken.isCancelled) {
+      _chapterCancelToken.cancel('reader disposed');
+    }
+    _memCache.clear();
+    _inFlight.clear();
+    _pageAspectRatios.clear();
+    final imgCache = PaintingBinding.instance.imageCache;
+    imgCache.clearLiveImages();
+    if (imgCache.currentSizeBytes > 32 * 1024 * 1024) {
+      imgCache.clear();
+    }
     _scrollCtrl.removeListener(_onVerticalScroll);
     _scrollCtrl.dispose();
     _pageCtrl.dispose();
+    _pageNotifier.dispose();
     super.dispose();
+  }
+
+  void _toggleHud() {
+    _hudUnmountTimer?.cancel();
+    final next = !_hudVisible;
+    if (next) {
+      setState(() {
+        _hudMounted = true;
+        _hudVisible = true;
+      });
+    } else {
+      setState(() => _hudVisible = false);
+      _hudUnmountTimer = Timer(const Duration(milliseconds: 460), () {
+        if (mounted && !_hudVisible) {
+          setState(() => _hudMounted = false);
+        }
+      });
+    }
   }
 
   int get _currentEpisodeIndex => _episodes.indexWhere((e) => e.photoId == _photoId);
@@ -128,11 +193,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   Future<List<ChapterImageItem>> _fetchChapterImageList(String targetPhotoId) async {
     final cached = _chapterImagesCache[targetPhotoId];
-    if (cached != null) return cached;
+    if (cached != null && cached.isNotEmpty) return cached;
     final ctrl = ref.read(hybridControllerProvider.notifier);
     List<ChapterImageItem> list;
     if (widget.source == 'local') {
-      list = await ctrl.lanSource.getLocalChapterImages(widget.albumId, targetPhotoId);
+      try {
+        list = await ctrl.lanSource.getLocalChapterImages(widget.albumId, targetPhotoId);
+      } catch (_) {
+        try {
+          list = await ctrl.activeSource.getChapterImages(targetPhotoId);
+        } catch (e) {
+          final offlineList = await ctrl.listOfflineChapterImages(targetPhotoId);
+          if (offlineList.isEmpty) rethrow;
+          list = offlineList;
+        }
+      }
     } else {
       try {
         list = await ctrl.activeSource.getChapterImages(targetPhotoId);
@@ -142,28 +217,41 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         list = offlineList;
       }
     }
-    _chapterImagesCache[targetPhotoId] = list;
+    if (list.isNotEmpty) {
+      _chapterImagesCache[targetPhotoId] = list;
+    }
     return list;
   }
 
   Future<void> _loadChapter({String? targetPhotoId}) async {
     final pid = targetPhotoId ?? _photoId;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
     try {
       final list = await _fetchChapterImageList(pid);
       if (mounted && pid == _photoId) {
-        final safePage = list.isEmpty ? 0 : _currentPage.clamp(0, list.length - 1);
+        if (list.isEmpty) {
+          setState(() {
+            _images = const [];
+            _loading = false;
+            _loadError = '未获取到章节图片，请检查网络或切换线路后重试';
+          });
+          return;
+        }
+        final safePage = _currentPage.clamp(0, list.length - 1);
+        _currentPage = safePage;
+        _pageNotifier.value = safePage;
         setState(() {
           _images = list;
-          _currentPage = safePage;
           _loading = false;
+          _loadError = null;
         });
         _schedulePreload(safePage);
-        if (list.isNotEmpty) {
-          // Record chapter entry immediately even if the user exits on page 1.
-          _hasPendingHistory = true;
-          _flushHistorySave();
-        }
+        // Record chapter entry immediately even if the user exits on page 1.
+        _hasPendingHistory = true;
+        _flushHistorySave();
         if (safePage > 0) {
           if (_mode == MobileReaderMode.vertical) {
             _suppressVerticalScrollSync = true;
@@ -185,8 +273,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           }
         }
       }
-    } catch (_) {
-      if (mounted && pid == _photoId) setState(() => _loading = false);
+    } catch (e) {
+      if (mounted && pid == _photoId) {
+        setState(() {
+          _loading = false;
+          _loadError = '$e'.replaceFirst('Exception: ', '');
+        });
+      }
     }
   }
 
@@ -210,18 +303,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final existing = _inFlight[key];
     if (existing != null) return existing;
 
-    final future = () async {
+    final token = _chapterCancelToken;
+    final future = _fetchSemaphore.run(() async {
+      if (!mounted || token.isCancelled || pid != _photoId) {
+        return Uint8List(0);
+      }
+      final memReHit = _memCache[key];
+      if (memReHit != null) return memReHit;
+
       final ctrl = ref.read(hybridControllerProvider.notifier);
       final cachedFile = await ctrl.getCachedPageFile(pid, item.index);
       if (cachedFile != null) {
         final bytes = await cachedFile.readAsBytes();
-        _putMemCache(key, bytes);
+        if (mounted && pid == _photoId) _putMemCache(key, bytes);
         return bytes;
       }
-      final bytes = await ctrl.activeSource.fetchChapterImageBytes(item);
-      _putMemCache(key, bytes);
+      if (token.isCancelled || pid != _photoId) {
+        return Uint8List(0);
+      }
+      final bytes = await ctrl.activeSource.fetchChapterImageBytes(
+        item,
+        cancelToken: token,
+        fastDecode: true,
+      );
+      if (mounted && pid == _photoId && bytes.isNotEmpty) {
+        _putMemCache(key, bytes);
+      }
       return bytes;
-    }();
+    });
 
     _inFlight[key] = future;
     future.whenComplete(() => _inFlight.remove(key));
@@ -288,7 +397,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void _onPageChanged(int idx) {
     final clamped = idx.clamp(0, _images.isEmpty ? 0 : _images.length - 1);
     if (_currentPage == clamped) return;
-    setState(() => _currentPage = clamped);
+    _currentPage = clamped;
+    _pageNotifier.value = clamped;
     _schedulePreload(clamped);
 
     _hasPendingHistory = true;
@@ -341,16 +451,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (target.photoId == _photoId) return;
     _historyDebounce?.cancel();
     _flushHistorySave();
+    if (!_chapterCancelToken.isCancelled) {
+      _chapterCancelToken.cancel('chapter switched');
+    }
+    _chapterCancelToken = CancelToken();
+    _inFlight.clear();
+    _pageAspectRatios.clear();
     _suppressVerticalScrollSync = false;
     if (_mode != MobileReaderMode.vertical) {
       final oldCtrl = _pageCtrl;
       _pageCtrl = PageController(initialPage: 0);
       WidgetsBinding.instance.addPostFrameCallback((_) => oldCtrl.dispose());
     }
+    _currentPage = 0;
+    _pageNotifier.value = 0;
     setState(() {
       _photoId = target.photoId;
-      _currentPage = 0;
       _images = const [];
+      _loadError = null;
     });
     if (_scrollCtrl.hasClients) {
       _scrollCtrl.jumpTo(0);
@@ -455,7 +573,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _handleStageTapUp(TapUpDetails details, double width) {
     if (_mode == MobileReaderMode.vertical || _images.isEmpty || _loading) {
-      setState(() => _hudVisible = !_hudVisible);
+      _toggleHud();
       return;
     }
     final settings = ref.read(hybridControllerProvider).settings;
@@ -467,7 +585,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     } else if (ratio > 0.70) {
       _stepPage(isRtl ? -1 : 1);
     } else {
-      setState(() => _hudVisible = !_hudVisible);
+      _toggleHud();
     }
   }
 
@@ -798,152 +916,216 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final topPad = MediaQuery.of(context).padding.top;
-    final bottomPad = MediaQuery.of(context).padding.bottom;
-    final hybrid = ref.watch(hybridControllerProvider);
-    final settings = hybrid.settings;
+    ref.listen<ActiveMode>(
+      hybridControllerProvider.select((s) => s.activeMode),
+      (prev, next) {
+        if (prev != null && prev != next && _images.isEmpty && !_loading) {
+          _loadChapter();
+          if (_episodes.isEmpty) _loadEpisodes();
+        }
+      },
+    );
+
+    final mq = MediaQuery.of(context);
+    final topPad = mq.padding.top;
+    final bottomPad = mq.padding.bottom;
+    final stageWidth = mq.size.width;
+    final dpr = mq.devicePixelRatio;
+    final verticalCacheWidth = (stageWidth * dpr).round().clamp(480, 1600);
+    final pagedCacheWidth = (stageWidth * dpr * 1.25).round().clamp(720, 2048);
+
+    final settings = ref.watch(hybridControllerProvider.select((s) => s.settings));
+    final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
     final curEp = _currentEpisode;
     final prevEp = _prevEpisode;
     final nextEp = _nextEpisode;
-    final isLastPage = _images.isNotEmpty && _currentPage >= _images.length - 1;
-    final curBookmarkId = '${widget.source}:${widget.albumId}:$_photoId:$_currentPage';
-    final isBookmarked = hybrid.bookmarks.any((b) => b.bookmarkId == curBookmarkId && !b.deleted);
     final doubleSpreads = _mode == MobileReaderMode.doublePage ? _computeDoubleSpreads(settings) : const <List<int>>[];
 
     return CupertinoPageScaffold(
       backgroundColor: const Color(0xFF080D10),
       child: Stack(
         children: [
-          GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTapUp: (details) => _handleStageTapUp(details, MediaQuery.sizeOf(context).width),
-            child: _loading
-                ? const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white))
-                : _mode == MobileReaderMode.vertical
-                    ? Listener(
-                        onPointerDown: (_) => _suppressVerticalScrollSync = false,
-                        onPointerSignal: (_) => _suppressVerticalScrollSync = false,
-                        child: ListView.builder(
-                          controller: _scrollCtrl,
-                          cacheExtent: 1200,
-                          physics: const BouncingScrollPhysics(),
-                          itemCount: _images.length + (nextEp != null ? 1 : 0),
-                          itemBuilder: (ctx, idx) {
-                            if (idx >= _images.length && nextEp != null) {
-                              return Padding(
-                                padding: const EdgeInsets.fromLTRB(24, 24, 24, 120),
-                                child: LiquidSpringControl(
-                                  onTap: () => _switchChapter(nextEp),
-                                  child: Container(
-                                    height: 50,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: LiquidTokens.lightSaltMist,
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      '继续阅读下一话：第 ${nextEp.index} 话 ${nextEp.name}'.trim(),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: LiquidTokens.lightInk,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
+          RepaintBoundary(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTapUp: (details) => _handleStageTapUp(details, stageWidth),
+              child: _loading
+                  ? const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white))
+                  : (_loadError != null || _images.isEmpty)
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 28),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  CupertinoIcons.exclamationmark_circle,
+                                  size: 40,
+                                  color: CupertinoColors.white.withValues(alpha: 0.65),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _loadError ?? '未能加载章节图片',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: CupertinoColors.white.withValues(alpha: 0.85),
+                                    fontSize: 14,
                                   ),
                                 ),
-                              );
-                            }
-                            final item = _images[idx];
-                            return _ReaderPageImage(
-                              key: ValueKey('${_photoId}_${item.index}'),
-                              fit: BoxFit.fitWidth,
-                              loader: () => _loadPageBytesFor(_photoId, item),
-                            );
-                          },
-                        ),
-                      )
-                    : _mode == MobileReaderMode.doublePage
-                        ? PageView.builder(
-                            key: ValueKey('pv_double_${_photoId}_${settings.doublePageRtl}_${settings.doublePageCoverOffset}'),
-                            controller: _pageCtrl,
-                            reverse: settings.doublePageRtl,
-                            itemCount: doubleSpreads.length,
-                            onPageChanged: (spreadIdx) {
-                              if (spreadIdx >= 0 && spreadIdx < doubleSpreads.length) {
-                                _onPageChanged(doubleSpreads[spreadIdx].first);
-                              }
-                            },
-                            itemBuilder: (ctx, spreadIdx) {
-                              final indices = doubleSpreads[spreadIdx];
-                              final ordered = settings.doublePageRtl ? indices.reversed.toList() : indices;
-                              return InteractiveViewer(
-                                minScale: 1.0,
-                                maxScale: 4.0,
-                                child: SizedBox.expand(
-                                  child: Row(
-                                    children: [
-                                      for (final pIdx in ordered)
-                                        Expanded(
-                                          child: _ReaderPageImage(
-                                            key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
-                                            fit: BoxFit.contain,
-                                            loader: () => _loadPageBytesFor(_photoId, _images[pIdx]),
+                                const SizedBox(height: 16),
+                                CupertinoButton(
+                                  color: LiquidTokens.lightScene,
+                                  borderRadius: BorderRadius.circular(999),
+                                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+                                  onPressed: () {
+                                    _chapterImagesCache.remove(_photoId);
+                                    _loadChapter();
+                                  },
+                                  child: const Text('重新加载', style: TextStyle(color: CupertinoColors.white)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : _mode == MobileReaderMode.vertical
+                          ? Listener(
+                              onPointerDown: (_) => _suppressVerticalScrollSync = false,
+                              onPointerSignal: (_) => _suppressVerticalScrollSync = false,
+                              child: ListView.builder(
+                                controller: _scrollCtrl,
+                                cacheExtent: 600,
+                                physics: const BouncingScrollPhysics(),
+                                itemCount: _images.length + (nextEp != null ? 1 : 0),
+                                itemBuilder: (ctx, idx) {
+                                  if (idx >= _images.length && nextEp != null) {
+                                    return Padding(
+                                      padding: const EdgeInsets.fromLTRB(24, 24, 24, 120),
+                                      child: LiquidSpringControl(
+                                        onTap: () => _switchChapter(nextEp),
+                                        child: Container(
+                                          height: 50,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: LiquidTokens.lightSaltMist,
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            '继续阅读下一话：第 ${nextEp.index} 话 ${nextEp.name}'.trim(),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: LiquidTokens.lightInk,
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                            ),
                                           ),
                                         ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          )
-                        : PageView.builder(
-                        key: ValueKey('pv_${_photoId}_${_mode.name}'),
-                        controller: _pageCtrl,
-                        reverse: _mode == MobileReaderMode.singleRtl,
-                        itemCount: _images.length,
-                        onPageChanged: _onPageChanged,
-                        itemBuilder: (ctx, idx) {
-                          final item = _images[idx];
-                          return InteractiveViewer(
-                            minScale: 1.0,
-                            maxScale: 4.0,
-                            child: SizedBox.expand(
-                              child: _ReaderPageImage(
-                                key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
-                                fit: BoxFit.contain,
-                                loader: () => _loadPageBytesFor(_photoId, item),
+                                      ),
+                                    );
+                                  }
+                                  final item = _images[idx];
+                                  return _ReaderPageImage(
+                                    key: ValueKey('${_photoId}_${item.index}'),
+                                    fit: BoxFit.fitWidth,
+                                    cacheWidth: verticalCacheWidth,
+                                    knownAspectRatio: _pageAspectRatios[item.index],
+                                    onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
+                                    loader: () => _loadPageBytesFor(_photoId, item),
+                                  );
+                                },
                               ),
-                            ),
-                          );
-                        },
-                      ),
+                            )
+                          : _mode == MobileReaderMode.doublePage
+                              ? PageView.builder(
+                                  key: ValueKey('pv_double_${_photoId}_${settings.doublePageRtl}_${settings.doublePageCoverOffset}'),
+                                  controller: _pageCtrl,
+                                  reverse: settings.doublePageRtl,
+                                  itemCount: doubleSpreads.length,
+                                  onPageChanged: (spreadIdx) {
+                                    if (spreadIdx >= 0 && spreadIdx < doubleSpreads.length) {
+                                      _onPageChanged(doubleSpreads[spreadIdx].first);
+                                    }
+                                  },
+                                  itemBuilder: (ctx, spreadIdx) {
+                                    final indices = doubleSpreads[spreadIdx];
+                                    final ordered = settings.doublePageRtl ? indices.reversed.toList() : indices;
+                                    return InteractiveViewer(
+                                      minScale: 1.0,
+                                      maxScale: 4.0,
+                                      child: SizedBox.expand(
+                                        child: Row(
+                                          children: [
+                                            for (final pIdx in ordered)
+                                              Expanded(
+                                                child: _ReaderPageImage(
+                                                  key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
+                                                  fit: BoxFit.contain,
+                                                  cacheWidth: pagedCacheWidth,
+                                                  loader: () => _loadPageBytesFor(_photoId, _images[pIdx]),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                )
+                              : PageView.builder(
+                                  key: ValueKey('pv_${_photoId}_${_mode.name}'),
+                                  controller: _pageCtrl,
+                                  reverse: _mode == MobileReaderMode.singleRtl,
+                                  itemCount: _images.length,
+                                  onPageChanged: _onPageChanged,
+                                  itemBuilder: (ctx, idx) {
+                                    final item = _images[idx];
+                                    return InteractiveViewer(
+                                      minScale: 1.0,
+                                      maxScale: 4.0,
+                                      child: SizedBox.expand(
+                                        child: _ReaderPageImage(
+                                          key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
+                                          fit: BoxFit.contain,
+                                          cacheWidth: pagedCacheWidth,
+                                          loader: () => _loadPageBytesFor(_photoId, item),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+            ),
           ),
           // Floating shortcut to next chapter on last page in single-page mode
-          if (!_loading && _mode != MobileReaderMode.vertical && isLastPage && nextEp != null && !_hudVisible)
+          if (!_loading && _mode != MobileReaderMode.vertical && nextEp != null && !_hudVisible)
             Positioned(
               left: _mode == MobileReaderMode.singleRtl ? 16 : null,
               right: _mode == MobileReaderMode.singleRtl ? null : 16,
               bottom: (bottomPad > 0 ? bottomPad : 12) + 16,
-              child: LiquidSpringControl(
-                onTap: () => _switchChapter(nextEp),
-                child: LiquidGlassSurface(
-                  variant: LiquidGlassVariant.clear,
-                  onDarkScene: true,
-                  borderRadius: 999,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  child: Text(
-                    _mode == MobileReaderMode.singleRtl
-                        ? '← 下一话：第 ${nextEp.index} 话'
-                        : '下一话：第 ${nextEp.index} 话 →',
-                    style: const TextStyle(
-                      color: LiquidTokens.lightIce,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+              child: ValueListenableBuilder<int>(
+                valueListenable: _pageNotifier,
+                builder: (_, pageIdx, __) {
+                  final isLastPage = _images.isNotEmpty && pageIdx >= _images.length - 1;
+                  if (!isLastPage) return const SizedBox.shrink();
+                  return LiquidSpringControl(
+                    onTap: () => _switchChapter(nextEp),
+                    child: LiquidGlassSurface(
+                      variant: LiquidGlassVariant.clear,
+                      onDarkScene: true,
+                      blurSigma: 8,
+                      borderRadius: 999,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      child: Text(
+                        _mode == MobileReaderMode.singleRtl
+                            ? '← 下一话：第 ${nextEp.index} 话'
+                            : '下一话：第 ${nextEp.index} 话 →',
+                        style: const TextStyle(
+                          color: LiquidTokens.lightIce,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
             ),
           if (_modeBanner != null)
@@ -956,6 +1138,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   child: LiquidGlassSurface(
                     variant: LiquidGlassVariant.clear,
                     onDarkScene: true,
+                    blurSigma: 8,
                     borderRadius: 999,
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     child: Text(
@@ -972,71 +1155,129 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               ),
             ),
           // Floating Liquid Glass Top Capsule HUD
-          Positioned(
-            top: topPad + 10,
-            left: 14,
-            right: 14,
-            child: IgnorePointer(
-              ignoring: !_hudVisible,
-              child: AnimatedSlide(
-                offset: _hudVisible ? Offset.zero : const Offset(0, -1.6),
-                duration: LiquidTokens.releaseDuration,
-                curve: const Cubic(0.26, 1.32, 0.52, 1.0),
-                child: AnimatedOpacity(
-                  opacity: _hudVisible ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 220),
-                  child: LiquidGlassSurface(
-                    variant: LiquidGlassVariant.clear,
-                    onDarkScene: true,
-                    borderRadius: 999,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                    child: Row(
-                      children: [
-                        LiquidSpringControl(
-                          onTap: () => Navigator.of(context).pop(),
-                          child: Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: CupertinoColors.white.withValues(alpha: 0.14),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(CupertinoIcons.back, size: 18, color: CupertinoColors.white),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                widget.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: CupertinoColors.white,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
+          if (_hudMounted)
+            Positioned(
+              top: topPad + 10,
+              left: 14,
+              right: 14,
+              child: IgnorePointer(
+                ignoring: !_hudVisible,
+                child: AnimatedSlide(
+                  offset: _hudVisible ? Offset.zero : const Offset(0, -1.6),
+                  duration: LiquidTokens.releaseDuration,
+                  curve: const Cubic(0.26, 1.32, 0.52, 1.0),
+                  child: AnimatedOpacity(
+                    opacity: _hudVisible ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 220),
+                    child: LiquidGlassSurface(
+                      variant: LiquidGlassVariant.clear,
+                      onDarkScene: true,
+                      blurSigma: 8,
+                      borderRadius: 999,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      child: Row(
+                        children: [
+                          LiquidSpringControl(
+                            onTap: () => Navigator.of(context).pop(),
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: CupertinoColors.white.withValues(alpha: 0.14),
+                                shape: BoxShape.circle,
                               ),
-                              if (curEp != null)
+                              child: const Icon(CupertinoIcons.back, size: 18, color: CupertinoColors.white),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
                                 Text(
-                                  '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                  widget.title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: CupertinoColors.white.withValues(alpha: 0.72),
-                                    fontSize: 11,
+                                  style: const TextStyle(
+                                    color: CupertinoColors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                            ],
+                                if (curEp != null)
+                                  Text(
+                                    '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: CupertinoColors.white.withValues(alpha: 0.72),
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                        ),
-                        if (_episodes.isNotEmpty) ...[
+                          if (_episodes.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            LiquidSpringControl(
+                              onTap: _openChapterSheet,
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: CupertinoColors.white.withValues(alpha: 0.14),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  CupertinoIcons.list_bullet,
+                                  size: 17,
+                                  color: CupertinoColors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 6),
+                          ValueListenableBuilder<int>(
+                            valueListenable: _pageNotifier,
+                            builder: (_, pageIdx, __) {
+                              final curBookmarkId = '${widget.source}:${widget.albumId}:$_photoId:$pageIdx';
+                              final isBookmarked =
+                                  bookmarks.any((b) => b.bookmarkId == curBookmarkId && !b.deleted);
+                              return LiquidSpringControl(
+                                onTap: () {
+                                  ref.read(hybridControllerProvider.notifier).toggleBookmark(
+                                        albumId: widget.albumId,
+                                        photoId: _photoId,
+                                        source: widget.source,
+                                        title: widget.title,
+                                        chapterTitle: curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                        coverUrl: widget.coverUrl,
+                                        pageIndex: pageIdx,
+                                      );
+                                  _showModeBanner(isBookmarked ? '已移除本页书签' : '已收藏第 ${pageIdx + 1} 页书签');
+                                },
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: isBookmarked
+                                        ? LiquidTokens.lightIce.withValues(alpha: 0.25)
+                                        : CupertinoColors.white.withValues(alpha: 0.14),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    isBookmarked ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+                                    size: 16,
+                                    color: isBookmarked ? LiquidTokens.lightIce : CupertinoColors.white,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                           const SizedBox(width: 6),
                           LiquidSpringControl(
-                            onTap: _openChapterSheet,
+                            onTap: _openThumbsSheet,
                             child: Container(
                               width: 34,
                               height: 34,
@@ -1045,102 +1286,57 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 shape: BoxShape.circle,
                               ),
                               child: const Icon(
-                                CupertinoIcons.list_bullet,
-                                size: 17,
+                                CupertinoIcons.square_grid_2x2,
+                                size: 16,
                                 color: CupertinoColors.white,
                               ),
                             ),
                           ),
+                          const SizedBox(width: 6),
+                          LiquidSpringControl(
+                            onTap: _openSettingsSheet,
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: CupertinoColors.white.withValues(alpha: 0.14),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                CupertinoIcons.slider_horizontal_3,
+                                size: 16,
+                                color: CupertinoColors.white,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          ValueListenableBuilder<int>(
+                            valueListenable: _pageNotifier,
+                            builder: (_, pageIdx, __) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: CupertinoColors.white.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${_images.isEmpty ? 0 : pageIdx + 1}/${_images.length}',
+                                style: const TextStyle(
+                                  color: LiquidTokens.lightIce,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
-                        const SizedBox(width: 6),
-                        LiquidSpringControl(
-                          onTap: () {
-                            ref.read(hybridControllerProvider.notifier).toggleBookmark(
-                                  albumId: widget.albumId,
-                                  photoId: _photoId,
-                                  source: widget.source,
-                                  title: widget.title,
-                                  chapterTitle: curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
-                                  coverUrl: widget.coverUrl,
-                                  pageIndex: _currentPage,
-                                );
-                            _showModeBanner(isBookmarked ? '已移除本页书签' : '已收藏第 ${_currentPage + 1} 页书签');
-                          },
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: isBookmarked
-                                  ? LiquidTokens.lightIce.withValues(alpha: 0.25)
-                                  : CupertinoColors.white.withValues(alpha: 0.14),
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              isBookmarked ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
-                              size: 16,
-                              color: isBookmarked ? LiquidTokens.lightIce : CupertinoColors.white,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        LiquidSpringControl(
-                          onTap: _openThumbsSheet,
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: CupertinoColors.white.withValues(alpha: 0.14),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              CupertinoIcons.square_grid_2x2,
-                              size: 16,
-                              color: CupertinoColors.white,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        LiquidSpringControl(
-                          onTap: _openSettingsSheet,
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: CupertinoColors.white.withValues(alpha: 0.14),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              CupertinoIcons.slider_horizontal_3,
-                              size: 16,
-                              color: CupertinoColors.white,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: CupertinoColors.white.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${_images.isEmpty ? 0 : _currentPage + 1}/${_images.length}',
-                            style: const TextStyle(
-                              color: LiquidTokens.lightIce,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
           // Floating Liquid Glass Bottom Capsule HUD
-          if (_images.isNotEmpty)
+          if (_hudMounted && _images.isNotEmpty)
             Positioned(
               left: 14,
               right: 14,
@@ -1157,32 +1353,36 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                     child: LiquidGlassSurface(
                       variant: LiquidGlassVariant.clear,
                       onDarkScene: true,
+                      blurSigma: 8,
                       borderRadius: LiquidTokens.radiusSheet,
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (_images.length > 1)
-                            Row(
-                              children: [
-                                Text(
-                                  '${_currentPage + 1}',
-                                  style: const TextStyle(color: CupertinoColors.white, fontSize: 12),
-                                ),
-                                Expanded(
-                                  child: CupertinoSlider(
-                                    min: 0,
-                                    max: (_images.length - 1).toDouble(),
-                                    activeColor: LiquidTokens.lightIce,
-                                    value: _currentPage.toDouble().clamp(0, (_images.length - 1).toDouble()),
-                                    onChanged: (v) => _jumpToPage(v.round()),
+                            ValueListenableBuilder<int>(
+                              valueListenable: _pageNotifier,
+                              builder: (_, pageIdx, __) => Row(
+                                children: [
+                                  Text(
+                                    '${pageIdx + 1}',
+                                    style: const TextStyle(color: CupertinoColors.white, fontSize: 12),
                                   ),
-                                ),
-                                Text(
-                                  '${_images.length}',
-                                  style: const TextStyle(color: CupertinoColors.white, fontSize: 12),
-                                ),
-                              ],
+                                  Expanded(
+                                    child: CupertinoSlider(
+                                      min: 0,
+                                      max: (_images.length - 1).toDouble(),
+                                      activeColor: LiquidTokens.lightIce,
+                                      value: pageIdx.toDouble().clamp(0, (_images.length - 1).toDouble()),
+                                      onChanged: (v) => _jumpToPage(v.round()),
+                                    ),
+                                  ),
+                                  Text(
+                                    '${_images.length}',
+                                    style: const TextStyle(color: CupertinoColors.white, fontSize: 12),
+                                  ),
+                                ],
+                              ),
                             ),
                           if (_episodes.isNotEmpty) ...[
                             const SizedBox(height: 6),
@@ -1289,10 +1489,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 class _ReaderPageImage extends StatefulWidget {
   final Future<Uint8List> Function() loader;
   final BoxFit fit;
+  final int? cacheWidth;
+  final double? knownAspectRatio;
+  final ValueChanged<double>? onAspectRatio;
+
   const _ReaderPageImage({
     super.key,
     required this.loader,
     this.fit = BoxFit.fitWidth,
+    this.cacheWidth,
+    this.knownAspectRatio,
+    this.onAspectRatio,
   });
 
   @override
@@ -1301,6 +1508,7 @@ class _ReaderPageImage extends StatefulWidget {
 
 class _ReaderPageImageState extends State<_ReaderPageImage> {
   late Future<Uint8List> _future;
+  bool _reportedAspect = false;
 
   @override
   void initState() {
@@ -1312,6 +1520,7 @@ class _ReaderPageImageState extends State<_ReaderPageImage> {
   void didUpdateWidget(covariant _ReaderPageImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.loader != widget.loader && oldWidget.key != widget.key) {
+      _reportedAspect = false;
       _future = widget.loader();
     }
   }
@@ -1322,6 +1531,13 @@ class _ReaderPageImageState extends State<_ReaderPageImage> {
       future: _future,
       builder: (ctx, snap) {
         if (snap.connectionState != ConnectionState.done) {
+          final ratio = widget.knownAspectRatio;
+          if (ratio != null && ratio > 0 && widget.fit == BoxFit.fitWidth) {
+            return AspectRatio(
+              aspectRatio: ratio,
+              child: const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white)),
+            );
+          }
           return const SizedBox(
             height: 360,
             child: Center(child: CupertinoActivityIndicator(color: CupertinoColors.white)),
@@ -1338,10 +1554,21 @@ class _ReaderPageImageState extends State<_ReaderPageImage> {
             ),
           );
         }
+        if (!_reportedAspect && widget.onAspectRatio != null && widget.knownAspectRatio == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _reportedAspect) return;
+            final sz = context.size;
+            if (sz != null && sz.width > 0 && sz.height > 0) {
+              _reportedAspect = true;
+              widget.onAspectRatio?.call(sz.width / sz.height);
+            }
+          });
+        }
         return Image.memory(
           snap.data!,
           fit: widget.fit,
           width: widget.fit == BoxFit.fitWidth ? double.infinity : null,
+          cacheWidth: widget.cacheWidth,
           gaplessPlayback: true,
         );
       },

@@ -9,6 +9,7 @@ import threading
 import time
 from html.parser import HTMLParser
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 from jmcomic import JmMagicConstants, JmOption, JmcomicText
 
@@ -165,6 +166,7 @@ class JMProtocolAdapter:
         self._lock = threading.RLock()
         self._anon_clients: Dict[str, Any] = {}
         self._user_client: Any = None
+        self._html_user_client: Any = None
         self._user_impl: str = "api"
         self._username: str = ""
         self._password_enc: str = ""
@@ -216,7 +218,10 @@ class JMProtocolAdapter:
         with self._lock:
             opt = self._build_option(impl=impl)
             client = opt.new_jm_client()
-            resp = client.login(username=username, password=password)
+            if impl == "html":
+                resp = self._html_login_with_redirect(client, username, password)
+            else:
+                resp = client.login(username=username, password=password)
 
             profile: Dict[str, Any] = {"username": username}
             if impl == "api" and hasattr(resp, "res_data") and isinstance(resp.res_data, dict):
@@ -236,6 +241,7 @@ class JMProtocolAdapter:
                 }
 
             self._user_client = client
+            self._html_user_client = client if impl == "html" else None
             self._user_impl = impl
             self._username = profile.get("username") or username
             self._password_enc = encrypt_secret(password)
@@ -247,6 +253,7 @@ class JMProtocolAdapter:
     def logout(self) -> None:
         with self._lock:
             self._user_client = None
+            self._html_user_client = None
             self._username = ""
             self._password_enc = ""
             self._login_time = 0.0
@@ -262,8 +269,12 @@ class JMProtocolAdapter:
                 password = decrypt_secret(self._password_enc)
                 opt = self._build_option(impl=self._user_impl)
                 client = opt.new_jm_client()
-                client.login(username=self._username, password=password)
+                if self._user_impl == "html":
+                    self._html_login_with_redirect(client, self._username, password)
+                else:
+                    client.login(username=self._username, password=password)
                 self._user_client = client
+                self._html_user_client = client if self._user_impl == "html" else None
                 self._login_time = time.time()
                 self._save_session()
                 return True
@@ -823,13 +834,12 @@ class JMProtocolAdapter:
     def post_comment(self, album_id: str, comment: str, comment_id: Optional[str] = None, spoiler: bool = False) -> Dict[str, Any]:
         if not self._username:
             raise PermissionError("请先登录账号后再发表评论")
-        html_client = self.get_html_client(prefer_auth=False)
         if self._user_impl == "html" and self._user_client is not None:
             html_client = self._user_client
         elif self._password_enc:
-            opt = self._build_option(impl="html")
-            html_client = opt.new_jm_client()
-            html_client.login(self._username, decrypt_secret(self._password_enc))
+            html_client = self._get_html_auth_client()
+        else:
+            html_client = self.get_html_client(prefer_auth=False)
 
         resp = html_client.album_comment(
             video_id=album_id,
@@ -849,16 +859,119 @@ class JMProtocolAdapter:
                 raise PermissionError("未登录，请先登录 JM 账号")
             return self._user_client
 
-    def get_favorites(self, page: int = 1, folder_id: str = "0", order_by: str = "mr") -> Dict[str, Any]:
+    def _is_auth_exc(self, exc: Exception) -> bool:
+        msg = str(exc)
+        return "401" in msg or "登入" in msg or "登录" in msg or "登錄" in msg or "Unauthorized" in msg
+
+    def _is_html_retryable_exc(self, exc: Exception) -> bool:
+        msg = str(exc)
+        return self._is_auth_exc(exc) or any(
+            marker in msg for marker in ("301", "302", "307", "308", "Expecting value")
+        )
+
+    def _run_with_auth_retry(self, fn: Callable[[Any], Any]):
         client = self._require_auth_client()
         try:
-            res = client.favorite_folder(page=page, folder_id=folder_id, order_by=order_by, username=self._username)
+            return fn(client)
         except Exception as exc:
-            if ("401" in str(exc) or "登入" in str(exc)) and self.refresh_session():
-                client = self._require_auth_client()
-                res = client.favorite_folder(page=page, folder_id=folder_id, order_by=order_by, username=self._username)
-            else:
-                raise
+            if self._is_auth_exc(exc) and self.refresh_session():
+                self._html_user_client = None
+                return fn(self._require_auth_client())
+            raise
+
+    def _resolve_html_client_domain(self, html_client) -> None:
+        """探测网页端域名的 301/302 最终落地域名，避免 POST(/login 等) 命中永久重定向失败。"""
+        try:
+            probe = html_client.get("/")
+            final_url = getattr(probe, "url", "") or ""
+            final_host = urlparse(final_url).netloc.strip()
+            if not final_host or "google." in final_host.lower():
+                return
+            current_domains = list(getattr(html_client, "domain_list", []) or [])
+            if not current_domains or current_domains[0] != final_host:
+                html_client.domain_list = [final_host] + [d for d in current_domains if d != final_host]
+        except Exception as exc:
+            logger.debug("探测网页端重定向域名失败（将继续使用现有域名）: %s", exc)
+
+    def _extract_api_cookies(self) -> Dict[str, str]:
+        client = self._user_client
+        if client is None:
+            return {}
+        try:
+            raw = client["cookies"]
+            return dict(raw) if raw else {}
+        except Exception:
+            return {}
+
+    def _raise_friendly_html_login_error(self, exc: Exception) -> None:
+        resp = (getattr(exc, "context", None) or {}).get("resp")
+        status_flag = None
+        if resp is not None:
+            body_preview = (getattr(resp, "text", "") or "")[:300]
+            logger.warning(
+                "JM 网页端登录失败: http=%s url=%s body=%s",
+                getattr(resp, "status_code", None),
+                getattr(resp, "url", None),
+                body_preview,
+            )
+            try:
+                parsed = resp.json()
+                if isinstance(parsed, dict):
+                    status_flag = parsed.get("status")
+            except Exception:
+                pass
+        if status_flag == 5 or "登录失败：登录失败" in str(exc):
+            raise RuntimeError(
+                "禁漫网页端触发了登录解封验证（status=5 / 图形验证码），无法自动登录网页端；"
+                "请先在浏览器打开禁漫网页版完成一次登录解封后再试，或暂用默认收藏夹。"
+            ) from exc
+
+    def _html_login_with_redirect(self, html_client, username: str, password: str):
+        self._resolve_html_client_domain(html_client)
+        try:
+            return html_client.login(username, password)
+        except Exception as exc:
+            msg = str(exc)
+            if any(code in msg for code in ("301", "302", "307", "308")):
+                self._resolve_html_client_domain(html_client)
+                try:
+                    return html_client.login(username, password)
+                except Exception as retry_exc:
+                    self._raise_friendly_html_login_error(retry_exc)
+                    raise
+            self._raise_friendly_html_login_error(exc)
+            raise
+
+    def _get_html_auth_client(self, force_login: bool = False):
+        with self._lock:
+            if self._user_impl == "html" and self._user_client is not None:
+                return self._user_client
+            if not force_login and self._html_user_client is not None:
+                return self._html_user_client
+            if not force_login and self._user_impl == "api":
+                api_cookies = self._extract_api_cookies()
+                if api_cookies.get("AVS"):
+                    opt = self._build_option(impl="html", cookies=api_cookies)
+                    html_client = opt.new_jm_client()
+                    self._resolve_html_client_domain(html_client)
+                    return html_client
+            if not self._username or not self._password_enc:
+                raise PermissionError("未登录，请先登录 JM 账号")
+            opt = self._build_option(impl="html")
+            html_client = opt.new_jm_client()
+            self._html_login_with_redirect(html_client, self._username, decrypt_secret(self._password_enc))
+            self._html_user_client = html_client
+            return html_client
+
+    def get_favorites(self, page: int = 1, folder_id: str = "0", order_by: str = "mr") -> Dict[str, Any]:
+        res = self._run_with_auth_retry(
+            lambda client: client.favorite_folder(
+                page=page,
+                folder_id=folder_id,
+                order_by=order_by,
+                username=self._username,
+            )
+        )
         formatted = _format_page_albums(res)
         formatted["folders"] = [
             {"folder_id": str(fid), "name": str(fname)}
@@ -867,27 +980,66 @@ class JMProtocolAdapter:
         return formatted
 
     def add_favorite(self, album_id: str, folder_id: str = "0") -> None:
-        client = self._require_auth_client()
-        if folder_id not in ("0", "") and self._user_impl == "api" and self._username and self._password_enc:
-            opt = self._build_option(impl="html")
-            html_client = opt.new_jm_client()
-            html_client.login(self._username, decrypt_secret(self._password_enc))
-            html_client.add_favorite_album(album_id=album_id, folder_id=folder_id)
-            return
-        client.add_favorite_album(album_id=album_id, folder_id=folder_id)
+        if self._user_impl == "api":
+            client = self._require_auth_client()
+            if hasattr(client, "req_api"):
+                payload: Dict[str, Any] = {"aid": str(album_id)}
+                if folder_id not in ("0", ""):
+                    payload["fid"] = str(folder_id)
+
+                def _api_add(c):
+                    resp = c.req_api("/favorite", get=False, data=payload)
+                    if hasattr(c, "require_resp_status_ok"):
+                        c.require_resp_status_ok(resp)
+                    data = getattr(resp, "res_data", None) or {}
+                    actual_type = data.get("type") if isinstance(data, dict) else getattr(getattr(resp, "model_data", None), "type", "")
+                    if actual_type == "add":
+                        return
+                    if actual_type == "remove":
+                        # 移动端 /favorite 为 Toggle 接口；已收藏时先移除再以目标 fid 重新加入即可完成移动
+                        resp2 = c.req_api("/favorite", get=False, data=payload)
+                        if hasattr(c, "require_resp_status_ok"):
+                            c.require_resp_status_ok(resp2)
+                        data2 = getattr(resp2, "res_data", None) or {}
+                        actual_type2 = data2.get("type") if isinstance(data2, dict) else getattr(getattr(resp2, "model_data", None), "type", "")
+                        if actual_type2 == "add":
+                            return
+                        msg2 = data2.get("msg") if isinstance(data2, dict) else ""
+                        raise RuntimeError(msg2 or "移动到指定收藏夹失败")
+                    msg = data.get("msg") if isinstance(data, dict) else ""
+                    raise RuntimeError(msg or "加入收藏失败")
+
+                self._run_with_auth_retry(_api_add)
+                return
+
+        try:
+            self._run_with_auth_retry(lambda client: client.add_favorite_album(album_id=album_id, folder_id=folder_id))
+        except Exception as exc:
+            msg = str(exc)
+            if self._user_impl == "api" and "收藏操作不符合预期" in msg:
+                self.remove_favorite(album_id)
+                self._run_with_auth_retry(lambda client: client.add_favorite_album(album_id=album_id, folder_id=folder_id))
+                return
+            if self._user_impl == "html" and ("已經在您最喜愛的清單" in msg or "已经在您最喜爱的清单" in msg):
+                self.remove_favorite(album_id)
+                self._run_with_auth_retry(lambda client: client.add_favorite_album(album_id=album_id, folder_id=folder_id))
+                return
+            raise
 
     def remove_favorite(self, album_id: str) -> None:
-        client = self._require_auth_client()
-        if hasattr(client, "delete_favorite_album"):
-            client.delete_favorite_album(album_id=album_id)
-        else:
-            client.remove_favorite_album(album_id=album_id)
+        def _do(client):
+            if hasattr(client, "delete_favorite_album"):
+                client.delete_favorite_album(album_id=album_id)
+            else:
+                client.remove_favorite_album(album_id=album_id)
+
+        self._run_with_auth_retry(_do)
 
     def get_daily_info(self) -> Dict[str, Any]:
         client = self._require_auth_client()
         if not hasattr(client, "get_daily"):
             raise RuntimeError("当前客户端不支持查询每日签到日历")
-        resp = client.get_daily()
+        resp = self._run_with_auth_retry(lambda c: c.get_daily())
         raw = resp.res_data if isinstance(getattr(resp, "res_data", None), dict) else None
         if raw is None and hasattr(resp, "json"):
             try:
@@ -969,7 +1121,7 @@ class JMProtocolAdapter:
         client = self._require_auth_client()
         if not hasattr(client, "daily_checkin"):
             raise RuntimeError("当前协议通道不支持每日签到")
-        res = client.daily_checkin()
+        res = self._run_with_auth_retry(lambda c: c.daily_checkin())
         return {
             "code": int(getattr(res, "code", 0)),
             "msg": str(getattr(res, "msg", "")),

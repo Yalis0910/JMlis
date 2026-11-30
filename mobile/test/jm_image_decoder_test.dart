@@ -47,5 +47,14 @@ void main() {
     final bottom = restored.getPixel(10, h - 4);
     expect(top.r > 200 && top.b < 60, isTrue);
     expect(bottom.b > 200 && bottom.r < 60, isTrue);
+
+    final bmpBytes = JmImageDecoder.decodeStripsSync(
+      Uint8List.fromList(img.encodePng(scrambled)),
+      num,
+      fastBmp: true,
+    );
+    expect(bmpBytes.length >= 2 && bmpBytes[0] == 0x42 && bmpBytes[1] == 0x4D, isTrue);
+    final restoredBmp = img.decodeImage(bmpBytes)!;
+    expect(restoredBmp.getPixel(10, 4).r > 200, isTrue);
   });
 }

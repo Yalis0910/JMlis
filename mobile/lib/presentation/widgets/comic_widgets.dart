@@ -154,6 +154,7 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
             width: widget.width,
             height: widget.height,
             fit: widget.fit,
+            cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
             headers: widget.headers.isEmpty ? null : widget.headers,
             loadingBuilder: (ctx, imgChild, progress) {
               if (progress == null) return imgChild;

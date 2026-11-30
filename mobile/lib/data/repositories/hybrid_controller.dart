@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/app_proxy.dart';
+import '../../core/network/app_updater.dart';
 import '../models/comic_models.dart';
 import '../sources/comic_data_source.dart';
 import '../sources/direct_jm_source.dart';
@@ -27,6 +28,7 @@ class HybridSettings {
   final String proxyUrl;
   final String proxyUsername;
   final String proxyPassword;
+  final bool autoCheckUpdates;
 
   const HybridSettings({
     this.serverUrl = 'http://192.168.1.10:8800',
@@ -42,6 +44,7 @@ class HybridSettings {
     this.proxyUrl = '',
     this.proxyUsername = '',
     this.proxyPassword = '',
+    this.autoCheckUpdates = true,
   });
 
   bool get darkMode => themeMode == AppThemeMode.dark;
@@ -63,6 +66,7 @@ class HybridSettings {
     String? proxyUrl,
     String? proxyUsername,
     String? proxyPassword,
+    bool? autoCheckUpdates,
   }) =>
       HybridSettings(
         serverUrl: serverUrl ?? this.serverUrl,
@@ -79,6 +83,7 @@ class HybridSettings {
         proxyUrl: proxyUrl ?? this.proxyUrl,
         proxyUsername: proxyUsername ?? this.proxyUsername,
         proxyPassword: proxyPassword ?? this.proxyPassword,
+        autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
       );
 }
 
@@ -86,6 +91,8 @@ class HybridState {
   final HybridSettings settings;
   final ActiveMode activeMode;
   final bool probing;
+  final bool checkingUpdate;
+  final AppReleaseInfo? latestRelease;
   final List<HistoryRecord> history;
   final List<BookmarkRecord> bookmarks;
   final UserAccountStatus account;
@@ -94,6 +101,8 @@ class HybridState {
     required this.settings,
     required this.activeMode,
     this.probing = false,
+    this.checkingUpdate = false,
+    this.latestRelease,
     this.history = const [],
     this.bookmarks = const [],
     this.account = UserAccountStatus.empty,
@@ -103,6 +112,9 @@ class HybridState {
     HybridSettings? settings,
     ActiveMode? activeMode,
     bool? probing,
+    bool? checkingUpdate,
+    AppReleaseInfo? latestRelease,
+    bool clearLatestRelease = false,
     List<HistoryRecord>? history,
     List<BookmarkRecord>? bookmarks,
     UserAccountStatus? account,
@@ -111,6 +123,8 @@ class HybridState {
         settings: settings ?? this.settings,
         activeMode: activeMode ?? this.activeMode,
         probing: probing ?? this.probing,
+        checkingUpdate: checkingUpdate ?? this.checkingUpdate,
+        latestRelease: clearLatestRelease ? null : (latestRelease ?? this.latestRelease),
         history: history ?? this.history,
         bookmarks: bookmarks ?? this.bookmarks,
         account: account ?? this.account,
@@ -138,11 +152,16 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kProxyUrl = 'hybrid_proxy_url';
   static const _kProxyUsername = 'hybrid_proxy_username';
   static const _kProxyPassword = 'hybrid_proxy_password';
+  static const _kAutoCheckUpdates = 'hybrid_auto_check_updates';
+  static const _kIgnoredUpdateVersion = 'hybrid_ignored_update_version';
   static const _kHistory = 'hybrid_history';
   static const _kBookmarks = 'hybrid_bookmarks';
+  static const _kLocalShelves = 'hybrid_local_shelves';
+  static const _kLocalShelfItems = 'hybrid_local_shelf_items';
 
   final DirectJmSource _directSource = DirectJmSource();
   LanServerSource? _lanSource;
+  bool _startupUpdateChecked = false;
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -193,6 +212,7 @@ class HybridController extends StateNotifier<HybridState> {
       proxyUrl: rawProxyUrl,
       proxyUsername: rawProxyUser,
       proxyPassword: rawProxyPass,
+      autoCheckUpdates: prefs.getBool(_kAutoCheckUpdates) ?? true,
     );
     final rawHist = prefs.getString(_kHistory);
     final histList = rawHist == null
@@ -267,6 +287,7 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setString(_kProxyUrl, sanitized.proxyUrl);
     await prefs.setString(_kProxyUsername, sanitized.proxyUsername);
     await prefs.setString(_kProxyPassword, sanitized.proxyPassword);
+    await prefs.setBool(_kAutoCheckUpdates, sanitized.autoCheckUpdates);
     state = state.copyWith(settings: sanitized);
 
     final proxyChanged = prev.proxyEnabled != sanitized.proxyEnabled ||
@@ -350,6 +371,44 @@ class HybridController extends StateNotifier<HybridState> {
   Future<void> logout() async {
     await activeSource.logout();
     state = state.copyWith(account: UserAccountStatus.empty);
+  }
+
+  /// 检查 GitHub Releases 最新版本；静默模式用于启动自动检查，遇到网络异常或已忽略版本时返回 null。
+  Future<AppReleaseInfo?> checkForUpdates({bool silent = false}) async {
+    if (silent) {
+      if (_startupUpdateChecked || state.checkingUpdate) return null;
+      _startupUpdateChecked = true;
+      final prefs = await SharedPreferences.getInstance();
+      final autoCheck = prefs.getBool(_kAutoCheckUpdates) ?? true;
+      if (!autoCheck) return null;
+      try {
+        final info = await AppUpdater.instance.fetchLatestRelease();
+        state = state.copyWith(latestRelease: info);
+        final ignoredTag = prefs.getString(_kIgnoredUpdateVersion) ?? '';
+        if (!info.hasUpdate || (ignoredTag.isNotEmpty && ignoredTag == info.tagName)) {
+          return null;
+        }
+        return info;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    if (state.checkingUpdate) return state.latestRelease;
+    state = state.copyWith(checkingUpdate: true);
+    try {
+      final info = await AppUpdater.instance.fetchLatestRelease();
+      state = state.copyWith(latestRelease: info, checkingUpdate: false);
+      return info;
+    } catch (_) {
+      state = state.copyWith(checkingUpdate: false);
+      rethrow;
+    }
+  }
+
+  Future<void> ignoreUpdateVersion(String tagName) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kIgnoredUpdateVersion, tagName);
   }
 
   Future<DailyCheckinInfo> getDailyInfo() async {
@@ -581,6 +640,197 @@ class HybridController extends StateNotifier<HybridState> {
       cachedAt: DateTime.now().millisecondsSinceEpoch,
     );
     await _writeOfflineIndex(idxMap);
+  }
+
+  // ---------- 本地收藏夹 / 书单（支持局域网与直连离线双向工作） ----------
+
+  Future<List<LocalShelfModel>> _readDeviceShelves() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kLocalShelves);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List;
+      return list.map((e) => LocalShelfModel.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _writeDeviceShelves(List<LocalShelfModel> shelves) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kLocalShelves, jsonEncode(shelves.map((s) => s.toJson()).toList()));
+  }
+
+  Future<Map<String, List<LocalShelfItemModel>>> _readDeviceShelfItemsMap() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kLocalShelfItems);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw) as Map;
+      final out = <String, List<LocalShelfItemModel>>{};
+      decoded.forEach((k, v) {
+        if (v is List) {
+          out['$k'] = v.map((e) => LocalShelfItemModel.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        }
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _writeDeviceShelfItemsMap(Map<String, List<LocalShelfItemModel>> map) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = <String, dynamic>{};
+    map.forEach((k, v) => encoded[k] = v.map((e) => e.toJson()).toList());
+    await prefs.setString(_kLocalShelfItems, jsonEncode(encoded));
+  }
+
+  Future<List<LocalShelfModel>> listShelves() async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      return lanSource.listShelves();
+    }
+    final shelves = await _readDeviceShelves();
+    final itemsMap = await _readDeviceShelfItemsMap();
+    return shelves
+        .map(
+          (s) => LocalShelfModel(
+            shelfId: s.shelfId,
+            name: s.name,
+            description: s.description,
+            itemCount: itemsMap[s.shelfId]?.length ?? 0,
+            updatedAt: s.updatedAt,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
+
+  Future<LocalShelfModel> saveShelf(String name, {String? shelfId}) async {
+    final clean = name.trim();
+    if (clean.isEmpty) throw Exception('书单名称不能为空');
+    if (state.activeMode == ActiveMode.lanServer) {
+      return lanSource.saveShelf(clean, shelfId: shelfId);
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final shelves = await _readDeviceShelves();
+    final itemsMap = await _readDeviceShelfItemsMap();
+    final id = (shelfId != null && shelfId.isNotEmpty) ? shelfId : 'local_shelf_$now';
+    final existingIdx = shelves.indexWhere((s) => s.shelfId == id);
+    final updated = LocalShelfModel(
+      shelfId: id,
+      name: clean,
+      description: existingIdx >= 0 ? shelves[existingIdx].description : '',
+      itemCount: itemsMap[id]?.length ?? 0,
+      updatedAt: now,
+    );
+    if (existingIdx >= 0) {
+      shelves[existingIdx] = updated;
+    } else {
+      shelves.insert(0, updated);
+    }
+    await _writeDeviceShelves(shelves);
+    return updated;
+  }
+
+  Future<void> deleteShelf(String shelfId) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      await lanSource.deleteShelf(shelfId);
+      return;
+    }
+    final shelves = await _readDeviceShelves();
+    shelves.removeWhere((s) => s.shelfId == shelfId);
+    await _writeDeviceShelves(shelves);
+    final itemsMap = await _readDeviceShelfItemsMap();
+    if (itemsMap.remove(shelfId) != null) {
+      await _writeDeviceShelfItemsMap(itemsMap);
+    }
+  }
+
+  Future<List<String>> listAlbumShelves(String albumId) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      return lanSource.listAlbumShelves(albumId);
+    }
+    final itemsMap = await _readDeviceShelfItemsMap();
+    final out = <String>[];
+    itemsMap.forEach((sid, list) {
+      if (list.any((it) => it.albumId == albumId)) {
+        out.add(sid);
+      }
+    });
+    return out;
+  }
+
+  Future<List<LocalShelfItemModel>> listShelfItems(String shelfId) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      return lanSource.listShelfItems(shelfId);
+    }
+    final itemsMap = await _readDeviceShelfItemsMap();
+    return itemsMap[shelfId] ?? const [];
+  }
+
+  Future<void> addShelfItem(
+    String shelfId, {
+    required String albumId,
+    required String title,
+    String author = '',
+    String coverUrl = '',
+    List<String> tags = const [],
+  }) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      await lanSource.addShelfItem(
+        shelfId,
+        albumId: albumId,
+        title: title,
+        author: author,
+        coverUrl: coverUrl,
+        tags: tags,
+      );
+      return;
+    }
+    final itemsMap = await _readDeviceShelfItemsMap();
+    final current = List<LocalShelfItemModel>.from(itemsMap[shelfId] ?? const []);
+    current.removeWhere((it) => it.albumId == albumId);
+    current.insert(
+      0,
+      LocalShelfItemModel(
+        shelfId: shelfId,
+        albumId: albumId,
+        title: title,
+        author: author,
+        coverUrl: coverUrl,
+        tags: tags,
+      ),
+    );
+    itemsMap[shelfId] = current;
+    await _writeDeviceShelfItemsMap(itemsMap);
+
+    final shelves = await _readDeviceShelves();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final idx = shelves.indexWhere((s) => s.shelfId == shelfId);
+    if (idx >= 0) {
+      final old = shelves[idx];
+      shelves[idx] = LocalShelfModel(
+        shelfId: old.shelfId,
+        name: old.name,
+        description: old.description,
+        itemCount: current.length,
+        updatedAt: now,
+      );
+      await _writeDeviceShelves(shelves);
+    }
+  }
+
+  Future<void> removeShelfItem(String shelfId, String albumId) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      await lanSource.removeShelfItem(shelfId, albumId);
+      return;
+    }
+    final itemsMap = await _readDeviceShelfItemsMap();
+    final current = List<LocalShelfItemModel>.from(itemsMap[shelfId] ?? const []);
+    current.removeWhere((it) => it.albumId == albumId);
+    itemsMap[shelfId] = current;
+    await _writeDeviceShelfItemsMap(itemsMap);
   }
 }
 

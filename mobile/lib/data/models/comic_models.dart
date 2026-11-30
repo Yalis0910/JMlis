@@ -529,6 +529,14 @@ class LocalShelfModel {
     this.updatedAt = 0,
   });
 
+  Map<String, dynamic> toJson() => {
+        'shelf_id': shelfId,
+        'name': name,
+        'description': description,
+        'item_count': itemCount,
+        'updated_at': updatedAt,
+      };
+
   factory LocalShelfModel.fromJson(Map<String, dynamic> json) => LocalShelfModel(
         shelfId: '${json['shelf_id'] ?? ''}',
         name: '${json['name'] ?? ''}',
@@ -554,6 +562,15 @@ class LocalShelfItemModel {
     this.coverUrl = '',
     this.tags = const [],
   });
+
+  Map<String, dynamic> toJson() => {
+        'shelf_id': shelfId,
+        'album_id': albumId,
+        'title': title,
+        'author': author,
+        'cover_url': coverUrl,
+        'tags': tags,
+      };
 
   factory LocalShelfItemModel.fromJson(Map<String, dynamic> json) => LocalShelfItemModel(
         shelfId: '${json['shelf_id'] ?? ''}',

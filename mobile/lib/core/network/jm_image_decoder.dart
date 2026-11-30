@@ -29,7 +29,11 @@ class JmImageDecoder {
     return getNum(scrambleId, aid, baseName);
   }
 
-  static Uint8List decodeStripsSync(Uint8List rawBytes, int num) {
+  static Uint8List decodeStripsSync(
+    Uint8List rawBytes,
+    int num, {
+    bool fastBmp = false,
+  }) {
     if (num <= 0) return rawBytes;
     final src = img.decodeImage(rawBytes);
     if (src == null) return rawBytes;
@@ -49,11 +53,18 @@ class JmImageDecoder {
       img.compositeImage(dst, cropped, dstX: 0, dstY: yDst);
     }
 
+    if (fastBmp) {
+      return Uint8List.fromList(img.encodeBmp(dst));
+    }
     return Uint8List.fromList(img.encodeJpg(dst, quality: 92));
   }
 
-  static Future<Uint8List> decodeStrips(Uint8List rawBytes, int num) {
+  static Future<Uint8List> decodeStrips(
+    Uint8List rawBytes,
+    int num, {
+    bool fastBmp = false,
+  }) {
     if (num <= 0) return Future.value(rawBytes);
-    return Isolate.run(() => decodeStripsSync(rawBytes, num));
+    return Isolate.run(() => decodeStripsSync(rawBytes, num, fastBmp: fastBmp));
   }
 }
