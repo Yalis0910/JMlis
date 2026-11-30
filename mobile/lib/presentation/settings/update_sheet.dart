@@ -439,9 +439,10 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                       Expanded(
                         child: LiquidSpringControl(
                           onTap: () async {
+                            final navigator = Navigator.of(context);
                             await widget.onIgnoreVersion!(release.tagName);
                             if (!mounted) return;
-                            Navigator.of(context).pop();
+                            navigator.pop();
                           },
                           child: Container(
                             height: 40,
