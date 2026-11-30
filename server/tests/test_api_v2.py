@@ -488,3 +488,124 @@ def test_download_queue_pending_cancel_and_retry(tmp_path: Path, monkeypatch):
         assert (await mgr.get_task(t2["task_id"]))["status"] == "completed"
 
     asyncio.run(_run())
+
+
+def test_jm_adapter_favorite_401_retry(monkeypatch):
+    from app.services.jm_adapter import JMProtocolAdapter
+
+    adapter = JMProtocolAdapter.__new__(JMProtocolAdapter)
+    adapter._lock = __import__("threading").RLock()
+    adapter._anon_clients = {}
+    adapter._user_impl = "api"
+    adapter._username = "demo"
+    adapter._password_enc = "enc"
+    adapter._html_user_client = None
+
+    calls = {"count": 0, "refreshed": 0}
+
+    class FakeClient:
+        def add_favorite_album(self, album_id, folder_id="0"):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("HTTP 401 Unauthorized")
+
+        def delete_favorite_album(self, album_id):
+            calls["count"] += 1
+
+    adapter._user_client = FakeClient()
+
+    def fake_refresh():
+        calls["refreshed"] += 1
+        adapter._user_client = FakeClient()
+        return True
+
+    monkeypatch.setattr(adapter, "refresh_session", fake_refresh)
+
+    adapter.add_favorite("1493425", "0")
+    assert calls["refreshed"] == 1
+    assert calls["count"] == 2
+
+    adapter.remove_favorite("1493425")
+    assert calls["count"] == 3
+
+
+def test_jm_adapter_html_301_redirect_and_move_folder(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.jm_adapter import JMProtocolAdapter
+    from app.core.security import encrypt_secret
+
+    adapter = JMProtocolAdapter.__new__(JMProtocolAdapter)
+    adapter._lock = __import__("threading").RLock()
+    adapter._anon_clients = {}
+    adapter._user_impl = "html"
+    adapter._username = "demo"
+    adapter._password_enc = encrypt_secret("secret")
+    adapter._html_user_client = None
+
+    events = {"deleted": [], "added": [], "logged_in_domains": []}
+
+    class FakeHtmlClient:
+        def __init__(self):
+            self.domain_list = ["old-redirect.example"]
+
+        def get(self, path):
+            assert path == "/"
+            return SimpleNamespace(url="https://jmcomic-zzz.one/")
+
+        def login(self, username, password):
+            events["logged_in_domains"].append(self.domain_list[0])
+            if self.domain_list[0] != "jmcomic-zzz.one":
+                raise RuntimeError("登录失败，状态码为301")
+
+        def add_favorite_album(self, album_id, folder_id="0"):
+            if not events["deleted"]:
+                raise RuntimeError("此圖片已經在您最喜愛的清單！")
+            events["added"].append((album_id, folder_id, self.domain_list[0]))
+
+        def delete_favorite_album(self, album_id):
+            events["deleted"].append(album_id)
+
+    client = FakeHtmlClient()
+    adapter._user_client = client
+    adapter._html_login_with_redirect(client, "demo", "secret")
+
+    adapter.add_favorite("1493425", "1646553")
+
+    assert events["logged_in_domains"] == ["jmcomic-zzz.one"]
+    assert events["deleted"] == ["1493425"]
+    assert events["added"] == [("1493425", "1646553", "jmcomic-zzz.one")]
+
+
+def test_jm_adapter_api_favorite_with_fid_and_move():
+    from types import SimpleNamespace
+    from app.services.jm_adapter import JMProtocolAdapter
+
+    adapter = JMProtocolAdapter.__new__(JMProtocolAdapter)
+    adapter._lock = __import__("threading").RLock()
+    adapter._anon_clients = {}
+    adapter._user_impl = "api"
+    adapter._username = "demo"
+    adapter._password_enc = ""
+    adapter._html_user_client = None
+
+    sent_payloads = []
+    responses = [
+        {"status": "ok", "type": "remove", "msg": "已移除收藏"},
+        {"status": "ok", "type": "add", "msg": "漫畫添加到您最喜愛的清單！"},
+    ]
+
+    class FakeApiClient:
+        def req_api(self, path, get=True, data=None):
+            assert path == "/favorite"
+            assert get is False
+            sent_payloads.append(dict(data or {}))
+            res = responses.pop(0)
+            return SimpleNamespace(res_data=res)
+
+    adapter._user_client = FakeApiClient()
+    adapter.add_favorite("1493425", "3865348")
+
+    assert sent_payloads == [
+        {"aid": "1493425", "fid": "3865348"},
+        {"aid": "1493425", "fid": "3865348"},
+    ]

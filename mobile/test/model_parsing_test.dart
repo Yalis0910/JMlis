@@ -115,5 +115,26 @@ void main() {
     });
     expect(dl.status, 'pending');
     expect(dl.totalCount, 30);
+
+    final shelf = LocalShelfModel.fromJson({
+      'shelf_id': 's1',
+      'name': '我的书单',
+      'description': 'desc',
+      'item_count': '3',
+      'updated_at': 12345,
+    });
+    expect(shelf.itemCount, 3);
+    expect(shelf.toJson()['name'], '我的书单');
+
+    final shelfItem = LocalShelfItemModel.fromJson({
+      'shelf_id': 's1',
+      'album_id': '1493425',
+      'title': 'Demo',
+      'author': 'Auth',
+      'cover_url': 'https://example.com/c.jpg',
+      'tags': ['tag1'],
+    });
+    expect(shelfItem.tags, ['tag1']);
+    expect(shelfItem.toJson()['album_id'], '1493425');
   });
 }

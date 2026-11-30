@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
+
 import '../models/comic_models.dart';
 
 enum ConnectionPreference { auto, lanOnly, directOnly }
@@ -44,7 +46,11 @@ abstract class ComicDataSource {
   Future<ComicDetail> getAlbumDetail(String albumId);
   Future<List<ChapterImageItem>> getChapterImages(String photoId);
   Future<List<CommentItemModel>> getComments(String albumId, {int page = 1});
-  Future<Uint8List> fetchChapterImageBytes(ChapterImageItem item);
+  Future<Uint8List> fetchChapterImageBytes(
+    ChapterImageItem item, {
+    CancelToken? cancelToken,
+    bool fastDecode = false,
+  });
 
   Future<UserAccountStatus> login(String username, String password);
   Future<void> logout();

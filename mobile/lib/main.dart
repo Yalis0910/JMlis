@@ -8,6 +8,7 @@ import 'presentation/explore/explore_screen.dart';
 import 'presentation/home/home_screen.dart';
 import 'presentation/library/library_screen.dart';
 import 'presentation/settings/settings_screen.dart';
+import 'presentation/settings/update_sheet.dart';
 import 'presentation/theme/liquid_glass_theme.dart';
 import 'presentation/widgets/liquid_glass.dart';
 
@@ -45,15 +46,36 @@ class JmlisApp extends ConsumerWidget {
   }
 }
 
-class _RootTabScaffold extends StatefulWidget {
+class _RootTabScaffold extends ConsumerStatefulWidget {
   const _RootTabScaffold();
 
   @override
-  State<_RootTabScaffold> createState() => _RootTabScaffoldState();
+  ConsumerState<_RootTabScaffold> createState() => _RootTabScaffoldState();
 }
 
-class _RootTabScaffoldState extends State<_RootTabScaffold> {
+class _RootTabScaffoldState extends ConsumerState<_RootTabScaffold> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkStartupUpdate();
+  }
+
+  Future<void> _checkStartupUpdate() async {
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    if (!mounted) return;
+    final release = await ref
+        .read(hybridControllerProvider.notifier)
+        .checkForUpdates(silent: true);
+    if (!mounted || release == null) return;
+    await showAppUpdateSheet(
+      context,
+      release: release,
+      onIgnoreVersion: (tag) =>
+          ref.read(hybridControllerProvider.notifier).ignoreUpdateVersion(tag),
+    );
+  }
 
   static const _tabs = [
     (icon: CupertinoIcons.sparkles, activeIcon: CupertinoIcons.sparkles, label: '探索'),

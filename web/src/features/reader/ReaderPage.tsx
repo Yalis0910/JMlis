@@ -130,6 +130,7 @@ export function ReaderPage() {
 
   const stageRef = useRef<HTMLDivElement>(null);
   const verticalRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const initialScrolledPhotoRef = useRef<string>('');
 
   const onlineAlbumQuery = useQuery({
     queryKey: ['album', albumId],
@@ -327,6 +328,16 @@ export function ReaderPage() {
     }
   }, [photoId]);
 
+  useEffect(() => {
+    if (readerMode !== 'vertical' || pages.length === 0 || startPage <= 0) return;
+    if (initialScrolledPhotoRef.current === photoId) return;
+    initialScrolledPhotoRef.current = photoId;
+    const clamped = Math.min(pages.length - 1, startPage);
+    requestAnimationFrame(() => {
+      verticalRefs.current[clamped]?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    });
+  }, [pages.length, photoId, readerMode, startPage]);
+
   const orderedChapters = useMemo(
     () => (epReverse ? [...chapters].reverse() : chapters),
     [chapters, epReverse]
@@ -377,6 +388,14 @@ export function ReaderPage() {
   };
 
   const isLoading = source === 'local' ? localChapterQuery.isLoading : onlinePhotoQuery.isLoading;
+  const loadError = source === 'local' ? localChapterQuery.error : onlinePhotoQuery.error;
+  const retryChapter = () => {
+    if (source === 'local') {
+      localChapterQuery.refetch();
+    } else {
+      onlinePhotoQuery.refetch();
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-[#080d10] text-white flex flex-col overflow-hidden">
@@ -485,6 +504,23 @@ export function ReaderPage() {
         {isLoading ? (
           <div className="h-full flex items-center justify-center text-white/60 text-[14px]">
             正在加载章节图片...
+          </div>
+        ) : loadError || pages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
+            <p className="text-white/80 text-[14px]">
+              {loadError ? `加载失败：${(loadError as Error).message}` : '章节暂无可显示图片'}
+            </p>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                retryChapter();
+              }}
+              className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-semibold cursor-pointer liquid-tactile"
+              style={{ backgroundColor: '#E4EFEB', color: '#202929' }}
+            >
+              重新加载
+            </button>
           </div>
         ) : readerMode === 'vertical' ? (
           <div

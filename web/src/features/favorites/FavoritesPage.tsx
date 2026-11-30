@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, LogOut, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, LogOut, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { api, getPanelToken } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
@@ -22,6 +22,8 @@ export function FavoritesPage() {
   const [dailyOpen, setDailyOpen] = useState(false);
   const [selectedShelfId, setSelectedShelfId] = useState<string>('');
   const [newShelfName, setNewShelfName] = useState('');
+  const [renameTarget, setRenameTarget] = useState<{ shelf_id: string; name: string } | null>(null);
+  const [renameValue, setRenameValue] = useState('');
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -69,6 +71,20 @@ export function FavoritesPage() {
       setNewShelfName('');
       setSelectedShelfId(created.shelf_id);
       showToast('书单已创建', 'success');
+      queryClient.invalidateQueries({ queryKey: ['shelves'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const renameShelfMutation = useMutation({
+    mutationFn: () => {
+      if (!renameTarget) throw new Error('未选择书单');
+      return api.saveShelf({ shelf_id: renameTarget.shelf_id, name: renameValue.trim() });
+    },
+    onSuccess: () => {
+      setRenameTarget(null);
+      setRenameValue('');
+      showToast('书单已重命名', 'success');
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -376,10 +392,22 @@ export function FavoritesPage() {
                       <button
                         type="button"
                         onClick={() => setSelectedShelfId(s.shelf_id)}
-                        className="min-h-[38px] pl-4 pr-2.5 py-1.5 text-[13px] font-medium cursor-pointer"
+                        className="min-h-[38px] pl-4 pr-2 py-1.5 text-[13px] font-medium cursor-pointer"
                         style={{ color: active ? '#ffffff' : 'var(--liquid-ink)' }}
                       >
                         {s.name} ({s.item_count})
+                      </button>
+                      <button
+                        type="button"
+                        title="重命名书单"
+                        onClick={() => {
+                          setRenameTarget({ shelf_id: s.shelf_id, name: s.name });
+                          setRenameValue(s.name);
+                        }}
+                        className="px-1.5 py-1.5 cursor-pointer opacity-75 hover:opacity-100"
+                        style={{ color: active ? '#ffffff' : 'var(--liquid-muted)' }}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
@@ -537,9 +565,15 @@ export function FavoritesPage() {
                 return (
                   <div
                     key={h.album_id}
-                    onClick={() => navigate(`/read/${h.source || 'online'}/${h.album_id}/${h.photo_id}?page=${h.page_index}`)}
+                    onClick={() => navigate(`/album/${h.album_id}`)}
                     role="button"
                     tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigate(`/album/${h.album_id}`);
+                      }
+                    }}
                     className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
                       idx < history.length - 1 ? 'liquid-hairline-b' : ''
                     }`}
@@ -566,6 +600,17 @@ export function FavoritesPage() {
                         <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: 'var(--liquid-focus)' }} />
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/read/${h.source || 'online'}/${h.album_id}/${h.photo_id}?page=${h.page_index}`);
+                      }}
+                      className="min-h-[34px] px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      续读
+                    </button>
                     <button
                       type="button"
                       onClick={async (e) => {
@@ -672,6 +717,38 @@ export function FavoritesPage() {
             </button>
           </div>
         ) : null}
+      </BottomSheet>
+
+      {/* 重命名本地书单 Sheet */}
+      <BottomSheet
+        open={!!renameTarget}
+        onClose={() => setRenameTarget(null)}
+        title={`重命名书单：${renameTarget?.name || ''}`}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (renameValue.trim()) renameShelfMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <input
+            type="text"
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            placeholder="输入新的书单名称"
+            className="w-full min-h-[44px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
+            style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
+          />
+          <button
+            type="submit"
+            disabled={!renameValue.trim() || renameShelfMutation.isPending}
+            className="w-full min-h-[44px] rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+            style={{ backgroundColor: 'var(--liquid-scene)' }}
+          >
+            {renameShelfMutation.isPending ? '保存中...' : '保存新名称'}
+          </button>
+        </form>
       </BottomSheet>
     </div>
   );

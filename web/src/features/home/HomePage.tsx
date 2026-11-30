@@ -211,12 +211,17 @@ export function HomePage() {
                 ? Math.min(100, Math.round(((item.page_index + 1) / item.total_pages) * 100))
                 : 0;
               return (
-                <button
+                <div
                   key={item.album_id}
-                  type="button"
-                  onClick={() =>
-                    navigate(`/read/${item.source || 'online'}/${item.album_id}/${item.photo_id}?page=${item.page_index}`)
-                  }
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => navigate(`/album/${item.album_id}`)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      navigate(`/album/${item.album_id}`);
+                    }
+                  }}
                   className="w-40 shrink-0 text-left liquid-solid-card liquid-card-hover p-2.5 cursor-pointer group flex flex-col gap-2.5 liquid-focus-ring"
                 >
                   <div className="relative aspect-[3/4] w-full rounded-[15px] overflow-hidden">
@@ -233,15 +238,28 @@ export function HomePage() {
                       />
                     </div>
                   </div>
-                  <div className="px-1 pb-0.5">
+                  <div className="px-1 pb-0.5 space-y-1">
                     <div className="text-[13px] font-semibold line-clamp-1">
                       {item.title || `JM${item.album_id}`}
                     </div>
-                    <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--liquid-muted)' }}>
-                      第 {item.page_index + 1} / {item.total_pages || '?'} 页 · {pct}%
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] tabular-nums truncate" style={{ color: 'var(--liquid-muted)' }}>
+                        第 {item.page_index + 1} / {item.total_pages || '?'} 页
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/read/${item.source || 'online'}/${item.album_id}/${item.photo_id}?page=${item.page_index}`);
+                        }}
+                        className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
+                        style={{ backgroundColor: 'var(--liquid-scene)' }}
+                      >
+                        续读
+                      </button>
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

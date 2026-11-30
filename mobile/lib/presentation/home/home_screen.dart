@@ -70,8 +70,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         _load();
       }
     });
-    final hybrid = ref.watch(hybridControllerProvider);
-    final isLan = hybrid.activeMode == ActiveMode.lanServer;
+    final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
+    final account = ref.watch(hybridControllerProvider.select((s) => s.account));
+    final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
+    final history = ref.watch(hybridControllerProvider.select((s) => s.history));
+    final isLan = activeMode == ActiveMode.lanServer;
     final modeText = isLan ? '局域网' : '直连';
     final modeDot = isLan ? LiquidTokens.successDark : LiquidTokens.darkIce;
     final featured = _sections.isNotEmpty && _sections.first.albums.isNotEmpty
@@ -112,7 +115,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                       ),
                     ),
-                    if (hybrid.settings.showCovers && featured != null && featured.coverUrl.isNotEmpty)
+                    if (showCovers && featured != null && featured.coverUrl.isNotEmpty)
                       Positioned.fill(
                         child: Opacity(
                           opacity: 0.24,
@@ -185,7 +188,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               const SizedBox(width: 8),
                               LiquidSpringControl(
                                 onTap: () {
-                                  if (!hybrid.account.isLoggedIn) {
+                                  if (!account.isLoggedIn) {
                                     showAccountLoginSheet(context, ref);
                                   } else {
                                     widget.onOpenSettings?.call();
@@ -200,9 +203,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     width: 22,
                                     height: 22,
                                     child: Center(
-                                      child: hybrid.account.isLoggedIn
+                                      child: account.isLoggedIn
                                           ? Text(
-                                              hybrid.account.username.substring(0, 1).toUpperCase(),
+                                              account.username.substring(0, 1).toUpperCase(),
                                               style: const TextStyle(
                                                 color: CupertinoColors.white,
                                                 fontSize: 12,
@@ -328,7 +331,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             ),
           ),
-          if (hybrid.history.isNotEmpty)
+          if (history.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
@@ -346,29 +349,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     SizedBox(
-                      height: 204,
+                      height: 212,
                       child: ListView.separated(
                         scrollDirection: Axis.horizontal,
                         physics: const BouncingScrollPhysics(),
-                        itemCount: hybrid.history.take(10).length,
+                        itemCount: history.take(10).length,
                         separatorBuilder: (_, __) => const SizedBox(width: 12),
                         itemBuilder: (ctx, i) {
-                          final h = hybrid.history[i];
+                          final h = history[i];
                           final pct = h.totalPages > 0
                               ? ((h.pageIndex + 1) / h.totalPages).clamp(0.0, 1.0)
                               : 0.0;
                           return LiquidSpringControl(
-                            onTap: () => openReaderScreen(
-                              context,
-                              albumId: h.albumId,
-                              photoId: h.photoId,
-                              title: h.title,
-                              source: h.source,
-                              coverUrl: h.coverUrl,
-                              initialPage: h.pageIndex,
-                            ),
+                            onTap: () => openAlbumDetailScreen(context, h.albumId),
                             child: SizedBox(
-                              width: 126,
+                              width: 128,
                               child: LiquidSolidCard(
                                 borderRadius: 20,
                                 padding: const EdgeInsets.all(7),
@@ -379,7 +374,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       child: Stack(
                                         fit: StackFit.expand,
                                         children: [
-                                          ModernCoverImage(coverUrl: h.coverUrl, borderRadius: 13),
+                                          ModernCoverImage(
+                                            coverUrl: h.coverUrl,
+                                            width: 114,
+                                            borderRadius: 13,
+                                          ),
                                           Positioned(
                                             left: 0,
                                             right: 0,
@@ -407,9 +406,45 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                                     ),
-                                    Text(
-                                      '第 ${h.pageIndex + 1} 页',
-                                      style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '第 ${h.pageIndex + 1} 页',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                          ),
+                                        ),
+                                        GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () => openReaderScreen(
+                                            context,
+                                            albumId: h.albumId,
+                                            photoId: h.photoId,
+                                            title: h.title,
+                                            source: h.source,
+                                            coverUrl: h.coverUrl,
+                                            initialPage: h.pageIndex,
+                                          ),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                            decoration: BoxDecoration(
+                                              color: LiquidTokens.scene(ctx),
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: const Text(
+                                              '续读',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                                color: CupertinoColors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ],
                                 ),

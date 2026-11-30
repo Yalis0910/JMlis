@@ -111,15 +111,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _loadShelves() async {
-    if (ref.read(hybridControllerProvider).activeMode != ActiveMode.lanServer) return;
     setState(() => _shelvesLoading = true);
     try {
-      final lan = ref.read(hybridControllerProvider.notifier).lanSource;
-      final list = await lan.listShelves();
+      final ctrl = ref.read(hybridControllerProvider.notifier);
+      final list = await ctrl.listShelves();
       final activeId = _selectedShelfId.isNotEmpty && list.any((s) => s.shelfId == _selectedShelfId)
           ? _selectedShelfId
           : (list.isNotEmpty ? list.first.shelfId : '');
-      final items = activeId.isNotEmpty ? await lan.listShelfItems(activeId) : const <LocalShelfItemModel>[];
+      final items = activeId.isNotEmpty ? await ctrl.listShelfItems(activeId) : const <LocalShelfItemModel>[];
       if (mounted) {
         setState(() {
           _shelves = list;
@@ -155,12 +154,91 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
     ctrl.dispose();
     if (name == null || name.isEmpty) return;
-    final lan = ref.read(hybridControllerProvider.notifier).lanSource;
-    final created = await lan.saveShelf(name);
+    final created = await ref.read(hybridControllerProvider.notifier).saveShelf(name);
     if (mounted) {
       setState(() => _selectedShelfId = created.shelfId);
       _loadShelves();
     }
+  }
+
+  Future<void> _renameShelf(LocalShelfModel shelf) async {
+    final ctrl = TextEditingController(text: shelf.name);
+    final name = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('重命名书单'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(controller: ctrl, placeholder: '输入新名称'),
+        ),
+        actions: [
+          CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || name == shelf.name) return;
+    await ref.read(hybridControllerProvider.notifier).saveShelf(name, shelfId: shelf.shelfId);
+    if (mounted) _loadShelves();
+  }
+
+  Future<void> _deleteShelf(LocalShelfModel shelf) async {
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('删除本地书单'),
+        content: Text('确定删除「${shelf.name}」吗？（不会删除已下载的本地漫画文件）'),
+        actions: [
+          CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx, false)),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ref.read(hybridControllerProvider.notifier).deleteShelf(shelf.shelfId);
+    if (mounted) {
+      if (_selectedShelfId == shelf.shelfId) _selectedShelfId = '';
+      _loadShelves();
+    }
+  }
+
+  Future<void> _openShelfManageSheet(LocalShelfModel shelf) async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(shelf.name),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _renameShelf(shelf);
+            },
+            child: const Text('重命名文件夹'),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () {
+              Navigator.pop(ctx);
+              _deleteShelf(shelf);
+            },
+            child: const Text('删除文件夹'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
   }
 
   Future<void> _loadLanLibrary({bool scan = false}) async {
@@ -271,21 +349,29 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _page = 1;
           _favError = null;
         });
-      } else if (modeChanged && isLoggedIn) {
+      } else if (modeChanged) {
         _favCache.clear();
-        setState(() {
-          _folderId = '0';
-          _page = 1;
-        });
-        _loadFavorites(forceRefresh: true);
+        if (isLoggedIn) {
+          setState(() {
+            _folderId = '0';
+            _page = 1;
+          });
+          _loadFavorites(forceRefresh: true);
+        }
+        if (_tab == 'shelves') {
+          _loadShelves();
+        }
       }
     });
 
-    final hybrid = ref.watch(hybridControllerProvider);
-    final isLan = hybrid.activeMode == ActiveMode.lanServer;
+    final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
+    final account = ref.watch(hybridControllerProvider.select((s) => s.account));
+    final history = ref.watch(hybridControllerProvider.select((s) => s.history));
+    final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
+    final isLan = activeMode == ActiveMode.lanServer;
     final tabOptions = [
       (value: 'fav', label: '云端收藏'),
-      if (isLan) (value: 'shelves', label: '本地书单'),
+      (value: 'shelves', label: '本地书单'),
       (value: 'bookmarks', label: '书签'),
       (value: 'history', label: '阅读历史'),
       (value: 'offline', label: '离线缓存'),
@@ -345,10 +431,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               ),
             ),
           ),
-          if (currentTab == 'fav') ..._buildFavorites(context, hybrid)
+          if (currentTab == 'fav') ..._buildFavorites(context, account)
           else if (currentTab == 'shelves') ..._buildShelves(context)
-          else if (currentTab == 'bookmarks') ..._buildBookmarks(context, hybrid)
-          else if (currentTab == 'history') ..._buildHistory(context, hybrid)
+          else if (currentTab == 'bookmarks') ..._buildBookmarks(context, bookmarks)
+          else if (currentTab == 'history') ..._buildHistory(context, history)
           else if (currentTab == 'offline') ..._buildOffline(context)
           else if (currentTab == 'lan_lib') ..._buildLanLibrary(context)
           else ..._buildDownloads(context),
@@ -358,8 +444,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  List<Widget> _buildFavorites(BuildContext context, HybridState hybrid) {
-    if (!hybrid.account.isLoggedIn) {
+  List<Widget> _buildFavorites(BuildContext context, UserAccountStatus account) {
+    if (!account.isLoggedIn) {
       return [
         SliverFillRemaining(
           hasScrollBody: false,
@@ -534,8 +620,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     ];
   }
 
-  List<Widget> _buildHistory(BuildContext context, HybridState hybrid) {
-    if (hybrid.history.isEmpty) {
+  List<Widget> _buildHistory(BuildContext context, List<HistoryRecord> history) {
+    if (history.isEmpty) {
       return const [
         SliverFillRemaining(
           hasScrollBody: false,
@@ -550,20 +636,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         sliver: SliverList(
           delegate: SliverChildBuilderDelegate(
             (ctx, idx) {
-              final h = hybrid.history[idx];
+              final h = history[idx];
               final pct = h.totalPages > 0 ? ((h.pageIndex + 1) / h.totalPages).clamp(0.0, 1.0) : 0.0;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: LiquidSpringControl(
-                  onTap: () => openReaderScreen(
-                    context,
-                    albumId: h.albumId,
-                    photoId: h.photoId,
-                    title: h.title,
-                    source: h.source,
-                    coverUrl: h.coverUrl,
-                    initialPage: h.pageIndex,
-                  ),
+                  onTap: () => openAlbumDetailScreen(context, h.albumId),
                   child: LiquidSolidCard(
                     borderRadius: 22,
                     padding: const EdgeInsets.all(12),
@@ -603,14 +681,40 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Icon(CupertinoIcons.chevron_forward, size: 16, color: LiquidTokens.muted(ctx)),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => openReaderScreen(
+                            context,
+                            albumId: h.albumId,
+                            photoId: h.photoId,
+                            title: h.title,
+                            source: h.source,
+                            coverUrl: h.coverUrl,
+                            initialPage: h.pageIndex,
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: LiquidTokens.scene(ctx),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              '续读',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: CupertinoColors.white,
+                              ),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
               );
             },
-            childCount: hybrid.history.length,
+            childCount: history.length,
           ),
         ),
       ),
@@ -707,8 +811,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     ];
   }
 
-  List<Widget> _buildBookmarks(BuildContext context, HybridState hybrid) {
-    if (hybrid.bookmarks.isEmpty) {
+  List<Widget> _buildBookmarks(BuildContext context, List<BookmarkRecord> bookmarks) {
+    if (bookmarks.isEmpty) {
       return [
         SliverFillRemaining(
           hasScrollBody: false,
@@ -725,9 +829,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         sliver: SliverList.builder(
-          itemCount: hybrid.bookmarks.length,
+          itemCount: bookmarks.length,
           itemBuilder: (ctx, idx) {
-            final b = hybrid.bookmarks[idx];
+            final b = bookmarks[idx];
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: LiquidSpringControl(
@@ -792,6 +896,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       return const [SliverFillRemaining(child: Center(child: CupertinoActivityIndicator()))];
     }
     final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
+    LocalShelfModel? activeShelf;
+    for (final s in _shelves) {
+      if (s.shelfId == _selectedShelfId) {
+        activeShelf = s;
+        break;
+      }
+    }
     return [
       SliverToBoxAdapter(
         child: Padding(
@@ -805,14 +916,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     scrollDirection: Axis.horizontal,
                     children: [
                       for (final s in _shelves) ...[
-                        _FolderPill(
-                          label: '${s.name} (${s.itemCount})',
-                          active: s.shelfId == _selectedShelfId,
-                          onTap: () async {
-                            setState(() => _selectedShelfId = s.shelfId);
-                            final items = await ref.read(hybridControllerProvider.notifier).lanSource.listShelfItems(s.shelfId);
-                            if (mounted) setState(() => _shelfItems = items);
-                          },
+                        GestureDetector(
+                          onLongPress: () => _openShelfManageSheet(s),
+                          child: _FolderPill(
+                            label: '${s.name} (${s.itemCount})',
+                            active: s.shelfId == _selectedShelfId,
+                            onTap: () async {
+                              setState(() => _selectedShelfId = s.shelfId);
+                              final items = await ref
+                                  .read(hybridControllerProvider.notifier)
+                                  .listShelfItems(s.shelfId);
+                              if (mounted) setState(() => _shelfItems = items);
+                            },
+                          ),
                         ),
                         const SizedBox(width: 8),
                       ],
@@ -820,8 +936,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ),
                 ),
               ),
+              if (activeShelf != null)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  onPressed: () => _openShelfManageSheet(activeShelf!),
+                  child: Icon(CupertinoIcons.ellipsis_circle, size: 20, color: LiquidTokens.accentStrong(context)),
+                ),
               CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
                 onPressed: _createShelf,
                 child: const Text('+ 新建'),
               ),
@@ -840,7 +962,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         SliverFillRemaining(
           hasScrollBody: false,
           child: Center(
-            child: Text('该书单暂无作品', style: TextStyle(color: LiquidTokens.muted(context))),
+            child: Text('该书单暂无作品，可在作品详情页加入本地书单', style: TextStyle(color: LiquidTokens.muted(context))),
           ),
         )
       else
@@ -856,15 +978,42 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             delegate: SliverChildBuilderDelegate(
               (ctx, idx) {
                 final it = _shelfItems[idx];
-                return ModernComicCard(
-                  album: ComicSummary(
-                    albumId: it.albumId,
-                    title: it.title,
-                    author: it.author,
-                    tags: it.tags,
-                    coverUrl: it.coverUrl,
-                  ),
-                  onTap: () => openAlbumDetailScreen(context, it.albumId),
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ModernComicCard(
+                      album: ComicSummary(
+                        albumId: it.albumId,
+                        title: it.title,
+                        author: it.author,
+                        tags: it.tags,
+                        coverUrl: it.coverUrl,
+                      ),
+                      onTap: () => openAlbumDetailScreen(context, it.albumId),
+                    ),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () async {
+                          await ref
+                              .read(hybridControllerProvider.notifier)
+                              .removeShelfItem(_selectedShelfId, it.albumId);
+                          _loadShelves();
+                        },
+                        child: Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: CupertinoColors.black.withValues(alpha: 0.56),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(CupertinoIcons.xmark, size: 13, color: CupertinoColors.white),
+                        ),
+                      ),
+                    ),
+                  ],
                 );
               },
               childCount: _shelfItems.length,
