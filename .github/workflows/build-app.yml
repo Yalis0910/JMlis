@@ -168,6 +168,10 @@ jobs:
           -keep class io.flutter.view.** { *; }
           -keep class io.flutter.** { *; }
           -keep class io.flutter.plugins.** { *; }
+          -dontwarn com.google.android.play.core.**
+          -dontwarn com.google.errorprone.annotations.**
+          -dontwarn javax.annotation.**
+          -dontwarn org.checkerframework.**
 
           # AndroidX Lifecycle & CameraX / ML Kit (mobile_scanner)
           -keep class androidx.lifecycle.** { *; }
@@ -312,6 +316,14 @@ jobs:
 
           cp "build/app/outputs/flutter-apk/app-release.apk" "$OUT_DIR/JMlis-v${VER}-universal.apk"
           ls -lh "$OUT_DIR"
+      - name: Print R8 missing_rules.txt on build failure
+        if: failure()
+        working-directory: mobile
+        run: |
+          if [ -f build/app/outputs/mapping/release/missing_rules.txt ]; then
+            echo "=== R8 missing_rules.txt ==="
+            cat build/app/outputs/mapping/release/missing_rules.txt
+          fi
       - name: Upload Android APKs
         uses: actions/upload-artifact@v4
         with:
