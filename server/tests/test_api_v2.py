@@ -825,3 +825,304 @@ def test_download_dedup_and_batch(tmp_path: Path, monkeypatch):
         await asyncio.sleep(0.15)
 
     asyncio.run(_run())
+
+
+def test_execute_download_once_does_not_pass_callback(tmp_path: Path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.db.database import db
+    from app.services import download_service as dl_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+
+    calls = []
+
+    class FakeAlbum:
+        name = "Mock Album"
+        page_count = 2
+        authors = ["AuthorA"]
+        tags = ["Tag1"]
+        episode_list = [("101", 1, "Ep1")]
+
+        def __len__(self):
+            return 1
+
+    class FakeClient:
+        def get_album_detail(self, album_id):
+            return FakeAlbum()
+
+    class FakeOption:
+        def __init__(self):
+            self.dir_rule = SimpleNamespace(
+                base_dir=str(tmp_path / "dl"),
+                decide_album_root_dir=lambda album: str(tmp_path / "dl" / "Mock Album"),
+            )
+            self.plugins = SimpleNamespace(src_dict={})
+
+        def new_jm_client(self):
+            return FakeClient()
+
+    def fake_download_album(album_id, option=None, downloader=None, *, check_exception=True, **kwargs):
+        assert "callback" not in kwargs
+        calls.append(("album", album_id, check_exception))
+
+    def fake_download_photo(photo_id, option=None, downloader=None, *, check_exception=True, **kwargs):
+        assert "callback" not in kwargs
+        calls.append(("photo", photo_id, check_exception))
+
+    monkeypatch.setattr(dl_mod, "download_album", fake_download_album)
+    monkeypatch.setattr(dl_mod, "download_photo", fake_download_photo)
+
+    async def _run():
+        await db.init()
+        mgr = dl_mod.DownloadManager()
+        mgr._loop = asyncio.get_running_loop()
+        monkeypatch.setattr(mgr, "_build_option", lambda download_type, is_single_photo: FakeOption())
+
+        t = {
+            "task_id": "t_album_1",
+            "album_id": "1489509",
+            "photo_id": None,
+            "title": "",
+            "status": "running",
+            "download_type": "zip",
+            "progress": 0,
+            "completed_count": 0,
+            "total_count": 0,
+            "current_chapter_index": 0,
+            "total_chapters": 0,
+            "output_path": "",
+            "error": None,
+            "created_at": 1.0,
+            "updated_at": 1.0,
+        }
+        mgr._tasks["t_album_1"] = t
+        mgr._execute_download_once("t_album_1", "1489509", "zip", None)
+        assert mgr._tasks["t_album_1"]["status"] == "completed"
+        assert mgr._tasks["t_album_1"]["progress"] == 100
+        assert calls == [("album", "1489509", True)]
+
+    asyncio.run(_run())
+
+
+def test_execute_download_once_retries_html_and_writes_zip_sidecar_meta(tmp_path: Path, monkeypatch):
+    import asyncio
+    import zipfile
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.db.database import db
+    from app.services import download_service as dl_mod
+    from app.services.library_service import _scan_dir_sync
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    dl_dir = tmp_path / "dl"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dl_dir / "No Numeric Id Comic.zip"
+    empty_dir = dl_dir / "No Numeric Id Comic"
+
+    class FakeAlbum:
+        name = "No Numeric Id Comic"
+        page_count = 1
+        authors = ["AuthorX"]
+        tags = ["TagA"]
+        episode_list = [("101", 1, "Ep1")]
+
+        def __len__(self):
+            return 1
+
+    class FakeClient:
+        def get_album_detail(self, album_id):
+            return FakeAlbum()
+
+    class FakeOption:
+        def __init__(self):
+            self.client = SimpleNamespace(impl="api")
+            self.dir_rule = SimpleNamespace(
+                base_dir=str(dl_dir),
+                decide_album_root_dir=lambda album: str(empty_dir),
+            )
+            self.plugins = SimpleNamespace(src_dict={})
+
+        def new_jm_client(self):
+            return FakeClient()
+
+    attempts = []
+
+    def fake_download_album(album_id, option=None, downloader=None, *, check_exception=True):
+        impl = option.client.impl
+        attempts.append(impl)
+        if impl != "html":
+            empty_dir.mkdir(exist_ok=True)
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                pass
+            fake_dler = SimpleNamespace(
+                download_success_dict={},
+                manifest_dict={FakeAlbum(): SimpleNamespace(export_filepath_dict={"zip": [str(zip_path)]})},
+            )
+            return SimpleNamespace(downloader=fake_dler)
+
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("00001.jpg", b"fake-jpeg-bytes")
+        fake_img = SimpleNamespace(save_path=str(empty_dir / "00001.jpg"))
+        fake_dler = SimpleNamespace(
+            download_success_dict={FakeAlbum(): {"p1": [("00001.jpg", fake_img)]}},
+            manifest_dict={FakeAlbum(): SimpleNamespace(export_filepath_dict={"zip": [str(zip_path)]})},
+        )
+        return SimpleNamespace(downloader=fake_dler)
+
+    monkeypatch.setattr(dl_mod, "download_album", fake_download_album)
+
+    async def _run():
+        await db.init()
+        mgr = dl_mod.DownloadManager()
+        mgr._loop = asyncio.get_running_loop()
+        monkeypatch.setattr(mgr, "_build_option", lambda download_type, is_single_photo: FakeOption())
+        mgr._tasks["t_retry"] = {
+            "task_id": "t_retry",
+            "album_id": "1489509",
+            "photo_id": None,
+            "title": "",
+            "status": "running",
+            "download_type": "zip",
+            "progress": 0,
+            "completed_count": 0,
+            "total_count": 0,
+            "current_chapter_index": 0,
+            "total_chapters": 0,
+            "output_path": "",
+            "error": None,
+            "created_at": 1.0,
+            "updated_at": 1.0,
+        }
+        mgr._execute_download_once("t_retry", "1489509", "zip", None)
+        assert attempts == ["api", "html"]
+        assert mgr._tasks["t_retry"]["status"] == "completed"
+        assert mgr._tasks["t_retry"]["completed_count"] == 1
+        assert not empty_dir.exists()
+        scanned = _scan_dir_sync(dl_dir)
+        assert len(scanned) == 1
+        assert scanned[0]["album_id"] == "1489509"
+        assert scanned[0]["format"] == "zip"
+
+    asyncio.run(_run())
+
+
+def test_execute_download_once_fails_when_still_zero_images(tmp_path: Path, monkeypatch):
+    import asyncio
+    import zipfile
+    import pytest
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.db.database import db
+    from app.services import download_service as dl_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    dl_dir = tmp_path / "dl"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dl_dir / "Empty.zip"
+
+    class FakeAlbum:
+        name = "Empty"
+        page_count = 5
+        authors = []
+        tags = []
+        episode_list = [("101", 1, "Ep1")]
+
+    class FakeClient:
+        def get_album_detail(self, album_id):
+            return FakeAlbum()
+
+    class FakeOption:
+        def __init__(self):
+            self.client = SimpleNamespace(impl="html")
+            self.dir_rule = SimpleNamespace(
+                base_dir=str(dl_dir),
+                decide_album_root_dir=lambda album: str(dl_dir / "Empty"),
+            )
+            self.plugins = SimpleNamespace(src_dict={})
+
+        def new_jm_client(self):
+            return FakeClient()
+
+    def fake_download_album(album_id, option=None, downloader=None, *, check_exception=True):
+        (dl_dir / "Empty").mkdir(exist_ok=True)
+        with zipfile.ZipFile(zip_path, "w"):
+            pass
+        fake_dler = SimpleNamespace(
+            download_success_dict={},
+            manifest_dict={FakeAlbum(): SimpleNamespace(export_filepath_dict={"zip": [str(zip_path)]})},
+        )
+        return SimpleNamespace(downloader=fake_dler)
+
+    monkeypatch.setattr(dl_mod, "download_album", fake_download_album)
+
+    async def _run():
+        await db.init()
+        mgr = dl_mod.DownloadManager()
+        mgr._loop = asyncio.get_running_loop()
+        monkeypatch.setattr(mgr, "_build_option", lambda download_type, is_single_photo: FakeOption())
+        mgr._tasks["t_zero"] = {
+            "task_id": "t_zero",
+            "album_id": "1489509",
+            "photo_id": None,
+            "title": "",
+            "status": "running",
+            "download_type": "zip",
+            "progress": 0,
+            "completed_count": 0,
+            "total_count": 0,
+            "current_chapter_index": 0,
+            "total_chapters": 0,
+            "output_path": "",
+            "error": None,
+            "created_at": 1.0,
+            "updated_at": 1.0,
+        }
+        with pytest.raises(RuntimeError):
+            mgr._execute_download_once("t_zero", "1489509", "zip", None)
+        assert not zip_path.exists()
+        assert not (dl_dir / "Empty").exists()
+
+    asyncio.run(_run())
+
+
+def test_fetch_nonempty_photo_detail_falls_back_to_alt_domain_and_html(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import JMProtocolAdapter
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    adapter = JMProtocolAdapter()
+
+    class FakePhoto(list):
+        def __init__(self, items, from_album=None):
+            super().__init__(items)
+            self.from_album = from_album
+            self.scramble_id = "220980"
+            self.page_arr = items
+
+    fake_album = SimpleNamespace(name="TestAlbum")
+
+    class PrimaryApiClient:
+        client_key = "api"
+        domain_list = ["bad.example", "good.example"]
+
+        def get_photo_detail(self, photo_id, fetch_album=False, fetch_scramble_id=True):
+            return FakePhoto([], from_album=fake_album if fetch_album else None)
+
+    class AltApiClient:
+        def get_photo_detail(self, photo_id, fetch_album=False, fetch_scramble_id=True):
+            return FakePhoto(["00001.jpg", "00002.jpg"])
+
+    class FakeOpt:
+        def __init__(self):
+            self.client = SimpleNamespace(domain=[])
+
+        def new_jm_client(self):
+            return AltApiClient()
+
+    monkeypatch.setattr(adapter, "_build_option", lambda impl=None, cookies=None: FakeOpt())
+    resolved = adapter.fetch_nonempty_photo_detail("1489509", client=PrimaryApiClient(), fetch_album=True)
+    assert len(resolved) == 2
+    assert resolved.from_album is fake_album

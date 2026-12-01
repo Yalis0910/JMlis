@@ -1,13 +1,13 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BellRing, Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, LogOut, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
-import { api, getPanelToken, type BookmarkItem } from '../../api/client';
+import { BellRing, BookOpen, Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, HardDrive, LogOut, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react';
+import { api, getPanelToken, type BookmarkItem, type LocalComic } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
-import { BottomSheet, InsetGroup, PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
+import { BottomSheet, InsetGroup, InsetRow, PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 
 export function FavoritesPage() {
   const [params, setParams] = useSearchParams();
@@ -16,6 +16,7 @@ export function FavoritesPage() {
   const { showToast } = useAppStore();
 
   const activeTab = (params.get('tab') as 'fav' | 'shelves' | 'tracked' | 'bookmarks' | 'history') || 'fav';
+  const shelfSubTab = (params.get('sub') as 'items' | 'downloaded') || 'items';
   const [folderId, setFolderId] = useState('0');
   const [orderBy, setOrderBy] = useState('mr');
   const [page, setPage] = useState(1);
@@ -26,6 +27,16 @@ export function FavoritesPage() {
   const [renameValue, setRenameValue] = useState('');
   const [editingBookmark, setEditingBookmark] = useState<BookmarkItem | null>(null);
   const [bookmarkNoteDraft, setBookmarkNoteDraft] = useState('');
+  const [downloadedFilter, setDownloadedFilter] = useState('');
+  const [downloadedFormat, setDownloadedFormat] = useState<'all' | 'folder' | 'zip' | 'pdf'>('all');
+  const [downloadedReadFilter, setDownloadedReadFilter] = useState<'all' | 'unread' | 'reading' | 'finished'>('all');
+  const [downloadedSortBy, setDownloadedSortBy] = useState<'scanned_at' | 'size_bytes' | 'page_count' | 'title'>('scanned_at');
+  const [selectedDownloaded, setSelectedDownloaded] = useState<LocalComic | null>(null);
+  const [scrapeJmId, setScrapeJmId] = useState('');
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [metaTitle, setMetaTitle] = useState('');
+  const [metaAuthor, setMetaAuthor] = useState('');
+  const [metaTags, setMetaTags] = useState('');
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -45,7 +56,7 @@ export function FavoritesPage() {
   const { data: history = [] } = useQuery({
     queryKey: ['history'],
     queryFn: api.listHistory,
-    enabled: activeTab === 'history',
+    enabled: activeTab === 'history' || (activeTab === 'shelves' && shelfSubTab === 'downloaded'),
   });
 
   const { data: shelves = [] } = useQuery({
@@ -58,8 +69,128 @@ export function FavoritesPage() {
   const { data: shelfItems = [] } = useQuery({
     queryKey: ['shelfItems', activeShelfId],
     queryFn: () => api.listShelfItems(activeShelfId),
-    enabled: activeTab === 'shelves' && !!activeShelfId,
+    enabled: activeTab === 'shelves' && shelfSubTab === 'items' && !!activeShelfId,
   });
+
+  const { data: localLibrary = [], isLoading: libraryLoading } = useQuery({
+    queryKey: ['library'],
+    queryFn: api.listLibrary,
+    enabled: activeTab === 'shelves',
+  });
+
+  const { data: downloadTasks = [] } = useQuery({
+    queryKey: ['downloads'],
+    queryFn: api.listDownloads,
+    enabled: activeTab === 'shelves' && shelfSubTab === 'downloaded',
+  });
+
+  const { data: selectedDownloadedDetail } = useQuery({
+    queryKey: ['libraryDetail', selectedDownloaded?.album_id],
+    queryFn: () => api.getLibraryDetail(selectedDownloaded!.album_id),
+    enabled: !!selectedDownloaded,
+  });
+
+  const scanLibraryMutation = useMutation({
+    mutationFn: api.scanLibrary,
+    onSuccess: (res) => {
+      showToast(`扫描完成，共 ${res.count} 本已下载漫画`, 'success');
+      queryClient.setQueryData(['library'], res.items);
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const deleteDownloadedMutation = useMutation({
+    mutationFn: ({ id, removeFiles }: { id: string; removeFiles: boolean }) =>
+      api.deleteLibraryItem(id, removeFiles),
+    onSuccess: () => {
+      setSelectedDownloaded(null);
+      showToast('已删除', 'success');
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const scrapeDownloadedMutation = useMutation({
+    mutationFn: ({ id, jmId }: { id: string; jmId?: string }) => api.scrapeLibraryItem(id, jmId),
+    onSuccess: (updated) => {
+      setSelectedDownloaded(updated);
+      setScrapeJmId('');
+      showToast('已从在线接口补全元信息', 'success');
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+      queryClient.invalidateQueries({ queryKey: ['libraryDetail', updated.album_id] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const updateDownloadedMetaMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedDownloaded) throw new Error('未选择漫画');
+      return api.updateLibraryMeta(selectedDownloaded.album_id, {
+        title: metaTitle.trim(),
+        author: metaAuthor.trim(),
+        tags: metaTags
+          .split(/[,，\s]+/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+      });
+    },
+    onSuccess: (updated) => {
+      setSelectedDownloaded(updated);
+      setEditingMeta(false);
+      showToast('本地元信息已保存', 'success');
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+      queryClient.invalidateQueries({ queryKey: ['libraryDetail', updated.album_id] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const historyMap = useMemo(() => {
+    const m = new Map<string, (typeof history)[number]>();
+    for (const h of history) {
+      m.set(String(h.album_id), h);
+    }
+    return m;
+  }, [history]);
+
+  const downloadedIds = useMemo(() => new Set(localLibrary.map((i) => String(i.album_id))), [localLibrary]);
+
+  const filteredDownloaded = useMemo(() => {
+    const q = downloadedFilter.trim().toLowerCase();
+    const list = localLibrary.filter((item) => {
+      if (downloadedFormat !== 'all' && item.format !== downloadedFormat) return false;
+      if (downloadedReadFilter !== 'all') {
+        const h = historyMap.get(String(item.album_id));
+        const isFinished = Boolean(h && h.total_pages > 0 && h.page_index >= h.total_pages - 1);
+        const isReading = Boolean(h && !isFinished);
+        if (downloadedReadFilter === 'unread' && h) return false;
+        if (downloadedReadFilter === 'reading' && !isReading) return false;
+        if (downloadedReadFilter === 'finished' && !isFinished) return false;
+      }
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.album_id.toLowerCase().includes(q) ||
+        item.author.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (downloadedSortBy === 'size_bytes') return b.size_bytes - a.size_bytes;
+      if (downloadedSortBy === 'page_count') return b.page_count - a.page_count;
+      if (downloadedSortBy === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+      return b.scanned_at - a.scanned_at || a.title.localeCompare(b.title, 'zh-CN');
+    });
+  }, [localLibrary, downloadedFilter, downloadedFormat, downloadedReadFilter, downloadedSortBy, historyMap]);
+
+  const selectedDownloadedHistory = useMemo(
+    () => (selectedDownloaded ? historyMap.get(String(selectedDownloaded.album_id)) : undefined),
+    [historyMap, selectedDownloaded]
+  );
+
+  const activeDownloadTasks = useMemo(
+    () => downloadTasks.filter((t) => t.status === 'running' || t.status === 'pending' || t.status === 'failed'),
+    [downloadTasks]
+  );
 
   const { data: bookmarks = [] } = useQuery({
     queryKey: ['bookmarks'],
@@ -400,150 +531,320 @@ export function FavoritesPage() {
 
       {activeTab === 'shelves' && (
         <div className="space-y-5">
-          <LiquidGlass variant="tinted" radius={24} className="p-3.5">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (newShelfName.trim()) createShelfMutation.mutate();
-              }}
-              className="flex flex-wrap sm:flex-nowrap items-center gap-2.5"
-            >
-              <input
-                type="text"
-                value={newShelfName}
-                onChange={(e) => setNewShelfName(e.target.value)}
-                placeholder="新建本地书单 / 标签（无需登录）..."
-                className="flex-1 min-w-[180px] min-h-[42px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
-                style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
-              />
-              <button
-                type="submit"
-                disabled={!newShelfName.trim() || createShelfMutation.isPending}
-                className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
-                style={{ backgroundColor: 'var(--liquid-scene)' }}
-              >
-                <Plus className="w-4 h-4" /> 新建书单
-              </button>
-            </form>
-          </LiquidGlass>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SegmentedControl<'items' | 'downloaded'>
+              value={shelfSubTab}
+              onChange={(sub) => setParams({ tab: 'shelves', sub })}
+              options={[
+                { value: 'items', label: `书单条目 (${shelves.reduce((acc, s) => acc + s.item_count, 0)})` },
+                { value: 'downloaded', label: `已下载漫画 (${localLibrary.length})` },
+              ]}
+            />
+            <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+              {shelfSubTab === 'items'
+                ? '仅保存作品 ID、标题与封面信息，不占用本地磁盘'
+                : '已在服务端本地下载完成的漫画文件，可直接离线阅读或导出'}
+            </span>
+          </div>
 
-          {shelves.length === 0 ? (
-            <div className="liquid-solid-card p-10 text-center space-y-2">
-              <FolderHeart className="w-9 h-9 mx-auto opacity-30" />
-              <p className="text-[15px] font-semibold">暂无本地书单</p>
-              <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-                可在上方新建书单，并在任意漫画详情页点击「加书单」分类收藏
-              </p>
-            </div>
-          ) : (
+          {shelfSubTab === 'items' ? (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                {shelves.map((s) => {
-                  const active = s.shelf_id === activeShelfId;
-                  return (
-                    <div
-                      key={s.shelf_id}
-                      className="inline-flex items-center rounded-full overflow-hidden"
-                      style={{
-                        backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-solid)',
-                        border: active ? '1px solid transparent' : '1px solid var(--liquid-separator)',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedShelfId(s.shelf_id)}
-                        className="min-h-[38px] pl-4 pr-2 py-1.5 text-[13px] font-medium cursor-pointer"
-                        style={{ color: active ? '#ffffff' : 'var(--liquid-ink)' }}
-                      >
-                        {s.name} ({s.item_count})
-                      </button>
-                      <button
-                        type="button"
-                        title="重命名书单"
-                        onClick={() => {
-                          setRenameTarget({ shelf_id: s.shelf_id, name: s.name });
-                          setRenameValue(s.name);
-                        }}
-                        className="px-1.5 py-1.5 cursor-pointer opacity-75 hover:opacity-100"
-                        style={{ color: active ? '#ffffff' : 'var(--liquid-muted)' }}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="删除书单"
-                        onClick={async () => {
-                          await api.deleteShelf(s.shelf_id);
-                          if (selectedShelfId === s.shelf_id) setSelectedShelfId('');
-                          queryClient.invalidateQueries({ queryKey: ['shelves'] });
-                          showToast('书单已删除');
-                        }}
-                        className="pr-3 pl-1 py-1.5 cursor-pointer opacity-70 hover:opacity-100"
-                        style={{ color: active ? '#ffffff' : 'var(--liquid-danger)' }}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
+              <LiquidGlass variant="tinted" radius={24} className="p-3.5">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (newShelfName.trim()) createShelfMutation.mutate();
+                  }}
+                  className="flex flex-wrap sm:flex-nowrap items-center gap-2.5"
+                >
+                  <input
+                    type="text"
+                    value={newShelfName}
+                    onChange={(e) => setNewShelfName(e.target.value)}
+                    placeholder="新建本地书单 / 标签（无需登录）..."
+                    className="flex-1 min-w-[180px] min-h-[42px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newShelfName.trim() || createShelfMutation.isPending}
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                    style={{ backgroundColor: 'var(--liquid-scene)' }}
+                  >
+                    <Plus className="w-4 h-4" /> 新建书单
+                  </button>
+                </form>
+              </LiquidGlass>
 
-              {shelfItems.length === 0 ? (
-                <div className="liquid-solid-card p-10 text-center text-[13.5px]" style={{ color: 'var(--liquid-muted)' }}>
-                  该书单暂无作品，可在漫画详情页点击「加书单」添加
+              {shelves.length === 0 ? (
+                <div className="liquid-solid-card p-10 text-center space-y-2">
+                  <FolderHeart className="w-9 h-9 mx-auto opacity-30" />
+                  <p className="text-[15px] font-semibold">暂无书单条目文件夹</p>
+                  <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                    可在上方新建书单，并在任意漫画详情页点击「加书单」分类收藏作品链接
+                  </p>
                 </div>
               ) : (
-                <div className="space-y-4">
-                  <div className="flex justify-end">
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {shelves.map((s) => {
+                      const active = s.shelf_id === activeShelfId;
+                      return (
+                        <div
+                          key={s.shelf_id}
+                          className="inline-flex items-center rounded-full overflow-hidden"
+                          style={{
+                            backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-solid)',
+                            border: active ? '1px solid transparent' : '1px solid var(--liquid-separator)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedShelfId(s.shelf_id)}
+                            className="min-h-[38px] pl-4 pr-2 py-1.5 text-[13px] font-medium cursor-pointer"
+                            style={{ color: active ? '#ffffff' : 'var(--liquid-ink)' }}
+                          >
+                            {s.name} ({s.item_count})
+                          </button>
+                          <button
+                            type="button"
+                            title="重命名书单"
+                            onClick={() => {
+                              setRenameTarget({ shelf_id: s.shelf_id, name: s.name });
+                              setRenameValue(s.name);
+                            }}
+                            className="px-1.5 py-1.5 cursor-pointer opacity-75 hover:opacity-100"
+                            style={{ color: active ? '#ffffff' : 'var(--liquid-muted)' }}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="删除书单"
+                            onClick={async () => {
+                              await api.deleteShelf(s.shelf_id);
+                              if (selectedShelfId === s.shelf_id) setSelectedShelfId('');
+                              queryClient.invalidateQueries({ queryKey: ['shelves'] });
+                              showToast('书单已删除');
+                            }}
+                            className="pr-3 pl-1 py-1.5 cursor-pointer opacity-70 hover:opacity-100"
+                            style={{ color: active ? '#ffffff' : 'var(--liquid-danger)' }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {shelfItems.length === 0 ? (
+                    <div className="liquid-solid-card p-10 text-center text-[13.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                      该书单暂无作品，可在漫画详情页点击「加书单」添加
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={batchDownloadShelfMutation.isPending}
+                          onClick={() => batchDownloadShelfMutation.mutate()}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
+                          style={{
+                            backgroundColor: 'var(--liquid-solid)',
+                            border: '1px solid var(--liquid-separator)',
+                            color: 'var(--liquid-accent)',
+                          }}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {batchDownloadShelfMutation.isPending
+                            ? '正在入队...'
+                            : `批量下载书单 (${shelfItems.length})`}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                        {shelfItems.map((item) => (
+                          <div key={item.album_id} className="relative group/shelf">
+                            <ComicCard
+                              badge={downloadedIds.has(String(item.album_id)) ? '已下载' : undefined}
+                              album={{
+                                album_id: item.album_id,
+                                title: item.title,
+                                author: item.author,
+                                tags: item.tags,
+                                cover_url: item.cover_url || `/api/v2/media/cover/${item.album_id}`,
+                              }}
+                            />
+                            <button
+                              type="button"
+                              title="从书单移除"
+                              onClick={async (e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                await api.removeShelfItem(activeShelfId, item.album_id);
+                                queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
+                                queryClient.invalidateQueries({ queryKey: ['shelves'] });
+                              }}
+                              className="absolute top-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-0 group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            <div className="space-y-4">
+              {activeDownloadTasks.length > 0 && (
+                <div className="liquid-solid-card p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-semibold">
+                      下载队列任务 ({activeDownloadTasks.length})
+                    </span>
                     <button
                       type="button"
-                      disabled={batchDownloadShelfMutation.isPending}
-                      onClick={() => batchDownloadShelfMutation.mutate()}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
-                      style={{
-                        backgroundColor: 'var(--liquid-solid)',
-                        border: '1px solid var(--liquid-separator)',
-                        color: 'var(--liquid-accent)',
-                      }}
+                      onClick={() => navigate('/downloads')}
+                      className="text-[12.5px] font-semibold cursor-pointer"
+                      style={{ color: 'var(--liquid-accent)' }}
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      {batchDownloadShelfMutation.isPending
-                        ? '正在入队...'
-                        : `批量下载书单 (${shelfItems.length})`}
+                      前往下载队列 →
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-                  {shelfItems.map((item) => (
-                    <div key={item.album_id} className="relative group/shelf">
-                      <ComicCard
-                        album={{
-                          album_id: item.album_id,
-                          title: item.title,
-                          author: item.author,
-                          tags: item.tags,
-                          cover_url: item.cover_url || `/api/v2/media/cover/${item.album_id}`,
-                        }}
-                      />
-                      <button
-                        type="button"
-                        title="从书单移除"
-                        onClick={async (e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          await api.removeShelfItem(activeShelfId, item.album_id);
-                          queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
-                          queryClient.invalidateQueries({ queryKey: ['shelves'] });
-                        }}
-                        className="absolute top-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-0 group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                  <div className="space-y-2">
+                    {activeDownloadTasks.slice(0, 4).map((t) => (
+                      <div key={t.task_id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[12px] gap-2">
+                          <span className="truncate font-medium">{t.title || `JM${t.album_id}`}</span>
+                          <span className="tabular-nums shrink-0" style={{ color: t.status === 'failed' ? 'var(--liquid-danger)' : 'var(--liquid-muted)' }}>
+                            {t.status === 'failed'
+                              ? '失败'
+                              : `${t.progress}% (${t.completed_count}/${t.total_count})`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${Math.min(100, t.progress)}%`,
+                              backgroundColor: t.status === 'failed' ? 'var(--liquid-danger)' : 'var(--liquid-focus)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
-            </>
+
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <LiquidGlass variant="tinted" radius={999} className="px-3.5 py-0.5 flex-1 min-w-[220px] max-w-md">
+                    <div className="flex items-center gap-2 min-h-[38px]">
+                      <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--liquid-muted)' }} />
+                      <input
+                        type="search"
+                        value={downloadedFilter}
+                        onChange={(e) => setDownloadedFilter(e.target.value)}
+                        placeholder="筛选已下载漫画..."
+                        className="flex-1 bg-transparent text-[13.5px] outline-none"
+                        style={{ color: 'var(--liquid-ink)' }}
+                      />
+                    </div>
+                  </LiquidGlass>
+                  <button
+                    type="button"
+                    disabled={scanLibraryMutation.isPending}
+                    onClick={() => scanLibraryMutation.mutate()}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-60 liquid-tactile"
+                    style={{ backgroundColor: 'var(--liquid-scene)' }}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${scanLibraryMutation.isPending ? 'animate-spin' : ''}`} />
+                    扫描本地目录
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SegmentedControl<'all' | 'unread' | 'reading' | 'finished'>
+                      value={downloadedReadFilter}
+                      onChange={setDownloadedReadFilter}
+                      options={[
+                        { value: 'all', label: '全部状态' },
+                        { value: 'unread', label: '未读' },
+                        { value: 'reading', label: '在读' },
+                        { value: 'finished', label: '已读完' },
+                      ]}
+                    />
+                    <PillSelect<'all' | 'folder' | 'zip' | 'pdf'>
+                      value={downloadedFormat}
+                      onChange={setDownloadedFormat}
+                      options={[
+                        { value: 'all', label: '全部格式' },
+                        { value: 'folder', label: '文件夹' },
+                        { value: 'zip', label: 'ZIP/CBZ' },
+                        { value: 'pdf', label: 'PDF' },
+                      ]}
+                    />
+                  </div>
+                  <PillSelect<'scanned_at' | 'size_bytes' | 'page_count' | 'title'>
+                    value={downloadedSortBy}
+                    onChange={setDownloadedSortBy}
+                    options={[
+                      { value: 'scanned_at', label: '按最新扫描' },
+                      { value: 'size_bytes', label: '按体积大小' },
+                      { value: 'page_count', label: '按页数最多' },
+                      { value: 'title', label: '按标题排序' },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {libraryLoading ? (
+                <SkeletonCardGrid count={10} />
+              ) : filteredDownloaded.length === 0 ? (
+                <div className="liquid-solid-card p-10 text-center space-y-2">
+                  <HardDrive className="w-9 h-9 mx-auto opacity-30" />
+                  <p className="text-[15px] font-semibold">暂无已下载漫画</p>
+                  <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                    在作品详情页点击下载，或前往「下载队列」创建任务后，已下载漫画会自动显示在这里
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                  {filteredDownloaded.map((item) => (
+                    <ComicCard
+                      key={item.album_id}
+                      onClick={() => {
+                        setSelectedDownloaded(item);
+                        setEditingMeta(false);
+                        setScrapeJmId('');
+                        setMetaTitle(item.title);
+                        setMetaAuthor(item.author);
+                        setMetaTags(item.tags.join(', '));
+                      }}
+                      badge={
+                        item.format === 'zip'
+                          ? item.chapter_count > 1
+                            ? `ZIP · ${item.chapter_count}话`
+                            : 'ZIP'
+                          : item.format === 'pdf'
+                            ? 'PDF'
+                            : `${item.page_count}P`
+                      }
+                      album={{
+                        album_id: item.album_id,
+                        title: item.title,
+                        author: [item.author, `${(item.size_bytes / 1024 / 1024).toFixed(1)} MB`].filter(Boolean).join(' · '),
+                        tags: item.tags,
+                        cover_url: item.format === 'pdf' ? '' : `/api/v2/library/${item.album_id}/cover`,
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -992,6 +1293,179 @@ export function FavoritesPage() {
             {saveBookmarkNoteMutation.isPending ? '保存中...' : '保存备注'}
           </button>
         </form>
+      </BottomSheet>
+
+      {/* 已下载漫画快捷阅读与导出 Sheet */}
+      <BottomSheet
+        open={!!selectedDownloaded}
+        onClose={() => setSelectedDownloaded(null)}
+        title={selectedDownloaded?.title || '已下载漫画'}
+      >
+        {selectedDownloaded && (
+          <div className="space-y-4">
+            <div className="text-[12.5px] break-all px-1 space-y-1" style={{ color: 'var(--liquid-muted)' }}>
+              {selectedDownloaded.author && <div>作者：{selectedDownloaded.author}</div>}
+              <div>路径：{selectedDownloaded.path}</div>
+            </div>
+            {selectedDownloadedHistory && selectedDownloaded.format !== 'pdf' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDownloaded(null);
+                  navigate(`/read/local/${selectedDownloaded.album_id}/${selectedDownloadedHistory.photo_id}?page=${selectedDownloadedHistory.page_index}`);
+                }}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
+                style={{ backgroundColor: 'var(--liquid-scene)' }}
+              >
+                <BookOpen className="w-4 h-4" /> 继续阅读（第 {selectedDownloadedHistory.page_index + 1} 页）
+              </button>
+            )}
+            {selectedDownloaded.format === 'pdf' ? (
+              <InsetGroup title="PDF 文档">
+                <InsetRow
+                  label="在浏览器中打开 PDF"
+                  onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, true), '_blank')}
+                  right={<BookOpen className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                />
+                <InsetRow
+                  label="下载 PDF 到本机"
+                  isLast
+                  onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id), '_blank')}
+                  right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                />
+              </InsetGroup>
+            ) : (
+              <>
+                <InsetGroup title={`章节 (${selectedDownloadedDetail?.chapters?.length || selectedDownloaded.chapter_count})`}>
+                  {(selectedDownloadedDetail?.chapters || [
+                    { chapter_id: '1', index: 1, name: selectedDownloaded.title, page_count: selectedDownloaded.page_count },
+                  ]).map((ch, idx, arr) => (
+                    <InsetRow
+                      key={ch.chapter_id}
+                      label={ch.name}
+                      sublabel={`${ch.page_count} 页`}
+                      isLast={idx === arr.length - 1}
+                      onClick={() => {
+                        setSelectedDownloaded(null);
+                        navigate(`/read/local/${selectedDownloaded.album_id}/${ch.chapter_id}`);
+                      }}
+                      right={
+                        <span className="text-[13px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
+                          阅读
+                        </span>
+                      }
+                    />
+                  ))}
+                </InsetGroup>
+                <InsetGroup title="导出与元信息">
+                  <InsetRow
+                    label="导出打包下载 (.zip)"
+                    sublabel="标准 ZIP 压缩包"
+                    onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, false, 'zip'), '_blank')}
+                    right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                  <InsetRow
+                    label="导出漫画归档 (.cbz)"
+                    sublabel="适用于第三方专业漫画阅读器"
+                    onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, false, 'cbz'), '_blank')}
+                    right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                  <InsetRow
+                    label="编辑标题 / 作者 / 标签"
+                    sublabel="保存至 .jmlis-meta.json 持久化"
+                    isLast
+                    onClick={() => setEditingMeta((v) => !v)}
+                    right={<Pencil className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                </InsetGroup>
+
+                <div className="liquid-solid-card p-3.5 space-y-2.5">
+                  <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--liquid-accent)' }} />
+                    在线刮削补全信息
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={scrapeJmId}
+                      onChange={(e) => setScrapeJmId(e.target.value)}
+                      placeholder={/^\d+$/.test(selectedDownloaded.album_id) ? `留空则用 JM${selectedDownloaded.album_id}` : '输入纯数字 JM ID...'}
+                      className="flex-1 min-h-[38px] rounded-full px-3.5 py-1 text-[13px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
+                    />
+                    <button
+                      type="button"
+                      disabled={scrapeDownloadedMutation.isPending}
+                      onClick={() =>
+                        scrapeDownloadedMutation.mutate({
+                          id: selectedDownloaded.album_id,
+                          jmId: scrapeJmId.trim() || undefined,
+                        })
+                      }
+                      className="min-h-[38px] px-4 py-1 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      {scrapeDownloadedMutation.isPending ? '刮削中...' : '刮削'}
+                    </button>
+                  </div>
+                </div>
+
+                {editingMeta && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      updateDownloadedMetaMutation.mutate();
+                    }}
+                    className="liquid-solid-card p-3.5 space-y-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={metaTitle}
+                      onChange={(e) => setMetaTitle(e.target.value)}
+                      placeholder="作品标题"
+                      className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <input
+                      type="text"
+                      value={metaAuthor}
+                      onChange={(e) => setMetaAuthor(e.target.value)}
+                      placeholder="作者"
+                      className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <input
+                      type="text"
+                      value={metaTags}
+                      onChange={(e) => setMetaTags(e.target.value)}
+                      placeholder="标签（逗号或空格分隔）"
+                      className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={updateDownloadedMetaMutation.isPending}
+                      className="w-full min-h-[38px] rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      {updateDownloadedMetaMutation.isPending ? '保存中...' : '保存元信息'}
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
+            <InsetGroup>
+              <InsetRow
+                label="删除本地漫画文件"
+                sublabel="从磁盘永久移除该目录或压缩包"
+                destructive
+                isLast
+                onClick={() => deleteDownloadedMutation.mutate({ id: selectedDownloaded.album_id, removeFiles: true })}
+                right={<Trash2 className="w-4 h-4" style={{ color: 'var(--liquid-danger)' }} />}
+              />
+            </InsetGroup>
+          </div>
+        )}
       </BottomSheet>
     </div>
   );

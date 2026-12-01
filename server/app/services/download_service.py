@@ -14,9 +14,98 @@ from jmcomic.jm_plugin import JmOptionPlugin
 
 from app.core.config import config_manager
 from app.db.repositories import DownloadRepository
-from app.services.library_service import library_service
+from app.services.library_service import _write_entry_meta, library_service
 
 logger = logging.getLogger("jm_panel.download")
+
+
+def _cleanup_empty_download_artifacts(base_dir: Path, album_dir: Optional[Path] = None, exported_files: Optional[List[Path]] = None) -> None:
+    """清理失败或空下载遗留的空目录与空归档文件。"""
+    import zipfile
+
+    for fp in exported_files or []:
+        try:
+            if not fp.is_file():
+                continue
+            is_empty = fp.stat().st_size == 0
+            if not is_empty and fp.suffix.lower() in (".zip", ".cbz"):
+                try:
+                    with zipfile.ZipFile(fp, "r") as zf:
+                        is_empty = len(zf.namelist()) == 0
+                except zipfile.BadZipFile:
+                    is_empty = True
+            if is_empty:
+                fp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    if album_dir is not None:
+        try:
+            if album_dir.resolve() != base_dir.resolve() and album_dir.is_dir():
+                if not any(album_dir.iterdir()):
+                    album_dir.rmdir()
+        except OSError:
+            pass
+
+    try:
+        if base_dir.is_dir():
+            for child in list(base_dir.iterdir()):
+                if child.is_dir() and not child.name.startswith(".") and not any(child.iterdir()):
+                    child.rmdir()
+    except OSError:
+        pass
+
+
+def _copy_photo_sources(target_photo: Any, source_photo: Any) -> None:
+    target_photo.page_arr = list(getattr(source_photo, "page_arr", None) or [])
+    target_photo.data_original_domain = getattr(source_photo, "data_original_domain", None)
+    if hasattr(source_photo, "data_original_0"):
+        target_photo.data_original_0 = getattr(source_photo, "data_original_0", None)
+    if hasattr(source_photo, "data_original_query_params"):
+        target_photo.data_original_query_params = getattr(source_photo, "data_original_query_params", None)
+    if not getattr(target_photo, "scramble_id", None) and getattr(source_photo, "scramble_id", None):
+        target_photo.scramble_id = source_photo.scramble_id
+
+
+class _CancelCheckPlugin(JmOptionPlugin):
+    plugin_key = "_panel_cancel_check"
+
+    def invoke(self, image=None, downloader=None, **kwargs):
+        mgr: Optional[DownloadManager] = getattr(self.option, "_panel_mgr", None)
+        task_id: str = getattr(self.option, "_panel_task_id", "")
+        if not mgr or not task_id:
+            return
+        stop_event = mgr.get_stop_event(task_id)
+        if stop_event and stop_event.is_set():
+            raise RuntimeError("cancelled")
+
+
+class _PhotoFallbackPlugin(JmOptionPlugin):
+    plugin_key = "_panel_photo_fallback"
+
+    def invoke(self, photo=None, downloader=None, **kwargs):
+        mgr: Optional[DownloadManager] = getattr(self.option, "_panel_mgr", None)
+        task_id: str = getattr(self.option, "_panel_task_id", "")
+        if mgr and task_id:
+            stop_event = mgr.get_stop_event(task_id)
+            if stop_event and stop_event.is_set():
+                raise RuntimeError("cancelled")
+        if photo is None or len(photo) > 0:
+            return
+
+        from app.services.jm_adapter import jm_adapter
+
+        fallback = jm_adapter.fetch_nonempty_photo_detail(
+            str(photo.photo_id),
+            client=getattr(downloader, "client", None),
+            fetch_album=False,
+            fetch_scramble_id=True,
+        )
+        if len(fallback) > 0:
+            _copy_photo_sources(photo, fallback)
+            if hasattr(self.option, "_panel_lock"):
+                with self.option._panel_lock:
+                    self.option._panel_total = max(int(getattr(self.option, "_panel_total", 1) or 1), len(photo))
 
 
 class _ProgressPlugin(JmOptionPlugin):
@@ -431,6 +520,60 @@ class DownloadManager:
                 self._stop_events.pop(task_id, None)
                 self._last_persist_at.pop(task_id, None)
 
+    def _attach_panel_plugins(self, option: Any, task_id: str, total_pages: int) -> None:
+        option._panel_mgr = self
+        option._panel_task_id = task_id
+        option._panel_total = max(1, total_pages)
+        option._panel_completed = 0
+        option._panel_lock = threading.Lock()
+
+        JmModuleConfig.REGISTRY_PLUGIN[CancelPluginKey] = _CancelCheckPlugin
+        JmModuleConfig.REGISTRY_PLUGIN[PhotoFallbackPluginKey] = _PhotoFallbackPlugin
+        JmModuleConfig.REGISTRY_PLUGIN[ProgressPluginKey] = _ProgressPlugin
+
+        src_dict = option.plugins.src_dict
+        src_dict.setdefault("before_image", []).insert(0, {"plugin": CancelPluginKey, "kwargs": {}})
+        src_dict.setdefault("before_photo", []).insert(0, {"plugin": PhotoFallbackPluginKey, "kwargs": {}})
+        src_dict.setdefault("after_image", []).insert(0, {"plugin": ProgressPluginKey, "kwargs": {}})
+
+    @staticmethod
+    def _inspect_download_result(result: Any) -> tuple[bool, int, List[Path], List[Path]]:
+        dler = getattr(result, "downloader", None)
+        if dler is None:
+            return False, 0, [], []
+
+        success_dict = getattr(dler, "download_success_dict", None) or {}
+        actual_downloaded = 0
+        saved_dirs: List[Path] = []
+        seen_dirs: Set[str] = set()
+        for photo_map in success_dict.values():
+            if not isinstance(photo_map, dict):
+                continue
+            for img_list in photo_map.values():
+                actual_downloaded += len(img_list)
+                for item in img_list:
+                    img = item[1] if isinstance(item, tuple) and len(item) >= 2 else item
+                    save_path = getattr(img, "save_path", None)
+                    if save_path:
+                        parent = Path(save_path).parent
+                        key = str(parent)
+                        if key not in seen_dirs:
+                            seen_dirs.add(key)
+                            saved_dirs.append(parent)
+
+        exported_files: List[Path] = []
+        seen_exports: Set[str] = set()
+        manifest_dict = getattr(dler, "manifest_dict", None) or {}
+        for manifest in manifest_dict.values():
+            export_map = getattr(manifest, "export_filepath_dict", None) or {}
+            for paths in export_map.values():
+                for fp in paths or []:
+                    if fp and fp not in seen_exports:
+                        seen_exports.add(fp)
+                        exported_files.append(Path(fp))
+
+        return True, actual_downloaded, saved_dirs, exported_files
+
     def _execute_download_once(self, task_id: str, album_id: str, download_type: str, photo_id: Optional[str]) -> None:
         stop_ev = self.get_stop_event(task_id)
         if stop_ev and stop_ev.is_set():
@@ -442,7 +585,14 @@ class DownloadManager:
         album_obj = None
 
         if photo_id:
-            photo = client.get_photo_detail(photo_id, fetch_album=True)
+            from app.services.jm_adapter import jm_adapter
+
+            photo = jm_adapter.fetch_nonempty_photo_detail(
+                photo_id,
+                client=client,
+                fetch_album=True,
+                fetch_scramble_id=True,
+            )
             total_pages = len(photo)
             album_obj = getattr(photo, "from_album", None)
             title = album_obj.name if album_obj else photo.name
@@ -457,8 +607,10 @@ class DownloadManager:
             album_obj = client.get_album_detail(album_id)
             total_pages = int(album_obj.page_count or 0)
             if total_pages <= 0:
+                from app.services.jm_adapter import jm_adapter
+
                 total_pages = sum(
-                    len(client.get_photo_detail(ep[0], fetch_album=False))
+                    len(jm_adapter.fetch_nonempty_photo_detail(ep[0], client=client, fetch_album=False))
                     for ep in album_obj.episode_list
                 )
             title = album_obj.name
@@ -481,44 +633,102 @@ class DownloadManager:
                 self._broadcast("task_update", snap)
                 self._persist_async(snap)
 
-        option._panel_mgr = self
-        option._panel_task_id = task_id
-        option._panel_total = max(1, total_pages)
-        option._panel_completed = 0
-        option._panel_lock = threading.Lock()
+        def _invoke(opt: Any):
+            self._attach_panel_plugins(opt, task_id, total_pages)
+            if photo_id:
+                return download_photo(photo_id, opt, check_exception=True)
+            return download_album(album_id, opt, check_exception=True)
 
-        JmModuleConfig.REGISTRY_PLUGIN[ProgressPluginKey] = _ProgressPlugin
-        option.plugins.src_dict.setdefault("before_image", []).insert(
-            0, {"plugin": ProgressPluginKey, "kwargs": {}}
-        )
+        active_option = option
+        result = _invoke(active_option)
+        has_dler, actual_downloaded, saved_dirs, exported_files = self._inspect_download_result(result)
 
-        def _done_cb(*_args):
-            if download_type == "folder" and album_obj is not None:
+        if has_dler and actual_downloaded == 0:
+            base_dir = Path(active_option.dir_rule.base_dir)
+            album_dir = Path(active_option.dir_rule.decide_album_root_dir(album_obj)) if album_obj is not None else None
+            _cleanup_empty_download_artifacts(base_dir, album_dir, exported_files)
+
+            cur_impl = str(getattr(getattr(active_option, "client", None), "impl", "") or "").lower()
+            if cur_impl != "html":
+                logger.warning("任务 %s (%s) 主客户端下载 0 张图片，自动切换 HTML 客户端重试", task_id, album_id)
+                fallback_opt = self._build_option(download_type, is_single_photo=bool(photo_id))
+                if hasattr(fallback_opt, "client"):
+                    fallback_opt.client.impl = "html"
+                active_option = fallback_opt
+                result = _invoke(active_option)
+                has_dler, actual_downloaded, saved_dirs, exported_files = self._inspect_download_result(result)
+
+            if has_dler and actual_downloaded == 0:
+                base_dir2 = Path(active_option.dir_rule.base_dir)
+                album_dir2 = Path(active_option.dir_rule.decide_album_root_dir(album_obj)) if album_obj is not None else None
+                _cleanup_empty_download_artifacts(base_dir2, album_dir2, exported_files)
+                raise RuntimeError("未获取到任何章节图片（共 0 页），请检查网络或切换 HTML 客户端重试")
+
+        base_dir = Path(active_option.dir_rule.base_dir)
+        valid_exports = [fp for fp in exported_files if fp.is_file() and fp.stat().st_size > 0]
+        primary_output_path = active_option.dir_rule.base_dir
+
+        if valid_exports:
+            primary_output_path = str(valid_exports[0])
+            for fp in valid_exports:
                 try:
-                    root_dir = Path(option.dir_rule.decide_album_root_dir(album_obj))
-                    self._write_album_metadata(root_dir, meta_payload)
+                    _write_entry_meta(fp, meta_payload)
+                except OSError as exc:
+                    logger.debug("写入导出元信息失败: %s", exc)
+            album_dir = Path(active_option.dir_rule.decide_album_root_dir(album_obj)) if album_obj is not None else None
+            _cleanup_empty_download_artifacts(base_dir, album_dir, None)
+        else:
+            meta_written = False
+            if album_obj is not None:
+                try:
+                    root_dir = Path(active_option.dir_rule.decide_album_root_dir(album_obj))
+                    if root_dir.exists() and root_dir.resolve() != base_dir.resolve():
+                        self._write_album_metadata(root_dir, meta_payload)
+                        primary_output_path = str(root_dir)
+                        meta_written = True
                 except Exception:
                     pass
-            with self._lock:
-                t = self._tasks.get(task_id)
-                if t and t["status"] != "cancelled":
-                    t["status"] = "completed"
-                    t["progress"] = 100
-                    t["completed_count"] = max(t["completed_count"], t["total_count"])
-                    t["output_path"] = option.dir_rule.base_dir
-                    t["error"] = None
-                    t["updated_at"] = time.time()
-                    snap2 = dict(t)
-                    self._broadcast("task_update", snap2)
-                    self._persist_async(snap2)
-            if self._loop:
-                asyncio.run_coroutine_threadsafe(library_service.scan(), self._loop)
+            if not meta_written and saved_dirs:
+                for sdir in saved_dirs:
+                    try:
+                        if sdir.exists() and sdir.resolve() != base_dir.resolve():
+                            self._write_album_metadata(sdir, meta_payload)
+                            if primary_output_path == active_option.dir_rule.base_dir:
+                                primary_output_path = str(sdir)
+                    except Exception:
+                        pass
 
-        if photo_id:
-            download_photo(photo_id, option, callback=_done_cb, check_exception=True)
-        else:
-            download_album(album_id, option, callback=_done_cb, check_exception=True)
+        if self._loop:
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            fut = asyncio.run_coroutine_threadsafe(library_service.scan(), self._loop)
+            if running is not self._loop:
+                try:
+                    fut.result(timeout=10)
+                except Exception as exc:
+                    logger.debug("下载完成后刷新本地书库失败: %s", exc)
+
+        with self._lock:
+            t = self._tasks.get(task_id)
+            if t and t["status"] != "cancelled":
+                t["status"] = "completed"
+                t["progress"] = 100
+                if has_dler:
+                    t["completed_count"] = actual_downloaded
+                    t["total_count"] = max(int(t.get("total_count") or 0), actual_downloaded)
+                else:
+                    t["completed_count"] = max(int(t.get("completed_count") or 0), int(t.get("total_count") or 0))
+                t["output_path"] = primary_output_path
+                t["error"] = None
+                t["updated_at"] = time.time()
+                snap2 = dict(t)
+                self._broadcast("task_update", snap2)
+                self._persist_async(snap2)
 
 
+CancelPluginKey = _CancelCheckPlugin.plugin_key
+PhotoFallbackPluginKey = _PhotoFallbackPlugin.plugin_key
 ProgressPluginKey = _ProgressPlugin.plugin_key
 download_manager = DownloadManager()

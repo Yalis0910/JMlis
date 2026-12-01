@@ -165,6 +165,8 @@ jobs:
           text = re.sub(r"android:label=\"[^\"]*\"", "android:label=\"JMlis\"", text, count=1)
           if "android.permission.INTERNET" not in text:
               text = text.replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\"/>\n    <application", 1)
+          if "android.permission.CAMERA" not in text:
+              text = text.replace("<application", "<uses-permission android:name=\"android.permission.CAMERA\"/>\n    <application", 1)
           if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
               text = text.replace("<application", "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>\n    <application", 1)
           if "<queries>" not in text:

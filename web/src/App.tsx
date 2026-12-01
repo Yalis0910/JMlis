@@ -10,7 +10,6 @@ import { SectionListPage } from './features/home/SectionListPage';
 import { ExplorePage } from './features/explore/ExplorePage';
 import { SearchPage } from './features/search/SearchPage';
 import { AlbumDetailPage } from './features/album/AlbumDetailPage';
-import { LibraryPage } from './features/library/LibraryPage';
 import { DownloadsPage } from './features/downloads/DownloadsPage';
 import { FavoritesPage } from './features/favorites/FavoritesPage';
 import { SettingsPage } from './features/settings/SettingsPage';
@@ -86,7 +85,6 @@ function AppShell() {
         <Route path="/explore" element={<ExplorePage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/album/:id" element={<AlbumDetailPage />} />
-        <Route path="/library" element={<LibraryPage />} />
         <Route path="/downloads" element={<DownloadsPage />} />
         <Route path="/favorites" element={<FavoritesPage />} />
         <Route path="/settings" element={<SettingsPage />} />

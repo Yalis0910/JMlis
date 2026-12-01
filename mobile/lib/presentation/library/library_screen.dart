@@ -1,8 +1,14 @@
+import 'dart:io';
+
+import 'package:cross_file/cross_file.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
+import '../../data/repositories/offline_archive_helper.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
@@ -28,8 +34,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   final Map<String, FavoritePageResult> _favCache = {};
   int _favRequestSeq = 0;
 
-  List<OfflineChapterMeta> _offlineChapters = const [];
-  bool _offlineLoading = false;
+  String _shelfSubTab = 'items'; // 'items' | 'downloaded'
+  String _offlineFolderId = 'all'; // 'all' | '' | folderId
+  String _offlineOrderBy = 'recent'; // 'recent' | 'title'
 
   List<LocalShelfModel> _shelves = const [];
   String _selectedShelfId = '';
@@ -47,7 +54,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadFavorites();
-      _loadOffline();
+      _loadShelves();
+      ref.read(hybridControllerProvider.notifier).refreshOfflineState();
     });
   }
 
@@ -100,14 +108,138 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
-  Future<void> _loadOffline() async {
-    setState(() => _offlineLoading = true);
-    try {
-      final list = await ref.read(hybridControllerProvider.notifier).listOfflineChapters();
-      if (mounted) setState(() => _offlineChapters = list);
-    } finally {
-      if (mounted) setState(() => _offlineLoading = false);
+  Future<void> _createOfflineFolder() async {
+    final ctrl = TextEditingController();
+    final name = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('新建离线文件夹'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(controller: ctrl, placeholder: '输入文件夹名称'),
+        ),
+        actions: [
+          CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty) return;
+    final created = await ref.read(hybridControllerProvider.notifier).createOfflineFolder(name);
+    if (mounted) {
+      setState(() => _offlineFolderId = created.folderId);
     }
+  }
+
+  Future<void> _renameOfflineFolder(OfflineFolderModel folder) async {
+    final ctrl = TextEditingController(text: folder.name);
+    final name = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('重命名文件夹'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(controller: ctrl, placeholder: '输入新名称'),
+        ),
+        actions: [
+          CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || name == folder.name) return;
+    await ref.read(hybridControllerProvider.notifier).renameOfflineFolder(folder.folderId, name);
+  }
+
+  Future<void> _deleteOfflineFolder(OfflineFolderModel folder) async {
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('删除离线文件夹'),
+        content: Text('确定删除「${folder.name}」吗？（文件夹内已下载的漫画会保留并移回「未分类」）'),
+        actions: [
+          CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx, false)),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ref.read(hybridControllerProvider.notifier).deleteOfflineFolder(folder.folderId);
+    if (mounted && _offlineFolderId == folder.folderId) {
+      setState(() => _offlineFolderId = 'all');
+    }
+  }
+
+  Future<void> _openOfflineFolderManageSheet(OfflineFolderModel folder) async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(folder.name),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _renameOfflineFolder(folder);
+            },
+            child: const Text('重命名文件夹'),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () {
+              Navigator.pop(ctx);
+              _deleteOfflineFolder(folder);
+            },
+            child: const Text('删除文件夹'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickMoveOfflineFolder(String albumId, String currentFolderId) async {
+    final folders = ref.read(hybridControllerProvider).offlineFolders;
+    final chosen = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('移动到文件夹'),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: Text(currentFolderId.isEmpty ? '✓ 未分类' : '未分类'),
+          ),
+          for (final f in folders)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, f.folderId),
+              child: Text(currentFolderId == f.folderId ? '✓ ${f.name}' : f.name),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          isDestructiveAction: true,
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+    if (chosen == null || chosen == currentFolderId) return;
+    await ref.read(hybridControllerProvider.notifier).moveOfflineAlbumToFolder(albumId, chosen);
   }
 
   Future<void> _loadShelves() async {
@@ -374,7 +506,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       (value: 'shelves', label: '本地书单'),
       (value: 'bookmarks', label: '书签'),
       (value: 'history', label: '阅读历史'),
-      (value: 'offline', label: '离线缓存'),
       if (isLan) (value: 'lan_lib', label: '电脑书库'),
       if (isLan) (value: 'downloads', label: '下载队列'),
     ];
@@ -395,9 +526,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               if (currentTab == 'fav') {
                 await _loadFavorites(forceRefresh: true);
               } else if (currentTab == 'shelves') {
-                await _loadShelves();
-              } else if (currentTab == 'offline') {
-                await _loadOffline();
+                await Future.wait([
+                  _loadShelves(),
+                  ref.read(hybridControllerProvider.notifier).refreshOfflineState(),
+                ]);
               } else if (currentTab == 'lan_lib') {
                 await _loadLanLibrary(scan: true);
               } else if (currentTab == 'downloads') {
@@ -421,8 +553,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     onTap: () {
                       setState(() => _tab = opt.value);
                       if (opt.value == 'fav' && _favResult == null) _loadFavorites();
-                      if (opt.value == 'shelves') _loadShelves();
-                      if (opt.value == 'offline') _loadOffline();
+                      if (opt.value == 'shelves') {
+                        _loadShelves();
+                        ref.read(hybridControllerProvider.notifier).refreshOfflineState();
+                      }
                       if (opt.value == 'lan_lib') _loadLanLibrary();
                       if (opt.value == 'downloads') _loadDownloads();
                     },
@@ -435,7 +569,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           else if (currentTab == 'shelves') ..._buildShelves(context)
           else if (currentTab == 'bookmarks') ..._buildBookmarks(context, bookmarks)
           else if (currentTab == 'history') ..._buildHistory(context, history)
-          else if (currentTab == 'offline') ..._buildOffline(context)
           else if (currentTab == 'lan_lib') ..._buildLanLibrary(context)
           else ..._buildDownloads(context),
           const SliverToBoxAdapter(child: SizedBox(height: 112)),
@@ -641,7 +774,21 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: LiquidSpringControl(
-                  onTap: () => openAlbumDetailScreen(context, h.albumId),
+                  onTap: () {
+                    if (h.source == 'offline' && !RegExp(r'^\d+$').hasMatch(h.albumId)) {
+                      openReaderScreen(
+                        context,
+                        albumId: h.albumId,
+                        photoId: h.photoId,
+                        title: h.title,
+                        source: 'offline',
+                        coverUrl: h.coverUrl,
+                        initialPage: h.pageIndex,
+                      );
+                    } else {
+                      openAlbumDetailScreen(context, h.albumId);
+                    }
+                  },
                   child: LiquidSolidCard(
                     borderRadius: 22,
                     padding: const EdgeInsets.all(12),
@@ -715,96 +862,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               );
             },
             childCount: history.length,
-          ),
-        ),
-      ),
-    ];
-  }
-
-  List<Widget> _buildOffline(BuildContext context) {
-    if (_offlineLoading) {
-      return const [
-        SliverFillRemaining(child: Center(child: CupertinoActivityIndicator())),
-      ];
-    }
-    if (_offlineChapters.isEmpty) {
-      return [
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(
-            child: Text(
-              '暂无本地离线章节，可在作品详情页点击“缓存”',
-              style: TextStyle(color: LiquidTokens.muted(context), fontSize: 13.5),
-            ),
-          ),
-        ),
-      ];
-    }
-
-    return [
-      SliverPadding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (ctx, idx) {
-              final item = _offlineChapters[idx];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: LiquidSpringControl(
-                  onTap: () => openReaderScreen(
-                    context,
-                    albumId: item.albumId,
-                    photoId: item.photoId,
-                    title: item.albumTitle,
-                    coverUrl: item.coverUrl,
-                  ),
-                  child: LiquidSolidCard(
-                    borderRadius: 20,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    child: Row(
-                      children: [
-                        if (item.coverUrl.isNotEmpty) ...[
-                          ModernCoverImage(coverUrl: item.coverUrl, width: 48, height: 64, borderRadius: 10),
-                          const SizedBox(width: 12),
-                        ] else ...[
-                          Icon(CupertinoIcons.folder_fill, color: LiquidTokens.accentStrong(ctx)),
-                          const SizedBox(width: 12),
-                        ],
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.albumTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '${item.chapterTitle} · 已缓存 ${item.pageCount} 页 · 点击离线阅读',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
-                              ),
-                            ],
-                          ),
-                        ),
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          onPressed: () async {
-                            await ref.read(hybridControllerProvider.notifier).deleteOfflineChapter(item.photoId);
-                            _loadOffline();
-                          },
-                          child: const Icon(CupertinoIcons.trash, size: 18, color: CupertinoColors.systemRed),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
-            childCount: _offlineChapters.length,
           ),
         ),
       ),
@@ -891,11 +948,696 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     ];
   }
 
+  Future<void> _importOfflineArchives() async {
+    FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: true,
+        withData: false,
+      );
+    } catch (e) {
+      if (mounted) {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('无法打开文件选择器'),
+            content: Text('$e'),
+            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+      return;
+    }
+
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+
+    final selectedFiles = picked.files;
+    final targetFolderId = (_offlineFolderId != 'all' && _offlineFolderId.isNotEmpty) ? _offlineFolderId : '';
+    final statusText = ValueNotifier<String>('准备导入 ${selectedFiles.length} 个文件...');
+    var dialogOpen = true;
+
+    showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dctx) => CupertinoAlertDialog(
+        title: const Text('正在导入本地漫画'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CupertinoActivityIndicator(radius: 12),
+              const SizedBox(height: 10),
+              ValueListenableBuilder<String>(
+                valueListenable: statusText,
+                builder: (_, text, __) => Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ).then((_) => dialogOpen = false);
+
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final imported = <ImportArchiveResult>[];
+    final failures = <String>[];
+
+    try {
+      for (var i = 0; i < selectedFiles.length; i++) {
+        final pf = selectedFiles[i];
+        statusText.value = '(${i + 1}/${selectedFiles.length}) ${pf.name}';
+        final rawPath = pf.path ?? '';
+        if (!isSupportedImportArchiveName(pf.name) && !isSupportedImportArchiveName(rawPath)) {
+          failures.add('${pf.name}：仅支持 .zip / .cbz 格式，暂不支持 .rar / .7z / .pdf');
+          continue;
+        }
+        if (rawPath.isEmpty) {
+          failures.add('${pf.name}：无法获取本地文件路径');
+          continue;
+        }
+        try {
+          final res = await ctrl.importOfflineArchive(
+            archivePath: rawPath,
+            fileName: pf.name,
+            folderId: targetFolderId,
+          );
+          imported.add(res);
+        } catch (e) {
+          failures.add('${pf.name}：${'$e'.replaceFirst('FormatException: ', '').replaceFirst('Exception: ', '')}');
+        }
+      }
+    } finally {
+      statusText.dispose();
+      try {
+        await FilePicker.platform.clearTemporaryFiles();
+      } catch (_) {}
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
+
+    if (!mounted) return;
+    final totalChapters = imported.fold<int>(0, (s, r) => s + r.chapterCount);
+    final totalPages = imported.fold<int>(0, (s, r) => s + r.totalPages);
+    final lines = <String>[
+      if (imported.isNotEmpty) '成功导入 ${imported.length} 本（共 $totalChapters 话 · $totalPages 页）',
+      if (failures.isNotEmpty) ...['', '未导入 (${failures.length})：', ...failures],
+    ];
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(failures.isEmpty ? '导入完成' : (imported.isEmpty ? '导入失败' : '部分导入成功')),
+        content: Text(lines.join('\n')),
+        actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+      ),
+    );
+  }
+
+  Future<void> _openExportOfflineSheet(OfflineAlbumGroup group) async {
+    final choice = await showCupertinoModalPopup<({String format, String mode})>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text('导出「${group.title}」'),
+        message: const Text('采用无压缩快速打包（ZIP_STORED），保留页序与元信息'),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, (format: 'cbz', mode: 'share')),
+            child: const Text('分享导出 .cbz（漫画归档，推荐）'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, (format: 'zip', mode: 'share')),
+            child: const Text('分享导出 .zip（通用压缩包）'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, (format: 'cbz', mode: 'save')),
+            child: const Text('保存到手机目录 (.cbz)'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, (format: 'zip', mode: 'save')),
+            child: const Text('保存到手机目录 (.zip)'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    await _runExportOfflineAlbum(group, format: choice.format, mode: choice.mode);
+  }
+
+  Future<void> _runExportOfflineAlbum(
+    OfflineAlbumGroup group, {
+    required String format,
+    required String mode,
+  }) async {
+    var dialogOpen = true;
+    showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dctx) => CupertinoAlertDialog(
+        title: const Text('正在打包漫画归档'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CupertinoActivityIndicator(radius: 12),
+              const SizedBox(height: 10),
+              Text(
+                '${group.title} (${group.totalPages} 页)',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ).then((_) => dialogOpen = false);
+
+    File? tempArchive;
+    try {
+      final exported = await ref
+          .read(hybridControllerProvider.notifier)
+          .exportOfflineAlbumToTempArchive(albumId: group.albumId, format: format);
+      tempArchive = exported.file;
+
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogOpen = false;
+      }
+      if (!mounted) return;
+
+      if (mode == 'share') {
+        final box = context.findRenderObject() as RenderBox?;
+        final origin = (box != null && box.hasSize) ? box.localToGlobal(Offset.zero) & box.size : null;
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(exported.file.path)],
+            text: group.title,
+            sharePositionOrigin: origin,
+          ),
+        );
+      } else {
+        final bytes = await exported.file.readAsBytes();
+        final savedPath = await FilePicker.platform.saveFile(
+          dialogTitle: '保存漫画归档',
+          fileName: exported.fileName,
+          bytes: bytes,
+        );
+        if (savedPath != null && mounted) {
+          await showCupertinoDialog<void>(
+            context: context,
+            builder: (ctx) => CupertinoAlertDialog(
+              title: const Text('导出成功'),
+              content: Text('已保存为 ${exported.fileName}'),
+              actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogOpen = false;
+      }
+      if (mounted) {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('导出失败'),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+    } finally {
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (tempArchive != null && await tempArchive.exists()) {
+        try {
+          await tempArchive.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _openOfflineAlbumSheet(OfflineAlbumGroup initialGroup) async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (popupCtx) => Consumer(
+        builder: (sheetCtx, sheetRef, _) {
+          final albums = sheetRef.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
+          final folders = sheetRef.watch(hybridControllerProvider.select((s) => s.offlineFolders));
+          final history = sheetRef.watch(hybridControllerProvider.select((s) => s.history));
+          final ctrl = sheetRef.read(hybridControllerProvider.notifier);
+
+          OfflineAlbumGroup? currentGroup;
+          for (final g in albums) {
+            if (g.albumId == initialGroup.albumId) {
+              currentGroup = g;
+              break;
+            }
+          }
+          if (currentGroup == null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (popupCtx.mounted) Navigator.of(popupCtx).maybePop();
+            });
+            return const SizedBox.shrink();
+          }
+          final g = currentGroup;
+
+          String folderName = '未分类';
+          for (final f in folders) {
+            if (f.folderId == g.folderId) {
+              folderName = f.name;
+              break;
+            }
+          }
+
+          HistoryRecord? historyMatch;
+          for (final h in history) {
+            if (h.albumId == g.albumId) {
+              historyMatch = h;
+              break;
+            }
+          }
+          OfflineChapterMeta? resumeChapter;
+          if (historyMatch != null) {
+            for (final c in g.chapters) {
+              if (c.photoId == historyMatch.photoId) {
+                resumeChapter = c;
+                break;
+              }
+            }
+          }
+          resumeChapter ??= g.chapters.isNotEmpty ? g.chapters.first : null;
+
+          final isJmOnlineAlbum = RegExp(r'^\d+$').hasMatch(g.albumId);
+          final readerCoverUrl = g.coverUrl.isNotEmpty
+              ? g.coverUrl
+              : (g.localCoverPath.isNotEmpty ? 'file://${g.localCoverPath}' : '');
+
+          final episodes = g.chapters
+              .asMap()
+              .entries
+              .map(
+                (e) => ComicEpisode(
+                  photoId: e.value.photoId,
+                  index: e.value.chapterIndex > 0 ? e.value.chapterIndex : e.key + 1,
+                  name: e.value.chapterTitle,
+                ),
+              )
+              .toList();
+
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: MediaQuery.of(sheetCtx).size.height * 0.72,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.separator(sheetCtx),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ModernCoverImage(
+                            coverUrl: g.coverUrl,
+                            localPath: g.localCoverPath,
+                            width: 64,
+                            height: 86,
+                            borderRadius: 12,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  g.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  [
+                                    if (g.author.isNotEmpty) g.author,
+                                    '${g.chapters.length} 话 · ${g.totalPages} 页',
+                                    '文件夹：$folderName',
+                                  ].join(' · '),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: LiquidTokens.muted(sheetCtx)),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () => _pickMoveOfflineFolder(g.albumId, g.folderId),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                        decoration: BoxDecoration(
+                                          color: LiquidTokens.accentSoft(sheetCtx),
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          '移动文件夹',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: LiquidTokens.accentStrong(sheetCtx),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (g.chapters.isNotEmpty)
+                                      GestureDetector(
+                                        onTap: () {
+                                          Navigator.pop(popupCtx);
+                                          _openExportOfflineSheet(g);
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                          decoration: BoxDecoration(
+                                            color: LiquidTokens.solid(sheetCtx),
+                                            borderRadius: BorderRadius.circular(999),
+                                            border: Border.all(color: LiquidTokens.separator(sheetCtx)),
+                                          ),
+                                          child: Text(
+                                            '导出归档',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: LiquidTokens.ink(sheetCtx),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    if (isJmOnlineAlbum)
+                                      GestureDetector(
+                                        onTap: () {
+                                          Navigator.pop(popupCtx);
+                                          openAlbumDetailScreen(context, g.albumId);
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                          decoration: BoxDecoration(
+                                            color: LiquidTokens.solid(sheetCtx),
+                                            borderRadius: BorderRadius.circular(999),
+                                            border: Border.all(color: LiquidTokens.separator(sheetCtx)),
+                                          ),
+                                          child: Text(
+                                            '在线详情',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: LiquidTokens.ink(sheetCtx),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (resumeChapter != null) ...[
+                        const SizedBox(height: 12),
+                        LiquidSpringControl(
+                          onTap: () {
+                            final target = resumeChapter!;
+                            final startPage = (historyMatch != null && historyMatch.photoId == target.photoId)
+                                ? historyMatch.pageIndex
+                                : 0;
+                            Navigator.pop(popupCtx);
+                            openReaderScreen(
+                              context,
+                              albumId: g.albumId,
+                              photoId: target.photoId,
+                              title: g.title,
+                              source: 'offline',
+                              coverUrl: readerCoverUrl,
+                              initialPage: startPage,
+                              episodes: episodes,
+                            );
+                          },
+                          child: Container(
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: LiquidTokens.scene(sheetCtx),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              historyMatch != null && historyMatch.photoId == resumeChapter.photoId
+                                  ? '继续离线阅读（第 ${historyMatch.pageIndex + 1} 页）'
+                                  : '开始离线阅读',
+                              style: const TextStyle(
+                                color: CupertinoColors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: ListView(
+                          physics: const BouncingScrollPhysics(),
+                          children: [
+                            if (g.tasks.isNotEmpty) ...[
+                              Text(
+                                '下载任务 (${g.tasks.length})',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: LiquidTokens.muted(sheetCtx),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              LiquidSolidCard(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                child: Column(
+                                  children: [
+                                    for (final t in g.tasks)
+                                      _OfflineTaskTile(
+                                        task: t,
+                                        compact: true,
+                                        onPause: () => ctrl.pauseOfflineTask(t.taskId),
+                                        onResume: () => ctrl.resumeOfflineTask(t.taskId),
+                                        onCancel: () => ctrl.cancelOfflineTask(t.taskId),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            Text(
+                              '已缓存章节 (${g.chapters.length})',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: LiquidTokens.muted(sheetCtx),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            if (g.chapters.isEmpty)
+                              LiquidSolidCard(
+                                padding: const EdgeInsets.all(16),
+                                child: Center(
+                                  child: Text(
+                                    '章节正在下载中，完成后即可点击离线阅读',
+                                    style: TextStyle(fontSize: 13, color: LiquidTokens.muted(sheetCtx)),
+                                  ),
+                                ),
+                              )
+                            else
+                              LiquidSolidCard(
+                                padding: EdgeInsets.zero,
+                                child: Column(
+                                  children: [
+                                    for (int i = 0; i < g.chapters.length; i++) ...[
+                                      CupertinoListTile(
+                                        title: Text(
+                                          g.chapters[i].chapterTitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        subtitle: Text('${g.chapters[i].pageCount} 页 · 点击离线阅读'),
+                                        trailing: CupertinoButton(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                                          onPressed: () => ctrl.deleteOfflineChapter(g.chapters[i].photoId),
+                                          child: const Icon(
+                                            CupertinoIcons.trash,
+                                            size: 17,
+                                            color: CupertinoColors.systemRed,
+                                          ),
+                                        ),
+                                        onTap: () {
+                                          final ch = g.chapters[i];
+                                          final startPage =
+                                              (historyMatch != null && historyMatch.photoId == ch.photoId)
+                                                  ? historyMatch.pageIndex
+                                                  : 0;
+                                          Navigator.pop(popupCtx);
+                                          openReaderScreen(
+                                            context,
+                                            albumId: g.albumId,
+                                            photoId: ch.photoId,
+                                            title: g.title,
+                                            source: 'offline',
+                                            coverUrl: readerCoverUrl,
+                                            initialPage: startPage,
+                                            episodes: episodes,
+                                          );
+                                        },
+                                      ),
+                                      if (i < g.chapters.length - 1)
+                                        Container(height: 0.7, color: LiquidTokens.separator(sheetCtx)),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        onPressed: () async {
+                          final ok = await showCupertinoDialog<bool>(
+                            context: sheetCtx,
+                            builder: (dctx) => CupertinoAlertDialog(
+                              title: const Text('删除整本离线缓存'),
+                              content: Text('确定删除「${g.title}」的所有本地缓存图片吗？'),
+                              actions: [
+                                CupertinoDialogAction(
+                                  child: const Text('取消'),
+                                  onPressed: () => Navigator.pop(dctx, false),
+                                ),
+                                CupertinoDialogAction(
+                                  isDestructiveAction: true,
+                                  onPressed: () => Navigator.pop(dctx, true),
+                                  child: const Text('删除'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (ok == true) {
+                            await ctrl.deleteOfflineAlbum(g.albumId);
+                          }
+                        },
+                        child: const Text(
+                          '删除本作全部离线缓存',
+                          style: TextStyle(color: CupertinoColors.systemRed, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   List<Widget> _buildShelves(BuildContext context) {
+    final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
+    final offlineFolders = ref.watch(hybridControllerProvider.select((s) => s.offlineFolders));
+    final offlineTasks = ref.watch(hybridControllerProvider.select((s) => s.offlineTasks));
+    final offlineReady = ref.watch(hybridControllerProvider.select((s) => s.offlineReady));
+
+    final activeDownloadsCount = offlineTasks.where((t) => t.status.isActive).length;
+    final downloadedLabel = activeDownloadsCount > 0
+        ? '已下载 (${offlineAlbums.length} · 队列$activeDownloadsCount)'
+        : '已下载漫画 (${offlineAlbums.length})';
+
+    final headerSlivers = <Widget>[
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LiquidSegmentedPill<String>(
+                value: _shelfSubTab,
+                items: [
+                  const (value: 'items', label: '书单条目'),
+                  (value: 'downloaded', label: downloadedLabel),
+                ],
+                onChanged: (v) => setState(() => _shelfSubTab = v),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _shelfSubTab == 'items'
+                    ? '仅保存作品 ID、标题与封面地址，不占用手机存储空间'
+                    : '已下载到手机本地的漫画，支持文件夹归类、实时进度与断网阅读',
+                style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ];
+
+    if (_shelfSubTab == 'downloaded') {
+      return [
+        ...headerSlivers,
+        ..._buildOfflineDownloaded(
+          context,
+          offlineAlbums: offlineAlbums,
+          offlineFolders: offlineFolders,
+          offlineTasks: offlineTasks,
+          offlineReady: offlineReady,
+        ),
+      ];
+    }
+
     if (_shelvesLoading) {
-      return const [SliverFillRemaining(child: Center(child: CupertinoActivityIndicator()))];
+      return [
+        ...headerSlivers,
+        const SliverFillRemaining(child: Center(child: CupertinoActivityIndicator())),
+      ];
     }
     final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
+    final downloadedIds = offlineAlbums
+        .where((g) => g.chapters.isNotEmpty)
+        .map((g) => g.albumId)
+        .toSet();
     LocalShelfModel? activeShelf;
     for (final s in _shelves) {
       if (s.shelfId == _selectedShelfId) {
@@ -904,6 +1646,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       }
     }
     return [
+      ...headerSlivers,
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
@@ -955,7 +1698,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         SliverFillRemaining(
           hasScrollBody: false,
           child: Center(
-            child: Text('暂无本地书单，点击右上角「+ 新建」', style: TextStyle(color: LiquidTokens.muted(context))),
+            child: Text('暂无书单条目，点击右上角「+ 新建」', style: TextStyle(color: LiquidTokens.muted(context))),
           ),
         )
       else if (_shelfItems.isEmpty)
@@ -978,10 +1721,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             delegate: SliverChildBuilderDelegate(
               (ctx, idx) {
                 final it = _shelfItems[idx];
+                final isDownloaded = downloadedIds.contains(it.albumId);
                 return Stack(
                   fit: StackFit.expand,
                   children: [
                     ModernComicCard(
+                      badge: isDownloaded ? '已下载' : null,
                       album: ComicSummary(
                         albumId: it.albumId,
                         title: it.title,
@@ -993,7 +1738,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                     Positioned(
                       top: 8,
-                      right: 8,
+                      left: 8,
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () async {
@@ -1023,6 +1768,246 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     ];
   }
 
+  List<Widget> _buildOfflineDownloaded(
+    BuildContext context, {
+    required List<OfflineAlbumGroup> offlineAlbums,
+    required List<OfflineFolderModel> offlineFolders,
+    required List<OfflineDownloadTask> offlineTasks,
+    required bool offlineReady,
+  }) {
+    if (!offlineReady) {
+      return const [SliverFillRemaining(child: Center(child: CupertinoActivityIndicator()))];
+    }
+
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
+    final incompleteTasks = offlineTasks.where((t) => t.status.isIncomplete).toList();
+    final hasFinishedTasks = offlineTasks.any(
+      (t) => t.status == OfflineTaskStatus.completed || t.status == OfflineTaskStatus.cancelled,
+    );
+
+    final validFolderId = _offlineFolderId == 'all' ||
+            _offlineFolderId.isEmpty ||
+            offlineFolders.any((f) => f.folderId == _offlineFolderId)
+        ? _offlineFolderId
+        : 'all';
+
+    OfflineFolderModel? activeFolder;
+    for (final f in offlineFolders) {
+      if (f.folderId == validFolderId) {
+        activeFolder = f;
+        break;
+      }
+    }
+
+    final uncategorizedCount = offlineAlbums.where((g) => g.folderId.isEmpty).length;
+    final visibleAlbums = offlineAlbums.where((g) {
+      if (validFolderId == 'all') return true;
+      return g.folderId == validFolderId;
+    }).toList();
+
+    if (_offlineOrderBy == 'title') {
+      visibleAlbums.sort((a, b) => a.title.compareTo(b.title));
+    } else {
+      visibleAlbums.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    }
+
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 36,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _FolderPill(
+                        label: '全部 (${offlineAlbums.length})',
+                        active: validFolderId == 'all',
+                        onTap: () => setState(() => _offlineFolderId = 'all'),
+                      ),
+                      const SizedBox(width: 8),
+                      _FolderPill(
+                        label: '未分类 ($uncategorizedCount)',
+                        active: validFolderId.isEmpty,
+                        onTap: () => setState(() => _offlineFolderId = ''),
+                      ),
+                      for (final f in offlineFolders) ...[
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onLongPress: () => _openOfflineFolderManageSheet(f),
+                          child: _FolderPill(
+                            label: '${f.name} (${offlineAlbums.where((g) => g.folderId == f.folderId).length})',
+                            active: validFolderId == f.folderId,
+                            onTap: () => setState(() => _offlineFolderId = f.folderId),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (activeFolder != null)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  onPressed: () => _openOfflineFolderManageSheet(activeFolder!),
+                  child: Icon(CupertinoIcons.ellipsis_circle, size: 20, color: LiquidTokens.accentStrong(context)),
+                ),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                onPressed: _createOfflineFolder,
+                child: const Text('+ 新建'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: LiquidSegmentedPill<String>(
+                  value: _offlineOrderBy,
+                  items: const [
+                    (value: 'recent', label: '最近缓存'),
+                    (value: 'title', label: '作品名称'),
+                  ],
+                  onChanged: (v) => setState(() => _offlineOrderBy = v),
+                ),
+              ),
+              const SizedBox(width: 8),
+              LiquidSpringControl(
+                onTap: _importOfflineArchives,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.accentSoft(context),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: LiquidTokens.accentStrong(context).withValues(alpha: 0.28),
+                      width: 0.7,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.tray_arrow_down,
+                        size: 14,
+                        color: LiquidTokens.accentStrong(context),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '导入 .zip/.cbz',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accentStrong(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (incompleteTasks.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+          sliver: SliverToBoxAdapter(
+            child: LiquidSolidCard(
+              borderRadius: 20,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '下载队列 (${incompleteTasks.length})',
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                      ),
+                      if (hasFinishedTasks)
+                        CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(24, 24),
+                          onPressed: ctrl.clearFinishedOfflineTasks,
+                          child: const Text('清理已完成', style: TextStyle(fontSize: 12)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  for (final t in incompleteTasks)
+                    _OfflineTaskTile(
+                      task: t,
+                      onPause: () => ctrl.pauseOfflineTask(t.taskId),
+                      onResume: () => ctrl.resumeOfflineTask(t.taskId),
+                      onCancel: () => ctrl.cancelOfflineTask(t.taskId),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      if (visibleAlbums.isEmpty)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                validFolderId == 'all'
+                    ? '暂无已下载漫画，可在作品详情页点击「下载」，或点击「导入 .zip/.cbz」添加本地归档'
+                    : '该文件夹暂无已下载漫画',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: LiquidTokens.muted(context), fontSize: 13.5),
+              ),
+            ),
+          ),
+        )
+      else
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: crossCount,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.60,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (ctx, idx) {
+                final g = visibleAlbums[idx];
+                return GestureDetector(
+                  onLongPress: () => _pickMoveOfflineFolder(g.albumId, g.folderId),
+                  child: ModernComicCard(
+                    localCoverPath: g.localCoverPath,
+                    badge: g.badgeText,
+                    album: ComicSummary(
+                      albumId: g.albumId,
+                      title: g.title,
+                      author: g.author.isNotEmpty ? g.author : '${g.chapters.length} 话',
+                      coverUrl: g.coverUrl,
+                    ),
+                    onTap: () => _openOfflineAlbumSheet(g),
+                  ),
+                );
+              },
+              childCount: visibleAlbums.length,
+            ),
+          ),
+        ),
+    ];
+  }
+
   List<Widget> _buildLanLibrary(BuildContext context) {
     if (_lanLibLoading) {
       return const [SliverFillRemaining(child: Center(child: CupertinoActivityIndicator()))];
@@ -1035,7 +2020,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('服务端本地书库暂无漫画', style: TextStyle(color: LiquidTokens.muted(context))),
+                Text('服务端暂无已下载漫画', style: TextStyle(color: LiquidTokens.muted(context))),
                 const SizedBox(height: 12),
                 CupertinoButton.filled(
                   onPressed: () => _loadLanLibrary(scan: true),
@@ -1163,6 +2148,116 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         ),
       ),
     ];
+  }
+}
+
+class _OfflineTaskTile extends StatelessWidget {
+  final OfflineDownloadTask task;
+  final bool compact;
+  final VoidCallback onPause;
+  final VoidCallback onResume;
+  final VoidCallback onCancel;
+
+  const _OfflineTaskTile({
+    required this.task,
+    this.compact = false,
+    required this.onPause,
+    required this.onResume,
+    required this.onCancel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final statusLabel = switch (task.status) {
+      OfflineTaskStatus.running => task.totalPages > 0
+          ? '下载中 · ${task.progressPercent}% (${task.completedPages}/${task.totalPages}页)'
+          : '正在获取章节图片...',
+      OfflineTaskStatus.queued => '排队等待中',
+      OfflineTaskStatus.paused => task.totalPages > 0
+          ? '已暂停 · ${task.completedPages}/${task.totalPages}页'
+          : '已暂停',
+      OfflineTaskStatus.failed => '失败: ${task.error ?? "网络异常"}',
+      OfflineTaskStatus.completed => '已完成',
+      OfflineTaskStatus.cancelled => '已取消',
+    };
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: compact ? 8 : 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      compact ? task.chapterTitle : '${task.albumTitle} · ${task.chapterTitle}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      statusLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: task.status == OfflineTaskStatus.failed
+                            ? CupertinoColors.systemRed
+                            : LiquidTokens.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (task.status.isActive)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: const Size(28, 28),
+                  onPressed: onPause,
+                  child: const Text('暂停', style: TextStyle(fontSize: 12.5)),
+                )
+              else if (task.status == OfflineTaskStatus.paused || task.status == OfflineTaskStatus.failed)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: const Size(28, 28),
+                  onPressed: onResume,
+                  child: Text(
+                    task.status == OfflineTaskStatus.failed ? '重试' : '继续',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                minimumSize: const Size(28, 28),
+                onPressed: onCancel,
+                child: const Icon(CupertinoIcons.xmark_circle, size: 17, color: CupertinoColors.systemRed),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              height: 4.5,
+              color: LiquidTokens.elevated(context),
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: task.totalPages > 0 ? task.progress : (task.status == OfflineTaskStatus.running ? 0.08 : 0.0),
+                child: Container(
+                  color: task.status == OfflineTaskStatus.failed
+                      ? CupertinoColors.systemRed
+                      : LiquidTokens.accentStrong(context),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

@@ -145,5 +145,29 @@ void main() {
     expect(categorySec.supportsMore, isTrue);
     expect(searchSec.supportsMore, isTrue);
     expect(novelSec.supportsMore, isFalse);
+
+    final folder = OfflineFolderModel.fromJson({
+      'folder_id': 'f1',
+      'name': '纯爱收藏',
+      'updated_at': 123456,
+    });
+    expect(folder.folderId, 'f1');
+    expect(folder.toJson()['name'], '纯爱收藏');
+
+    final task = OfflineDownloadTask.fromJson({
+      'task_id': '1489509:1489509',
+      'album_id': '1489509',
+      'photo_id': '1489509',
+      'album_title': 'Demo Comic',
+      'chapter_title': '第 1 话',
+      'chapter_index': 1,
+      'folder_id': 'f1',
+      'status': 'running',
+      'completed_pages': 12,
+      'total_pages': 24,
+    });
+    expect(task.status, OfflineTaskStatus.running);
+    expect(task.progressPercent, 50);
+    expect(task.toJson()['folder_id'], 'f1');
   });
 }

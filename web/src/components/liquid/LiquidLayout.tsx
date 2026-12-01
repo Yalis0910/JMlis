@@ -5,7 +5,6 @@ import {
   Compass,
   Download,
   FolderHeart,
-  HardDrive,
   LayoutGrid,
   Moon,
   Search,
@@ -20,7 +19,6 @@ import { LiquidGlass } from './LiquidGlass';
 const DESKTOP_NAV = [
   { to: '/', label: '探索', icon: Compass, end: true },
   { to: '/explore', label: '排行分类', icon: LayoutGrid },
-  { to: '/library', label: '本地书库', icon: HardDrive },
   { to: '/downloads', label: '下载队列', icon: Download },
   { to: '/favorites', label: '我的收藏', icon: FolderHeart },
 ];
@@ -28,7 +26,6 @@ const DESKTOP_NAV = [
 const MOBILE_TABS = [
   { to: '/', label: '探索', icon: Compass, end: true },
   { to: '/explore', label: '分类', icon: LayoutGrid },
-  { to: '/library', label: '书库', icon: HardDrive },
   { to: '/downloads', label: '下载', icon: Download },
   { to: '/favorites', label: '我的', icon: FolderHeart },
 ];
@@ -288,7 +285,7 @@ export function LiquidLayout() {
             {
               body:
                 updated.status === 'completed'
-                  ? `${title} 已保存至本地书库`
+                  ? `${title} 已保存至「本地书单 · 已下载漫画」`
                   : `${title}：${updated.error || '请检查网络或代理设置'}`,
               icon: '/icon.png',
               tag: `jmlis-dl-${updated.task_id}-${updated.status}`,

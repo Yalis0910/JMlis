@@ -610,7 +610,11 @@ class OfflineChapterMeta {
   final String albumTitle;
   final String photoId;
   final String chapterTitle;
+  final int chapterIndex;
+  final String author;
   final String coverUrl;
+  final String localCoverPath;
+  final String folderId;
   final int pageCount;
   final int cachedAt;
 
@@ -619,17 +623,52 @@ class OfflineChapterMeta {
     required this.albumTitle,
     required this.photoId,
     required this.chapterTitle,
+    this.chapterIndex = 0,
+    this.author = '',
     this.coverUrl = '',
+    this.localCoverPath = '',
+    this.folderId = '',
     required this.pageCount,
     required this.cachedAt,
   });
+
+  OfflineChapterMeta copyWith({
+    String? albumId,
+    String? albumTitle,
+    String? photoId,
+    String? chapterTitle,
+    int? chapterIndex,
+    String? author,
+    String? coverUrl,
+    String? localCoverPath,
+    String? folderId,
+    int? pageCount,
+    int? cachedAt,
+  }) =>
+      OfflineChapterMeta(
+        albumId: albumId ?? this.albumId,
+        albumTitle: albumTitle ?? this.albumTitle,
+        photoId: photoId ?? this.photoId,
+        chapterTitle: chapterTitle ?? this.chapterTitle,
+        chapterIndex: chapterIndex ?? this.chapterIndex,
+        author: author ?? this.author,
+        coverUrl: coverUrl ?? this.coverUrl,
+        localCoverPath: localCoverPath ?? this.localCoverPath,
+        folderId: folderId ?? this.folderId,
+        pageCount: pageCount ?? this.pageCount,
+        cachedAt: cachedAt ?? this.cachedAt,
+      );
 
   Map<String, dynamic> toJson() => {
         'album_id': albumId,
         'album_title': albumTitle,
         'photo_id': photoId,
         'chapter_title': chapterTitle,
+        'chapter_index': chapterIndex,
+        'author': author,
         'cover_url': coverUrl,
+        'local_cover_path': localCoverPath,
+        'folder_id': folderId,
         'page_count': pageCount,
         'cached_at': cachedAt,
       };
@@ -639,10 +678,374 @@ class OfflineChapterMeta {
         albumTitle: '${json['album_title'] ?? ''}',
         photoId: '${json['photo_id'] ?? ''}',
         chapterTitle: '${json['chapter_title'] ?? ''}',
+        chapterIndex: parseJsonInt(json['chapter_index']),
+        author: '${json['author'] ?? ''}',
         coverUrl: '${json['cover_url'] ?? ''}',
+        localCoverPath: '${json['local_cover_path'] ?? ''}',
+        folderId: '${json['folder_id'] ?? ''}',
         pageCount: parseJsonInt(json['page_count']),
         cachedAt: parseJsonInt(json['cached_at']),
       );
+}
+
+class OfflineFolderModel {
+  final String folderId;
+  final String name;
+  final int updatedAt;
+
+  const OfflineFolderModel({
+    required this.folderId,
+    required this.name,
+    this.updatedAt = 0,
+  });
+
+  OfflineFolderModel copyWith({String? folderId, String? name, int? updatedAt}) => OfflineFolderModel(
+        folderId: folderId ?? this.folderId,
+        name: name ?? this.name,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'folder_id': folderId,
+        'name': name,
+        'updated_at': updatedAt,
+      };
+
+  factory OfflineFolderModel.fromJson(Map<String, dynamic> json) => OfflineFolderModel(
+        folderId: '${json['folder_id'] ?? ''}',
+        name: '${json['name'] ?? ''}',
+        updatedAt: parseJsonInt(json['updated_at']),
+      );
+}
+
+class OfflineAlbumMeta {
+  final String albumId;
+  final String title;
+  final String author;
+  final String coverUrl;
+  final String localCoverPath;
+  final String folderId;
+  final int updatedAt;
+
+  const OfflineAlbumMeta({
+    required this.albumId,
+    required this.title,
+    this.author = '',
+    this.coverUrl = '',
+    this.localCoverPath = '',
+    this.folderId = '',
+    this.updatedAt = 0,
+  });
+
+  OfflineAlbumMeta copyWith({
+    String? albumId,
+    String? title,
+    String? author,
+    String? coverUrl,
+    String? localCoverPath,
+    String? folderId,
+    int? updatedAt,
+  }) =>
+      OfflineAlbumMeta(
+        albumId: albumId ?? this.albumId,
+        title: title ?? this.title,
+        author: author ?? this.author,
+        coverUrl: coverUrl ?? this.coverUrl,
+        localCoverPath: localCoverPath ?? this.localCoverPath,
+        folderId: folderId ?? this.folderId,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'album_id': albumId,
+        'title': title,
+        'author': author,
+        'cover_url': coverUrl,
+        'local_cover_path': localCoverPath,
+        'folder_id': folderId,
+        'updated_at': updatedAt,
+      };
+
+  factory OfflineAlbumMeta.fromJson(Map<String, dynamic> json) => OfflineAlbumMeta(
+        albumId: '${json['album_id'] ?? ''}',
+        title: '${json['title'] ?? ''}',
+        author: '${json['author'] ?? ''}',
+        coverUrl: '${json['cover_url'] ?? ''}',
+        localCoverPath: '${json['local_cover_path'] ?? ''}',
+        folderId: '${json['folder_id'] ?? ''}',
+        updatedAt: parseJsonInt(json['updated_at']),
+      );
+}
+
+enum OfflineTaskStatus {
+  queued,
+  running,
+  paused,
+  completed,
+  failed,
+  cancelled;
+
+  bool get isActive => this == queued || this == running;
+  bool get isIncomplete => this == queued || this == running || this == paused || this == failed;
+
+  static OfflineTaskStatus fromName(String raw) {
+    for (final v in values) {
+      if (v.name == raw) return v;
+    }
+    return OfflineTaskStatus.queued;
+  }
+}
+
+class OfflineDownloadTask {
+  final String taskId;
+  final String albumId;
+  final String photoId;
+  final String albumTitle;
+  final String chapterTitle;
+  final int chapterIndex;
+  final String author;
+  final String coverUrl;
+  final String folderId;
+  final OfflineTaskStatus status;
+  final int completedPages;
+  final int totalPages;
+  final String? error;
+  final int createdAt;
+  final int updatedAt;
+
+  const OfflineDownloadTask({
+    required this.taskId,
+    required this.albumId,
+    required this.photoId,
+    required this.albumTitle,
+    required this.chapterTitle,
+    this.chapterIndex = 0,
+    this.author = '',
+    this.coverUrl = '',
+    this.folderId = '',
+    this.status = OfflineTaskStatus.queued,
+    this.completedPages = 0,
+    this.totalPages = 0,
+    this.error,
+    this.createdAt = 0,
+    this.updatedAt = 0,
+  });
+
+  double get progress => totalPages > 0 ? (completedPages / totalPages).clamp(0.0, 1.0) : 0.0;
+  int get progressPercent => (progress * 100).round().clamp(0, 100);
+
+  OfflineDownloadTask copyWith({
+    String? taskId,
+    String? albumId,
+    String? photoId,
+    String? albumTitle,
+    String? chapterTitle,
+    int? chapterIndex,
+    String? author,
+    String? coverUrl,
+    String? folderId,
+    OfflineTaskStatus? status,
+    int? completedPages,
+    int? totalPages,
+    String? error,
+    bool clearError = false,
+    int? createdAt,
+    int? updatedAt,
+  }) =>
+      OfflineDownloadTask(
+        taskId: taskId ?? this.taskId,
+        albumId: albumId ?? this.albumId,
+        photoId: photoId ?? this.photoId,
+        albumTitle: albumTitle ?? this.albumTitle,
+        chapterTitle: chapterTitle ?? this.chapterTitle,
+        chapterIndex: chapterIndex ?? this.chapterIndex,
+        author: author ?? this.author,
+        coverUrl: coverUrl ?? this.coverUrl,
+        folderId: folderId ?? this.folderId,
+        status: status ?? this.status,
+        completedPages: completedPages ?? this.completedPages,
+        totalPages: totalPages ?? this.totalPages,
+        error: clearError ? null : (error ?? this.error),
+        createdAt: createdAt ?? this.createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'task_id': taskId,
+        'album_id': albumId,
+        'photo_id': photoId,
+        'album_title': albumTitle,
+        'chapter_title': chapterTitle,
+        'chapter_index': chapterIndex,
+        'author': author,
+        'cover_url': coverUrl,
+        'folder_id': folderId,
+        'status': status.name,
+        'completed_pages': completedPages,
+        'total_pages': totalPages,
+        'error': error,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+      };
+
+  factory OfflineDownloadTask.fromJson(Map<String, dynamic> json) => OfflineDownloadTask(
+        taskId: '${json['task_id'] ?? ''}',
+        albumId: '${json['album_id'] ?? ''}',
+        photoId: '${json['photo_id'] ?? ''}',
+        albumTitle: '${json['album_title'] ?? ''}',
+        chapterTitle: '${json['chapter_title'] ?? ''}',
+        chapterIndex: parseJsonInt(json['chapter_index']),
+        author: '${json['author'] ?? ''}',
+        coverUrl: '${json['cover_url'] ?? ''}',
+        folderId: '${json['folder_id'] ?? ''}',
+        status: OfflineTaskStatus.fromName('${json['status'] ?? 'queued'}'),
+        completedPages: parseJsonInt(json['completed_pages']),
+        totalPages: parseJsonInt(json['total_pages']),
+        error: json['error']?.toString(),
+        createdAt: parseJsonInt(json['created_at']),
+        updatedAt: parseJsonInt(json['updated_at']),
+      );
+}
+
+class OfflineAlbumGroup {
+  final String albumId;
+  final String title;
+  final String author;
+  final String coverUrl;
+  final String localCoverPath;
+  final String folderId;
+  final List<OfflineChapterMeta> chapters;
+  final List<OfflineDownloadTask> tasks;
+  final int updatedAt;
+
+  const OfflineAlbumGroup({
+    required this.albumId,
+    required this.title,
+    this.author = '',
+    this.coverUrl = '',
+    this.localCoverPath = '',
+    this.folderId = '',
+    this.chapters = const [],
+    this.tasks = const [],
+    this.updatedAt = 0,
+  });
+
+  int get totalPages => chapters.fold(0, (sum, c) => sum + c.pageCount);
+  bool get hasActiveDownload => tasks.any((t) => t.status.isActive);
+  bool get hasFailedTask => !hasActiveDownload && tasks.any((t) => t.status == OfflineTaskStatus.failed);
+  bool get hasPausedTask => !hasActiveDownload && tasks.any((t) => t.status == OfflineTaskStatus.paused);
+
+  double get activeProgress {
+    final relevant = tasks.where((t) => t.status.isIncomplete).toList();
+    if (relevant.isEmpty) return 1.0;
+    final total = relevant.fold<int>(0, (s, t) => s + t.totalPages);
+    if (total <= 0) return 0.0;
+    final done = relevant.fold<int>(0, (s, t) => s + t.completedPages);
+    return (done / total).clamp(0.0, 1.0);
+  }
+
+  String get badgeText {
+    if (hasActiveDownload) {
+      final total = tasks.where((t) => t.status.isIncomplete).fold<int>(0, (s, t) => s + t.totalPages);
+      if (total <= 0) return '准备中';
+      return '下载 ${(activeProgress * 100).round()}%';
+    }
+    if (hasFailedTask) return '下载失败';
+    if (hasPausedTask) return '已暂停';
+    if (chapters.length > 1) return '${chapters.length}话 · ${totalPages}P';
+    return '${totalPages}P';
+  }
+}
+
+/// 将离线章节、作品元数据与活跃任务按 `albumId` 聚合并规范化文件夹归属。
+List<OfflineAlbumGroup> buildOfflineAlbumGroups({
+  required List<OfflineChapterMeta> chapters,
+  required Map<String, OfflineAlbumMeta> albumMetas,
+  required List<OfflineDownloadTask> tasks,
+  required Set<String> validFolderIds,
+}) {
+  final byAlbumChapters = <String, List<OfflineChapterMeta>>{};
+  for (final ch in chapters) {
+    final aid = ch.albumId.isNotEmpty ? ch.albumId : ch.photoId;
+    byAlbumChapters.putIfAbsent(aid, () => []).add(ch);
+  }
+
+  final byAlbumTasks = <String, List<OfflineDownloadTask>>{};
+  for (final t in tasks) {
+    if (t.status == OfflineTaskStatus.cancelled || t.status == OfflineTaskStatus.completed) continue;
+    final aid = t.albumId.isNotEmpty ? t.albumId : t.photoId;
+    byAlbumTasks.putIfAbsent(aid, () => []).add(t);
+  }
+
+  final allIds = <String>{...byAlbumChapters.keys, ...byAlbumTasks.keys};
+  final groups = <OfflineAlbumGroup>[];
+
+  for (final aid in allIds) {
+    final chList = List<OfflineChapterMeta>.from(byAlbumChapters[aid] ?? const []);
+    chList.sort((a, b) {
+      if (a.chapterIndex != 0 && b.chapterIndex != 0 && a.chapterIndex != b.chapterIndex) {
+        return a.chapterIndex.compareTo(b.chapterIndex);
+      }
+      return a.cachedAt.compareTo(b.cachedAt);
+    });
+    final tList = List<OfflineDownloadTask>.from(byAlbumTasks[aid] ?? const []);
+    final meta = albumMetas[aid];
+
+    final firstCh = chList.isNotEmpty ? chList.first : null;
+    final firstTask = tList.isNotEmpty ? tList.first : null;
+
+    final rawTitle = (meta?.title.isNotEmpty ?? false)
+        ? meta!.title
+        : (firstCh?.albumTitle.isNotEmpty ?? false)
+            ? firstCh!.albumTitle
+            : (firstTask?.albumTitle.isNotEmpty ?? false)
+                ? firstTask!.albumTitle
+                : 'JM$aid';
+    final rawAuthor = (meta?.author.isNotEmpty ?? false)
+        ? meta!.author
+        : (firstCh?.author.isNotEmpty ?? false)
+            ? firstCh!.author
+            : (firstTask?.author ?? '');
+    final rawCover = (meta?.coverUrl.isNotEmpty ?? false)
+        ? meta!.coverUrl
+        : (firstCh?.coverUrl.isNotEmpty ?? false)
+            ? firstCh!.coverUrl
+            : (firstTask?.coverUrl ?? '');
+    final rawLocalCover = (meta?.localCoverPath.isNotEmpty ?? false)
+        ? meta!.localCoverPath
+        : (firstCh?.localCoverPath ?? '');
+    final rawFolder = (meta != null && meta.folderId.isNotEmpty)
+        ? meta.folderId
+        : (firstCh?.folderId.isNotEmpty ?? false)
+            ? firstCh!.folderId
+            : (firstTask?.folderId ?? '');
+    final resolvedFolder = validFolderIds.contains(rawFolder) ? rawFolder : '';
+
+    var latest = meta?.updatedAt ?? 0;
+    for (final c in chList) {
+      if (c.cachedAt > latest) latest = c.cachedAt;
+    }
+    for (final t in tList) {
+      if (t.updatedAt > latest) latest = t.updatedAt;
+    }
+
+    groups.add(
+      OfflineAlbumGroup(
+        albumId: aid,
+        title: rawTitle,
+        author: rawAuthor,
+        coverUrl: rawCover,
+        localCoverPath: rawLocalCover,
+        folderId: resolvedFolder,
+        chapters: chList,
+        tasks: tList,
+        updatedAt: latest,
+      ),
+    );
+  }
+
+  groups.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  return groups;
 }
 
 class LocalLibraryItem {

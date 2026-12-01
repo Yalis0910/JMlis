@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
@@ -57,6 +58,7 @@ class JmlisColors {
 
 class ModernCoverImage extends ConsumerStatefulWidget {
   final String coverUrl;
+  final String? localPath;
   final List<String> fallbacks;
   final Map<String, String> headers;
   final double borderRadius;
@@ -69,6 +71,7 @@ class ModernCoverImage extends ConsumerStatefulWidget {
   const ModernCoverImage({
     super.key,
     required this.coverUrl,
+    this.localPath,
     this.fallbacks = const [],
     this.headers = const {},
     this.borderRadius = 16,
@@ -129,13 +132,56 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
       );
     }
 
+    final localFilePath = widget.localPath != null && widget.localPath!.isNotEmpty
+        ? widget.localPath!
+        : (widget.coverUrl.startsWith('file://') ? widget.coverUrl.substring(7) : null);
+    final hasLocalFile = localFilePath != null && File(localFilePath).existsSync();
     final urls = _candidates;
-    final hasImage = _urlIndex < urls.length;
+    final hasImage = hasLocalFile || _urlIndex < urls.length;
     final isBlurred = privacy == CoverPrivacyMode.blur && !_tempReveal && hasImage;
     final showPreviewToggle = widget.allowPreview &&
         (widget.width == null || widget.width! >= 72) &&
         privacy == CoverPrivacyMode.blur &&
         hasImage;
+
+    Widget fallbackBox(BuildContext ctx) => Container(
+          width: widget.width,
+          height: widget.height,
+          color: LiquidTokens.elevated(ctx),
+          alignment: Alignment.center,
+          child: Icon(
+            CupertinoIcons.book,
+            size: 24,
+            color: LiquidTokens.muted(ctx),
+          ),
+        );
+
+    Widget buildNetworkChild() => Image.network(
+          urls[_urlIndex],
+          width: widget.width,
+          height: widget.height,
+          fit: widget.fit,
+          cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
+          headers: widget.headers.isEmpty ? null : widget.headers,
+          loadingBuilder: (ctx, imgChild, progress) {
+            if (progress == null) return imgChild;
+            return Container(
+              width: widget.width,
+              height: widget.height,
+              color: LiquidTokens.elevated(ctx),
+              alignment: Alignment.center,
+              child: const CupertinoActivityIndicator(radius: 10),
+            );
+          },
+          errorBuilder: (ctx, _, __) {
+            if (_urlIndex + 1 < urls.length) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) setState(() => _urlIndex++);
+              });
+            }
+            return fallbackBox(ctx);
+          },
+        );
 
     Widget child = !hasImage
         ? Container(
@@ -149,42 +195,16 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
               color: LiquidTokens.muted(context),
             ),
           )
-        : Image.network(
-            urls[_urlIndex],
-            width: widget.width,
-            height: widget.height,
-            fit: widget.fit,
-            cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
-            headers: widget.headers.isEmpty ? null : widget.headers,
-            loadingBuilder: (ctx, imgChild, progress) {
-              if (progress == null) return imgChild;
-              return Container(
+        : hasLocalFile
+            ? Image.file(
+                File(localFilePath),
                 width: widget.width,
                 height: widget.height,
-                color: LiquidTokens.elevated(ctx),
-                alignment: Alignment.center,
-                child: const CupertinoActivityIndicator(radius: 10),
-              );
-            },
-            errorBuilder: (ctx, _, __) {
-              if (_urlIndex + 1 < urls.length) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) setState(() => _urlIndex++);
-                });
-              }
-              return Container(
-                width: widget.width,
-                height: widget.height,
-                color: LiquidTokens.elevated(ctx),
-                alignment: Alignment.center,
-                child: Icon(
-                  CupertinoIcons.book,
-                  size: 24,
-                  color: LiquidTokens.muted(ctx),
-                ),
-              );
-            },
-          );
+                fit: widget.fit,
+                cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
+                errorBuilder: (ctx, _, __) => _urlIndex < urls.length ? buildNetworkChild() : fallbackBox(ctx),
+              )
+            : buildNetworkChild();
 
     if (isBlurred) {
       child = ImageFiltered(
@@ -249,6 +269,7 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
 /// Solid Reading Card with Clear Glass cover chips.
 class ModernComicCard extends StatelessWidget {
   final ComicSummary album;
+  final String? localCoverPath;
   final int? rank;
   final String? badge;
   final VoidCallback onTap;
@@ -256,6 +277,7 @@ class ModernComicCard extends StatelessWidget {
   const ModernComicCard({
     super.key,
     required this.album,
+    this.localCoverPath,
     this.rank,
     this.badge,
     required this.onTap,
@@ -278,6 +300,7 @@ class ModernComicCard extends StatelessWidget {
                 children: [
                   ModernCoverImage(
                     coverUrl: album.coverUrl,
+                    localPath: localCoverPath,
                     fallbacks: album.coverFallbacks,
                     headers: album.coverHeaders,
                     borderRadius: 15,

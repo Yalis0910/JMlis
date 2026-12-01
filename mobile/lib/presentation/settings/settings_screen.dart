@@ -3,12 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/network/pairing_uri.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
+import 'qr_scanner_screen.dart';
 import 'update_sheet.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -80,6 +82,45 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _applyPairingConfig(PairingConfig config) async {
+    _urlCtrl.text = config.serverUrl;
+    _tokenCtrl.text = config.panelToken;
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final current = ref.read(hybridControllerProvider).settings;
+    final nextPreference = current.preference == ConnectionPreference.directOnly
+        ? ConnectionPreference.auto
+        : current.preference;
+    await ctrl.updateSettings(
+      current.copyWith(
+        serverUrl: config.serverUrl,
+        panelToken: config.panelToken,
+        preference: nextPreference,
+      ),
+    );
+    final probe = await ctrl.probeAndSwitch();
+    if (!mounted) return;
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(probe.lanReachable ? '配对成功' : '已导入配置'),
+        content: Text(probe.message),
+        actions: [
+          CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _scanPairingQr() async {
+    final config = await Navigator.of(context, rootNavigator: true).push<PairingConfig>(
+      CupertinoPageRoute(
+        builder: (_) => const QrScannerScreen(),
+      ),
+    );
+    if (config == null || !mounted) return;
+    await _applyPairingConfig(config);
+  }
+
   Future<void> _importPairingUri() async {
     final pairCtrl = TextEditingController();
     final raw = await showCupertinoDialog<String>(
@@ -110,17 +151,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     Future<void>.delayed(const Duration(milliseconds: 400), pairCtrl.dispose);
     if (raw == null || raw.isEmpty || !mounted) return;
 
-    String nextUrl = '';
-    String nextToken = '';
-    final parsed = Uri.tryParse(raw);
-    if (parsed != null && parsed.scheme == 'jmlis') {
-      nextUrl = (parsed.queryParameters['url'] ?? '').trim();
-      nextToken = (parsed.queryParameters['token'] ?? '').trim();
-    } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
-      nextUrl = raw;
-    }
-
-    if (nextUrl.isEmpty) {
+    final config = parsePairingPayload(raw);
+    if (config == null) {
       showCupertinoDialog(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
@@ -134,25 +166,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return;
     }
 
-    _urlCtrl.text = nextUrl;
-    _tokenCtrl.text = nextToken;
-    final ctrl = ref.read(hybridControllerProvider.notifier);
-    final current = ref.read(hybridControllerProvider).settings;
-    await ctrl.updateSettings(
-      current.copyWith(serverUrl: nextUrl, panelToken: nextToken),
-    );
-    final probe = await ctrl.probeAndSwitch();
-    if (!mounted) return;
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(probe.lanReachable ? '配对成功' : '已导入配置'),
-        content: Text(probe.message),
-        actions: [
-          CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
-        ],
-      ),
-    );
+    await _applyPairingConfig(config);
   }
 
   Future<void> _openDailyCalendar() async {
@@ -534,6 +548,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                             );
                           },
+                        ),
+                        Container(height: 0.7, color: LiquidTokens.separator(context)),
+                        CupertinoListTile(
+                          title: Text(
+                            '扫码配对局域网服务端',
+                            style: TextStyle(
+                              color: LiquidTokens.accentStrong(context),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: const Text('扫描 Web 设置页中的配对二维码一键连接'),
+                          trailing: Icon(
+                            CupertinoIcons.qrcode_viewfinder,
+                            size: 20,
+                            color: LiquidTokens.accentStrong(context),
+                          ),
+                          onTap: _scanPairingQr,
                         ),
                         Container(height: 0.7, color: LiquidTokens.separator(context)),
                         CupertinoListTile(
