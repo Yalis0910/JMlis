@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -16,11 +17,11 @@ const String kReleasesPageUrl =
 /// 由 CI `--dart-define=APP_VERSION=...` 注入；本地直编时默认与 pubspec.yaml 保持同步。
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.4.0',
+  defaultValue: '2.4.1',
 );
 const int kAppBuildNumber = int.fromEnvironment(
   'APP_BUILD',
-  defaultValue: 9,
+  defaultValue: 10,
 );
 
 class AppSemVer implements Comparable<AppSemVer> {
@@ -140,7 +141,38 @@ class ApkAssetInfo {
   });
 }
 
-ApkAssetInfo? selectBestApkAsset(List<dynamic>? rawAssets) {
+Abi? _safeCurrentAbi() {
+  try {
+    return Abi.current();
+  } catch (_) {
+    return null;
+  }
+}
+
+Abi? _detectAssetAbi(String lowerName) {
+  if (lowerName.contains('arm64-v8a') ||
+      lowerName.contains('arm64') ||
+      lowerName.contains('aarch64')) {
+    return Abi.androidArm64;
+  }
+  if (lowerName.contains('armeabi-v7a') ||
+      lowerName.contains('armeabi') ||
+      lowerName.contains('arm32')) {
+    return Abi.androidArm;
+  }
+  if (lowerName.contains('x86_64') || lowerName.contains('x64')) {
+    return Abi.androidX64;
+  }
+  if (RegExp(r'(^|[^a-z0-9])x86([^a-z0-9_]|$)').hasMatch(lowerName)) {
+    return Abi.androidIA32;
+  }
+  return null;
+}
+
+ApkAssetInfo? selectBestApkAsset(
+  List<dynamic>? rawAssets, {
+  Abi? currentAbi,
+}) {
   if (rawAssets == null || rawAssets.isEmpty) return null;
   final candidates = <ApkAssetInfo>[];
   for (final item in rawAssets) {
@@ -154,16 +186,29 @@ ApkAssetInfo? selectBestApkAsset(List<dynamic>? rawAssets) {
   }
   if (candidates.isEmpty) return null;
 
+  final effectiveAbi =
+      currentAbi ?? (Platform.isAndroid ? _safeCurrentAbi() : null);
+
   int score(ApkAssetInfo asset) {
     final lower = asset.name.toLowerCase();
+    final assetAbi = _detectAssetAbi(lower);
     var s = 0;
     if (lower.startsWith('jmlis')) s += 4;
-    if (lower.contains('universal') ||
-        (!lower.contains('armeabi') && !lower.contains('x86'))) {
-      s += 3;
+    if (lower.contains('debug')) s -= 100;
+
+    if (effectiveAbi != null) {
+      if (assetAbi == effectiveAbi) {
+        s += 20;
+      } else if (assetAbi == null) {
+        s += 10;
+      } else {
+        s -= 20;
+      }
+    } else {
+      if (assetAbi == null || lower.contains('universal')) s += 5;
+      if (assetAbi == Abi.androidArm64) s += 3;
+      if (assetAbi == Abi.androidArm) s += 2;
     }
-    if (lower.contains('arm64')) s += 2;
-    if (lower.contains('debug')) s -= 10;
     return s;
   }
 
@@ -201,6 +246,7 @@ class AppReleaseInfo {
   factory AppReleaseInfo.fromGithubReleaseJson(
     Map<String, dynamic> json, {
     String currentVersion = kAppVersion,
+    Abi? currentAbi,
   }) {
     final tagName = '${json['tag_name'] ?? ''}'.trim();
     final normalizedVer = tagName.replaceFirst(RegExp(r'^[vV]'), '');
@@ -210,7 +256,10 @@ class AppReleaseInfo {
     final publishedRaw = '${json['published_at'] ?? ''}'.trim();
     final publishedAt =
         publishedRaw.isNotEmpty ? DateTime.tryParse(publishedRaw) : null;
-    final apk = selectBestApkAsset(json['assets'] as List<dynamic>?);
+    final apk = selectBestApkAsset(
+      json['assets'] as List<dynamic>?,
+      currentAbi: currentAbi,
+    );
 
     return AppReleaseInfo(
       tagName: tagName.isNotEmpty ? tagName : 'v$normalizedVer',
