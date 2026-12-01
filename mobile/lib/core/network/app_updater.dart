@@ -437,8 +437,7 @@ class AppUpdater {
           return status == 408 ||
               status == 429 ||
               (status >= 500 && status < 600);
-        case DioExceptionType.cancel:
-        case DioExceptionType.badCertificate:
+        default:
           return false;
       }
     }
