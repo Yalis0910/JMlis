@@ -1,0 +1,22 @@
+{
+  "name": "JMlis — Liquid Glass",
+  "short_name": "JMlis",
+  "description": "双端漫画阅读与管理站",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3F2ED",
+  "theme_color": "#25414A",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

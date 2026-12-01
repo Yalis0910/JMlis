@@ -95,3 +95,56 @@ def test_fetch_cover_sync_without_resp_headers_and_detect_mime(tmp_path: Path, m
     assert cached_data == jpeg_bytes
     assert cached_mime == "image/jpeg"
     assert detect_image_mime(b"\x89PNG\r\n\x1a\nxxxx") == "image/png"
+
+
+def test_async_singleflight_and_etag_304(tmp_path: Path, monkeypatch):
+    import asyncio
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+    from app.core.config import config_manager
+    from app.services import image_proxy
+    from app.services.jm_adapter import jm_adapter
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    test_cache = ImageDiskCache(cache_dir=tmp_path / "cache", max_files=20, max_size_mb=10)
+    monkeypatch.setattr(image_proxy, "image_cache", test_cache)
+
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), color=(40, 140, 200)).save(buf, format="JPEG")
+    jpeg_bytes = buf.getvalue()
+    fetch_calls = {"count": 0}
+
+    class FakeJmImageResp:
+        def __init__(self, data: bytes):
+            self.content = data
+            self.http_code = 200
+
+        def require_success(self):
+            return None
+
+    class FakeClient:
+        def get_jm_image(self, _url: str):
+            fetch_calls["count"] += 1
+            time.sleep(0.05)
+            return FakeJmImageResp(jpeg_bytes)
+
+    monkeypatch.setattr(jm_adapter, "get_client", lambda *args, **kwargs: FakeClient())
+
+    async def _run_concurrent():
+        results = await asyncio.gather(
+            *[image_proxy.fetch_cover_async("999001", size="") for _ in range(5)]
+        )
+        assert len(results) == 5
+        assert all(r[0] == jpeg_bytes for r in results)
+
+    asyncio.run(_run_concurrent())
+    # Singleflight 应将 5 个并发请求合并为 1 次上游拉取
+    assert fetch_calls["count"] == 1
+
+    with TestClient(main_mod.app) as client:
+        r1 = client.get("/api/v2/media/cover/999001")
+        assert r1.status_code == 200
+        etag = r1.headers.get("etag")
+        assert etag
+        r2 = client.get("/api/v2/media/cover/999001", headers={"If-None-Match": etag})
+        assert r2.status_code == 304

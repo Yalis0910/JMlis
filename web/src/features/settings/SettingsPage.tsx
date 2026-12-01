@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, EyeOff } from 'lucide-react';
+import { Copy, Download, Eye, EyeOff, Plus, QrCode, ShieldBan, Upload, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAppStore, type CoverPrivacyMode, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
 import { InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
@@ -41,12 +41,20 @@ export function SettingsPage() {
     setDoublePageRtl,
     doublePageCoverOffset,
     setDoublePageCoverOffset,
+    blockedTags,
+    addBlockedTag,
+    removeBlockedTag,
     showToast,
   } = useAppStore();
 
   const { data: settingsData } = useQuery({
     queryKey: ['settings'],
     queryFn: api.getSettings,
+  });
+
+  const { data: netInfo } = useQuery({
+    queryKey: ['networkInfo'],
+    queryFn: api.getNetworkInfo,
   });
 
   const { data: domains, refetch: refetchDomains, isFetching: domainsFetching } = useQuery({
@@ -59,9 +67,14 @@ export function SettingsPage() {
   const [dirRule, setDirRule] = useState('');
   const [threadCount, setThreadCount] = useState(4);
   const [maxConcurrentDownloads, setMaxConcurrentDownloads] = useState(2);
+  const [downloadAutoRetry, setDownloadAutoRetry] = useState(1);
   const [cacheDir, setCacheDir] = useState('');
   const [cacheMaxFiles, setCacheMaxFiles] = useState(5000);
   const [cacheMaxMb, setCacheMaxMb] = useState(2048);
+  const [blockInput, setBlockInput] = useState('');
+  const [qrSvg, setQrSvg] = useState('');
+  const [showQr, setShowQr] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
 
   const [proxyEnabled, setProxyEnabled] = useState(false);
   const [proxyUrl, setProxyUrl] = useState('');
@@ -82,6 +95,7 @@ export function SettingsPage() {
     setDirRule(p.dir_rule || 'Bd_Aauthor_Atitle');
     setThreadCount(Number(p.image_thread_count || 4));
     setMaxConcurrentDownloads(Number(p.max_concurrent_downloads || 2));
+    setDownloadAutoRetry(Number(p.download_auto_retry ?? 1));
     setCacheDir(p.image_cache_dir || '');
     setCacheMaxFiles(Number(p.image_cache_max_files || 5000));
     setCacheMaxMb(Number(p.image_cache_max_size_mb || 2048));
@@ -104,6 +118,59 @@ export function SettingsPage() {
     setRetryTimes(Number(opt?.client?.retry_times ?? 5));
   }, [settingsData]);
 
+  useEffect(() => {
+    if (!showQr || !netInfo?.pairing_uri) return;
+    let cancelled = false;
+    import('qrcode')
+      .then((mod) => mod.default.toDataURL(netInfo.pairing_uri, { margin: 1, width: 180 }))
+      .then((dataUrl) => {
+        if (!cancelled) setQrSvg(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setQrSvg('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showQr, netInfo?.pairing_uri]);
+
+  const handleExportBackup = async () => {
+    try {
+      const data = await api.exportBackup();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `jmlis-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('已导出阅读数据备份', 'success');
+    } catch (err: any) {
+      showToast(err.message || '导出失败', 'error');
+    }
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api.restoreBackup(parsed);
+      showToast(
+        `已恢复：历史 ${res.imported_history}、书签 ${res.imported_bookmarks}、书单 ${res.imported_shelves}、追漫 ${res.imported_tracked}`,
+        'success'
+      );
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+      queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+      queryClient.invalidateQueries({ queryKey: ['shelves'] });
+      queryClient.invalidateQueries({ queryKey: ['tracked'] });
+    } catch (err: any) {
+      showToast(`导入失败：${err.message || 'JSON 格式无效'}`, 'error');
+    }
+  };
+
   const saveServerMutation = useMutation({
     mutationFn: () =>
       api.updateSettings({
@@ -112,6 +179,7 @@ export function SettingsPage() {
         dir_rule: dirRule,
         image_thread_count: threadCount,
         max_concurrent_downloads: maxConcurrentDownloads,
+        download_auto_retry: downloadAutoRetry,
         image_cache_dir: cacheDir,
         image_cache_max_files: cacheMaxFiles,
         image_cache_max_size_mb: cacheMaxMb,
@@ -370,6 +438,21 @@ export function SettingsPage() {
           }
         />
         <InsetRow
+          label="下载失败自动重试次数"
+          sublabel="网络波动时按指数退避重试 (0-3)"
+          right={
+            <input
+              type="number"
+              min={0}
+              max={3}
+              value={downloadAutoRetry}
+              onChange={(e) => setDownloadAutoRetry(Number(e.target.value))}
+              className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
+              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+            />
+          }
+        />
+        <InsetRow
           label="缓存上限 (MB / 文件数)"
           sublabel={
             cacheStats
@@ -618,6 +701,145 @@ export function SettingsPage() {
           />
         </InsetGroup>
       )}
+
+      <InsetGroup
+        title="内容屏蔽词 / 标签黑名单"
+        footer="命中关键词或标签的漫画将在探索、排行和搜索列表中自动隐藏。"
+      >
+        <div className="px-5 py-3.5 space-y-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (blockInput.trim()) {
+                addBlockedTag(blockInput);
+                setBlockInput('');
+              }
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={blockInput}
+              onChange={(e) => setBlockInput(e.target.value)}
+              placeholder="输入需要屏蔽的标签或标题关键词..."
+              className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[14px] outline-none liquid-focus-ring"
+              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+            />
+            <button
+              type="submit"
+              disabled={!blockInput.trim()}
+              className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-40 liquid-tactile"
+              style={{ backgroundColor: 'var(--liquid-scene)' }}
+            >
+              <Plus className="w-4 h-4" /> 添加
+            </button>
+          </form>
+          {blockedTags.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {blockedTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 rounded-full text-[12.5px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--liquid-fill-soft)',
+                    border: '1px solid var(--liquid-separator)',
+                  }}
+                >
+                  <ShieldBan className="w-3 h-3 opacity-60" />
+                  {tag}
+                  <button
+                    type="button"
+                    onClick={() => removeBlockedTag(tag)}
+                    className="opacity-65 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+              当前未设置屏蔽词
+            </div>
+          )}
+        </div>
+      </InsetGroup>
+
+      {netInfo && (
+        <InsetGroup
+          title="手机 App 局域网配对"
+          footer="同一 Wi-Fi 下在手机 App 设置页填入下方地址，或复制配对串一键导入。"
+        >
+          <InsetRow
+            label="本机局域网服务地址"
+            sublabel={netInfo.urls.join(' · ')}
+            right={
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(netInfo.urls[0] || '');
+                  showToast('已复制首选局域网地址', 'success');
+                }}
+                className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer"
+                style={{ color: 'var(--liquid-accent)' }}
+              >
+                <Copy className="w-3.5 h-3.5" /> 复制
+              </button>
+            }
+          />
+          <InsetRow
+            label="复制手机 App 配对配置串"
+            sublabel="包含服务端地址与当前 PIN Token（如启用）"
+            onClick={() => {
+              navigator.clipboard?.writeText(netInfo.pairing_uri);
+              showToast('已复制 jmlis:// 配对串，可粘贴到手机 App 设置页导入', 'success');
+            }}
+            right={<Copy className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+          />
+          <InsetRow
+            label={showQr ? '收起配对二维码' : '显示配对二维码'}
+            isLast={!showQr}
+            onClick={() => setShowQr((v) => !v)}
+            right={<QrCode className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+          />
+          {showQr && qrSvg && (
+            <div className="px-5 py-4 flex flex-col items-center gap-2">
+              <div className="p-3 rounded-[18px] bg-white">
+                <img src={qrSvg} alt="局域网配对二维码" className="w-44 h-44 block" />
+              </div>
+              <span className="text-[11.5px] break-all text-center" style={{ color: 'var(--liquid-muted)' }}>
+                {netInfo.pairing_uri}
+              </span>
+            </div>
+          )}
+        </InsetGroup>
+      )}
+
+      <InsetGroup
+        title="数据备份与迁移"
+        footer="备份包仅含阅读历史、书签、本地书单与追漫列表，不包含 JM 账号密码或 PIN 密钥。"
+      >
+        <InsetRow
+          label="导出阅读数据备份 (.json)"
+          sublabel="保存到本机用于重装或迁移恢复"
+          onClick={handleExportBackup}
+          right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+        />
+        <InsetRow
+          label="从备份文件恢复 (.json)"
+          sublabel="按时间合并，不会覆盖更新的阅读进度"
+          isLast
+          onClick={() => restoreInputRef.current?.click()}
+          right={<Upload className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+        />
+        <input
+          ref={restoreInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={handleImportBackup}
+          className="hidden"
+        />
+      </InsetGroup>
     </div>
   );
 }

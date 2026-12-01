@@ -276,6 +276,25 @@ export function LiquidLayout() {
         if (updated.status === 'completed') {
           queryClient.invalidateQueries({ queryKey: ['library'] });
         }
+        if (
+          (updated.status === 'completed' || updated.status === 'failed') &&
+          useAppStore.getState().downloadNotifications &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          const title = updated.title || `JM${updated.album_id}`;
+          new Notification(
+            updated.status === 'completed' ? 'JMlis 下载完成' : 'JMlis 下载失败',
+            {
+              body:
+                updated.status === 'completed'
+                  ? `${title} 已保存至本地书库`
+                  : `${title}：${updated.error || '请检查网络或代理设置'}`,
+              icon: '/icon.png',
+              tag: `jmlis-dl-${updated.task_id}-${updated.status}`,
+            }
+          );
+        }
       } catch {}
     });
     es.addEventListener('task_deleted', (e) => {

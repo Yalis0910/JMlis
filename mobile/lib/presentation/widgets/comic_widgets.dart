@@ -263,6 +263,7 @@ class ModernComicCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final categoryLabel = album.category.trim();
     return LiquidSpringControl(
       onTap: onTap,
       child: LiquidSolidCard(
@@ -351,6 +352,35 @@ class ModernComicCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                    )
+                  else if (categoryLabel.isNotEmpty)
+                    Positioned(
+                      top: 7,
+                      right: 7,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 82),
+                        child: LiquidGlassSurface(
+                          variant: LiquidGlassVariant.clear,
+                          onDarkScene: true,
+                          borderRadius: 999,
+                          blurSigma: 10,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            color: LiquidTokens.lightSceneDeep.withValues(alpha: 0.30),
+                            child: Text(
+                              categoryLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                height: 1.15,
+                                color: CupertinoColors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   Positioned(
                     left: 7,
@@ -405,7 +435,9 @@ class ModernComicCard extends StatelessWidget {
               child: Text(
                 album.author.isNotEmpty
                     ? album.author
-                    : (album.category.isNotEmpty ? album.category : '精选漫画'),
+                    : (album.tags.isNotEmpty
+                        ? album.tags.take(2).map((t) => '#$t').join(' ')
+                        : (categoryLabel.isNotEmpty ? categoryLabel : '精选漫画')),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),

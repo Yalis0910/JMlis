@@ -1,0 +1,305 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/models/comic_models.dart';
+import '../../data/repositories/hybrid_controller.dart';
+import '../theme/liquid_glass_theme.dart';
+import '../widgets/comic_widgets.dart';
+import '../widgets/liquid_glass.dart';
+
+enum SectionListKind { promote, category, search, latest }
+
+String cleanSectionTitle(String raw) {
+  final cleaned = raw.replaceAll(RegExp(r'→右滑看更多→|→+$'), '').trim();
+  return cleaned.isNotEmpty ? cleaned : (raw.trim().isNotEmpty ? raw.trim() : '分类作品');
+}
+
+class SectionListScreen extends ConsumerStatefulWidget {
+  final SectionListKind kind;
+  final String title;
+  final String promoteId;
+  final String category;
+  final String query;
+
+  const SectionListScreen({
+    super.key,
+    required this.kind,
+    required this.title,
+    this.promoteId = '',
+    this.category = '0',
+    this.query = '',
+  });
+
+  factory SectionListScreen.fromPromoteSection(PromoteSection section, {Key? key}) {
+    final title = cleanSectionTitle(section.title);
+    if (section.type == 'category_id') {
+      final cat = section.slug.isNotEmpty ? section.slug : section.filterVal;
+      return SectionListScreen(
+        key: key,
+        kind: SectionListKind.category,
+        title: title,
+        category: cat.isNotEmpty ? cat : '0',
+      );
+    }
+    if (section.type == 'not_in_category_id') {
+      final q = section.slug.isNotEmpty ? section.slug : title;
+      return SectionListScreen(
+        key: key,
+        kind: SectionListKind.search,
+        title: title,
+        query: q,
+      );
+    }
+    return SectionListScreen(
+      key: key,
+      kind: SectionListKind.promote,
+      title: title,
+      promoteId: section.id,
+    );
+  }
+
+  @override
+  ConsumerState<SectionListScreen> createState() => _SectionListScreenState();
+}
+
+class _SectionListScreenState extends ConsumerState<SectionListScreen> {
+  final ScrollController _scrollCtrl = ScrollController();
+  List<ComicSummary> _items = const [];
+  int _page = 1;
+  int? _pageCount;
+  int _total = 0;
+  bool _hasNext = false;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      if (widget.kind == SectionListKind.latest) {
+        final list = await src.getLatest(page: _page);
+        if (mounted) {
+          setState(() {
+            _items = list;
+            _pageCount = null;
+            _total = 0;
+            _hasNext = list.length >= 40;
+          });
+        }
+      } else {
+        final PagedComicsResult res;
+        switch (widget.kind) {
+          case SectionListKind.promote:
+            res = await src.getPromoteList(widget.promoteId, page: _page);
+            break;
+          case SectionListKind.category:
+            res = await src.getCategoryFilter(
+              page: _page,
+              time: 'a',
+              orderBy: 'mr',
+              category: widget.category,
+            );
+            break;
+          case SectionListKind.search:
+            res = await src.search(
+              widget.query,
+              type: 'all',
+              page: _page,
+              orderBy: 'mr',
+            );
+            break;
+          case SectionListKind.latest:
+            res = const PagedComicsResult();
+            break;
+        }
+        if (mounted) {
+          setState(() {
+            _items = res.albums;
+            _pageCount = res.pageCount;
+            _total = res.total;
+            _hasNext = _page < res.pageCount;
+          });
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = '$e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  void _changePage(int nextPage) {
+    final safePage = nextPage < 1 ? 1 : nextPage;
+    if (safePage == _page) return;
+    setState(() => _page = safePage);
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<HybridState>(hybridControllerProvider, (prev, next) {
+      if (prev != null && prev.activeMode != next.activeMode) {
+        _load();
+      }
+    });
+    final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
+    final showPagination = _page > 1 || (_pageCount != null && _pageCount! > 1) || _hasNext;
+
+    return CupertinoPageScaffold(
+      backgroundColor: LiquidTokens.canvas(context),
+      child: CustomScrollView(
+        controller: _scrollCtrl,
+        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        slivers: [
+          CupertinoSliverNavigationBar(
+            largeTitle: Text(
+              widget.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            previousPageTitle: '探索',
+            backgroundColor: LiquidTokens.tintedGlassFill(context),
+            border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
+            trailing: _total > 0
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.accentSoft(context),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '共 $_total 部',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: LiquidTokens.accent(context),
+                      ),
+                    ),
+                  )
+                : null,
+          ),
+          CupertinoSliverRefreshControl(onRefresh: _load),
+          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+          if (_loading)
+            const SkeletonGridSliver(count: 6)
+          else if (_error != null)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('加载失败：$_error', textAlign: TextAlign.center),
+                      const SizedBox(height: 14),
+                      LiquidSpringControl(
+                        onTap: _load,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.scene(context),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            '重试',
+                            style: TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else if (_items.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _page > 1 ? '本页暂无更多作品' : '该分类下暂无作品',
+                        style: TextStyle(color: LiquidTokens.muted(context), fontSize: 14),
+                      ),
+                      if (_page > 1) ...[
+                        const SizedBox(height: 12),
+                        LiquidPaginationBar(
+                          page: _page,
+                          pageCount: _pageCount,
+                          hasNext: false,
+                          onPageChange: _changePage,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossCount,
+                  mainAxisSpacing: 14,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 0.60,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (ctx, idx) {
+                    final album = _items[idx];
+                    return ModernComicCard(
+                      album: album,
+                      onTap: () => openAlbumDetailScreen(context, album.albumId),
+                    );
+                  },
+                  childCount: _items.length,
+                ),
+              ),
+            ),
+            if (showPagination)
+              SliverToBoxAdapter(
+                child: LiquidPaginationBar(
+                  page: _page,
+                  pageCount: _pageCount,
+                  hasNext: _hasNext,
+                  onPageChange: _changePage,
+                ),
+              ),
+          ],
+          const SliverToBoxAdapter(child: SizedBox(height: 48)),
+        ],
+      ),
+    );
+  }
+}

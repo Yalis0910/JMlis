@@ -12,7 +12,7 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
 
 <p>
   <a href="https://github.com/Yalis0910/JMlis/releases"><img src="https://img.shields.io/github/v/release/Yalis0910/JMlis?style=flat-square&color=25414A&label=Release" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Version-2.0.3-25414A?style=flat-square" alt="Version 2.0.3" />
+  <img src="https://img.shields.io/badge/Version-2.3.0-25414A?style=flat-square" alt="Version 2.3.0" />
   <img src="https://img.shields.io/badge/Web-React%2019%20%2B%20TS-0f172a?style=flat-square" alt="Web: React 19 + TS" />
   <img src="https://img.shields.io/badge/Mobile-Flutter%20Android-1e293b?style=flat-square" alt="Mobile: Flutter Android" />
   <img src="https://img.shields.io/badge/Server-FastAPI%20%2B%20SQLite-2a7b62?style=flat-square" alt="Server: FastAPI + SQLite" />
@@ -41,11 +41,11 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
 ## 用起来怎么样（核心亮点）
 
 - **操作层用玻璃，看漫画留在暖纸上**：没有花哨乱闪的特效，白天的 **暖纸白 (`#F3F2ED`)** 和晚上的 **深海夜读 (`#0E1619`)** 都是专门调过的低刺激底色，只有顶栏、搜框、悬浮按钮这些控件层才用 Liquid Glass 液态玻璃。
-- **在家飞快，出门不断档**：手机连上家里 Wi-Fi 自动走电脑局域网服务端，直接读硬盘里的本地书库和双上限缓存；出门切流量后自动转为手机端直连解密，章节可以离线缓存在手机上，回家连上内网自动把进度合并同步回来。
-- **公共场合不社死**：Web 和 App 都内置了**「显示漫画封面」开关**。关掉以后，首页推荐、继续阅读、排行榜、搜索结果和详情页背景里的封面图会统一隐藏为安全占位，只保留标题、车号和分类标签。
-- **桌面端顺手得像本地软件**：顶部居中悬浮胶囊 Dock 带弹簧滑动指示器，随时按 `Ctrl + K`（或 `⌘ + K`）就能呼出着色玻璃搜索框；看漫画支持**纵向条漫、单页左→右、单页日漫右→左、双页跨页**四种模式。
-- **下载好的目录与 `.zip` 直接看**：服务端会自动扫描下载目录（普通文件夹和 `.zip` 归档都认），局域网内打开即读；还支持可选的局域网 PIN 码锁，不怕同一 Wi-Fi 下被误点进去。
-- **不卡顿也不挤爆硬盘**：图片代理、条带反混淆和封面拉取都在后台线程池跑，磁盘缓存按「文件数 + 总体积」双上限做 LRU 淘汰；手机端直连的条带还原也放在 Dart Isolate 里异步处理。
+- **在家飞快，出门不断档**：手机连上家里 Wi-Fi 自动走电脑局域网服务端，直接读硬盘里的本地书库和双上限缓存，支持从 Web 设置页生成 **局域网配对串 / 二维码** 一键配对；出门切流量后自动转为手机端直连解密，章节可以离线缓存，回家连上内网自动双向 LWW 合并进度。
+- **公共场合不社死，支持内容屏蔽**：Web 和 App 都内置了**「显示漫画封面」开关**（隐藏或模糊占位）与可选局域网 PIN 码锁；Web 端还支持**内容屏蔽词 / 标签黑名单**，自动隐藏命中作品。
+- **双端四模式沉浸阅读与书签**：PC 端与手机端均支持**纵向条漫、单页左→右、单页日漫右→左、双页跨页**四种模式；支持 `Ctrl + K`（`⌘ + K`）全局玻璃检索、首页专题**「查看更多」完整分页**、Web 阅读器**背景切换 / 自动滚动 / 缩放平移**，以及**带备注的阅读书签**。
+- **追漫追踪、本地书库刮削与批量下载**：服务端自动扫描本地文件夹、`.zip` / `.cbz` 与 `.pdf`，支持**格式/进度筛选排序**、**在线元信息一键刮削与手动编辑**、**追漫更新检测**、**多选章节/整单批量下载**（支持去重、失败自动重试与桌面通知），以及**全量阅读数据 JSON 备份与恢复**。
+- **顺滑不卡顿且自带更新**：图片代理与反混淆采用后台并发池 + 磁盘「文件数 / 总体积」双上限 LRU 淘汰与 **ETag `304` 协商缓存**；移动端采用**前台优先加载队列**与有限并发 Isolate 解码，并支持 **Android 应用内自动检查更新与 APK 安装**。
 
 ---
 
@@ -57,10 +57,11 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
   <img src="assets/screenshots/pc-showcase.webp" width="100%" alt="JMlis PC Web 端界面与 Ctrl+K 快捷搜索演示" />
 </p>
 
-- **顶部悬浮胶囊导航栏**：集成在「探索 / 排行分类 / 本地书库 / 下载队列 / 我的收藏」五个高频入口之间，切换时有阻尼弹簧滑动指示器。
-- **`Ctrl + K` 着色玻璃全局检索**：不用跳页面，在任何角落按下快捷键就能直接搜车号、作者、标签或 `+包含 -排除` 组合关键词，还保留最近搜索历史。
+- **顶部悬浮胶囊导航栏与 PWA 支持**：集成在「探索 / 排行分类 / 本地书库 / 下载队列 / 我的收藏」五个高频入口之间，切换时有阻尼弹簧滑动指示器；支持 PWA (`manifest.webmanifest`) 安装为桌面/主屏独立应用。
+- **`Ctrl + K` 着色玻璃全局检索与专题分页**：随时按下快捷键呼出全局检索（支持车号、作者、标签与 `+包含 -排除` 组合词），首页推荐专题支持点击**「查看更多」**进入完整分页列表。
 - **Chromium 实时边缘折光**：在 Chrome / Edge 等 Chromium 内核浏览器里会启用基于解析圆角法线的 SVG `<feDisplacementMap>` 边缘折光与 `1px` 定向高光；Firefox / Safari 等浏览器会自动平滑降级为一致的磨砂质感。
-- **四模式沉浸阅读器**：上下悬浮双胶囊 HUD 脱离屏幕边缘，支持并发预加载、单页失败原地重试、缩略图抽屉、章节正倒序切换和键盘翻页。
+- **四模式沉浸阅读器**：上下悬浮双胶囊 HUD 脱离屏幕边缘，支持纵向/单页/双页跨页、曜石/纯黑/暖纸背景切换、自动滚动、缩放平移、带备注书签与章节正倒序切换。
+- **一站式管理台**：集成书库格式/进度筛选与**在线刮削 / 元信息编辑**、**批量下载（按章节多选或整本/整单入队）与桌面通知**、**追漫更新检测**、**屏蔽词黑名单**、**数据 JSON 备份恢复**以及**手机配对二维码生成**。
 
 ### 2. App 端：在家连内网，出门切直连
 
@@ -68,18 +69,19 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
   <img src="assets/screenshots/app-showcase.webp" width="100%" alt="JMlis Flutter App 局域网模式与外出直连模式双主题演示" />
 </p>
 
-- **局域网模式（LAN Server）**：连接家里电脑的 `server/`，右上角亮起绿色 `● 局域网` 状态胶囊，直接读取本地已下载书库、控制电脑端后台下载任务，并复用服务端磁盘缓存。
-- **外出直连模式（Direct JM）**：离开家连不上内网时自动（或手动）切为手机直连禁漫，右上角切换为 `● 直连`，内置 Dart 版 `JmCrypto`（Token 签名 + AES-ECB 解密）与 `JmImageDecoder`（Isolate 条带还原），支持章节离线缓存与阅读历史双向 LWW 合并。
+- **局域网模式（LAN Server）**：连接家里电脑的 `server/`，右上角亮起绿色 `● 局域网` 状态胶囊，直接读取本地已下载书库、控制电脑端后台下载任务并复用磁盘缓存；支持粘贴 Web 端生成的 **`jmlis://` 配对串**一键导入地址与 PIN Token。
+- **外出直连模式（Direct JM）**：离开家连不上内网时自动（或手动）切为手机直连禁漫，右上角切换为 `● 直连`，内置 Dart 版 `JmCrypto`（Token 签名 + AES-ECB 解密）与并发限流 `JmImageDecoder`（Isolate 条带还原），支持章节离线缓存与阅读历史双向 LWW 合并。
+- **移动阅读与完整收藏管理**：同样支持纵向/左右单页/双页阅读模式、前台优先加载调度与 140MB 智能内存缓存、首页专题「查看更多」分页、本地书单增删改名、云端多收藏夹选择管理，以及**应用内检查 GitHub Releases 更新并直接下载安装**。
 - **为单手操作打磨的手感**：底部悬浮 `LiquidCapsuleNavBar` 支持左右滑动切换页面，配合 `SpringSimulation` 按压缩放、拖拽拉伸与 `420ms` 弹性回弹。
 
 <details>
 <summary><strong>技术细节：服务端架构、缓存策略、同步与安全边界（点击展开）</strong></summary>
 
-- **统一本地服务端 (`server/`)**：基于 **FastAPI + aiosqlite + Pydantic** 构建 API v2（默认监听 `0.0.0.0:8800`）。封装并扩展标准 `jmcomic`（支持 `api` APP 端与 `html` 网页端双通道切换），覆盖首页精选 (`/promote`)、最新更新 (`/latest`)、每周必看 (`/week`)、六维排行榜、分类/副分类筛选、站内/作者/标签/作品/角色搜索、详情推荐、评论区（含剧透标记与发表）、账号登录与每日签到日历。
-- **非阻塞图片代理与双上限 LRU 磁盘缓存**：封面拉取与漫画分片反混淆均在受控线程池中执行，彻底避免阻塞 FastAPI 异步事件循环；同时规避浏览器直连 CDN 被拦截或跨域问题。磁盘缓存同时受 `image_cache_max_files`（默认 `5000`）与 `image_cache_max_size_mb`（默认 `2048 MB`）约束，超限时按 LRU 自动清理。
-- **SQLite 持久化 + SSE 实时下载流**：下载任务队列、阅读历史和同步状态持久化存储于 `server/data/jm_panel.db`；下载进度通过 Server-Sent Events (`/api/v2/download/events`) 实时推送到 Web 面板，下载完成后自动触发本地书库重扫（同时支持文件夹与 `.zip` 归档）。
-- **跨端增量进度同步（LWW）**：Web 端与 App 端阅读历史以 `updated_at` 时间戳为基准执行 Last-Write-Wins 合并，手机外出直连期间产生的阅读记录会在重新连回局域网服务端时自动合并。
-- **可选局域网 PIN 保护**：可在 Web 设置页开启 PIN 码锁；开启后接口与受保护的本地书库资源自动校验 `X-Panel-Token` / `token` 查询参数，密钥保存在 `server/data/.secret.key`。
+- **统一本地服务端 (`server/`)**：基于 **FastAPI + aiosqlite + Pydantic** 构建 API v2（默认监听 `0.0.0.0:8800`）。封装并扩展标准 `jmcomic`（支持 `api` APP 端与 `html` 网页端双通道切换，含收藏夹跨目录移动与 401/301 自动重试），覆盖首页专题精选与分页 (`/promote/{id}`)、最新更新 (`/latest`)、每周必看 (`/week`)、六维排行榜、分类/副分类筛选、组合关键词搜索、详情推荐、评论区（含剧透标记与发表）、账号登录与每日签到日历。
+- **非阻塞图片代理、ETag 协商与双上限 LRU 缓存**：封面拉取与漫画分片反混淆均在异步单飞去重 + 受控线程池中执行，避免阻塞 FastAPI 事件循环与重复回源；媒体响应附带 `ETag` 支持 `304 Not Modified`。磁盘缓存受 `image_cache_max_files`（默认 `5000`）与 `image_cache_max_size_mb`（默认 `2048 MB`）约束，超限时按 LRU 自动清理。
+- **SQLite 持久化、本地书库刮削与批量下载**：下载队列、阅读历史、书签、本地书单与追漫列表持久化存储于 `server/data/jm_panel.db`；支持单个/批量入队 (`/download/batch`)、任务去重、失败指数退避自动重试与 SSE (`/api/v2/download/events`) 实时推送；本地书库通过目录/归档签名缓存章节索引，并支持 `.jmlis-meta.json` 伴生元信息编辑与在线刮削 (`/library/{id}/scrape`)。
+- **跨端进度同步、追漫检测与全量备份**：Web 与 App 阅读历史按 `updated_at` 执行 Last-Write-Wins (LWW) 增量合并；支持 `/sync/tracked*` 批量检测连载章节更新，以及 `/sync/backup` 与 `/sync/restore` 一键导出/恢复全部阅读数据。
+- **局域网配对与可选 PIN 保护**：可在 Web 设置页开启 PIN 码锁，接口与受保护本地资源自动校验 `X-Panel-Token` / `token`（密钥存于 `server/data/.secret.key`）；`/system/network-info` 自动探测本机局域网 IPv4 并生成 `jmlis://connect?...` 配对串供移动端快捷导入。
 
 </details>
 
@@ -115,7 +117,7 @@ cd ..
 
 ### 2. 获取或构建 Android App
 
-- **不想自己配 Flutter 环境（推荐）**：直接前往 [GitHub Releases](https://github.com/Yalis0910/JMlis/releases) 下载已发布的 `JMlis-v<version>.apk`，或在 [GitHub Actions · CI & Build](https://github.com/Yalis0910/JMlis/actions/workflows/build-app.yml) 最新一次成功运行的产物中获取安装包。
+- **不想自己配 Flutter 环境（推荐）**：直接前往 [GitHub Releases](https://github.com/Yalis0910/JMlis/releases) 下载已发布的 `JMlis-v<version>.apk`，或在 [GitHub Actions · CI & Build](https://github.com/Yalis0910/JMlis/actions/workflows/build-app.yml) 最新一次成功运行的产物中获取安装包；已安装旧版 App 可直接在「我的与设置 → 检查应用更新」中下载安装新版。
 - **本机已安装 Flutter SDK**：
 
 ```bash
@@ -145,7 +147,7 @@ cd web && npm run build
 - **怎么彻底隐藏漫画封面，防止在公共场合社死？**
   打开 **系统设置（Web 右上角齿轮 / App「我的」页）→ 关闭「显示漫画封面」**。设置会即时生效，列表、继续阅读、本地书库和详情页背景图都会立刻收起，只保留安全占位图标。
 - **手机 App 怎么连上电脑的服务端？**
-  确保电脑防火墙放行了 `8800` 端口，并在手机 App「我的与设置」里填写 `http://<电脑内网IP>:8800`（如启用了 PIN 锁，顺便填入面板 Token/PIN）。连不上内网时 App 会自动切回「直连」模式，不用手动来回改配置。
+  确保电脑防火墙放行了 `8800` 端口。可在电脑 Web 设置页的「手机 App 局域网配对」中查看本机内网地址、扫描二维码或复制 `jmlis://connect?...` 配对串，再在手机 App「我的与设置」里点击「粘贴配对串快速导入」一键完成连接（也可手动填写 `http://<电脑内网IP>:8800` 与 PIN Token）。连不上内网时 App 会自动切回「直连」模式。
 - **图片加载慢或偶尔失败怎么办？**
   可以在 Web 设置页切换协议通道（`APP 端` 接口信息更全，`HTML 端` 支持副分类检索）、调整图片并发线程数，或者直接在漫画页面点击「重试」。本地缓存目录和下载目录也都能在设置页里自定义修改。
 

@@ -72,6 +72,7 @@ class ServerSettings(BaseModel):
     dir_rule: str = "Bd_Aauthor_Atitle"
     image_thread_count: int = 4
     max_concurrent_downloads: int = 2
+    download_auto_retry: int = 1
     pin_enabled: bool = False
     pin_hash: str = ""
     proxy_enabled: bool = False
@@ -132,6 +133,7 @@ class ConfigManager:
         settings.image_cache_max_size_mb = max(32, int(settings.image_cache_max_size_mb))
         settings.image_thread_count = max(1, min(16, int(settings.image_thread_count)))
         settings.max_concurrent_downloads = max(1, min(5, int(settings.max_concurrent_downloads)))
+        settings.download_auto_retry = max(0, min(3, int(settings.download_auto_retry)))
 
         Path(settings.image_cache_dir).mkdir(parents=True, exist_ok=True)
         Path(settings.download_dir).mkdir(parents=True, exist_ok=True)

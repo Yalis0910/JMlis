@@ -136,5 +136,14 @@ void main() {
     });
     expect(shelfItem.tags, ['tag1']);
     expect(shelfItem.toJson()['album_id'], '1493425');
+
+    const promoteSec = PromoteSection(id: '26', title: '连载更新', type: 'promote');
+    const categorySec = PromoteSection(id: '999', title: '韩漫更新', slug: 'hanman', type: 'category_id');
+    const searchSec = PromoteSection(id: '998', title: '禁漫汉化组', slug: '禁漫漢化組', type: 'not_in_category_id');
+    const novelSec = PromoteSection(id: '1002', title: '禁漫小说', slug: 'novels', type: 'novels');
+    expect(promoteSec.supportsMore, isTrue);
+    expect(categorySec.supportsMore, isTrue);
+    expect(searchSec.supportsMore, isTrue);
+    expect(novelSec.supportsMore, isFalse);
   });
 }

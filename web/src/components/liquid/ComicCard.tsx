@@ -37,6 +37,7 @@ export function ComicCard({
   rank?: number;
   onClick?: () => void;
 }) {
+  const categoryLabel = album.category?.trim() || '';
   const inner = (
     <article
       className="group liquid-solid-card liquid-card-hover p-2.5 cursor-pointer flex flex-col gap-2.5 h-full"
@@ -56,9 +57,9 @@ export function ComicCard({
 
         {typeof rank === 'number' && <RankPill rank={rank} />}
 
-        {badge && (
+        {badge ? (
           <span
-            className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold text-white backdrop-blur-md"
+            className="absolute top-2.5 right-2.5 z-10 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold text-white backdrop-blur-md"
             style={{
               backgroundColor: 'rgba(15, 25, 32, 0.56)',
               boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.42)',
@@ -66,10 +67,24 @@ export function ComicCard({
           >
             {badge}
           </span>
+        ) : (
+          categoryLabel && (
+            <span
+              className="absolute top-2.5 right-2.5 z-10 max-w-[84px] truncate px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold tracking-wide text-white/95 backdrop-blur-md"
+              style={{
+                backgroundColor: 'rgba(23, 43, 50, 0.64)',
+                border: '1px solid rgba(199, 228, 229, 0.28)',
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.42), 0 4px 12px rgba(15,25,32,0.20)',
+              }}
+              title={categoryLabel}
+            >
+              {categoryLabel}
+            </span>
+          )
         )}
 
         {/* Clear Glass Metadata Chips over Cover Texture */}
-        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1.5 text-[10.5px] text-white/95 font-medium">
+        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-start gap-1.5 text-[10.5px] text-white/95 font-medium">
           <span
             className="px-2 py-0.5 rounded-full backdrop-blur-md tabular-nums"
             style={{
@@ -79,17 +94,6 @@ export function ComicCard({
           >
             JM{album.album_id}
           </span>
-          {album.category && (
-            <span
-              className="px-2 py-0.5 rounded-full backdrop-blur-md truncate max-w-[92px]"
-              style={{
-                backgroundColor: 'rgba(255, 255, 255, 0.18)',
-                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.40)',
-              }}
-            >
-              {album.category}
-            </span>
-          )}
         </div>
       </div>
 

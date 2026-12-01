@@ -1,8 +1,11 @@
+import ipaddress
+import socket
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 
 from curl_cffi import requests as curl_requests
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from jmcomic import JmCryptoTool, JmModuleConfig
 from pydantic import BaseModel
 
@@ -195,6 +198,65 @@ async def clear_cache():
 async def get_domains():
     data = await run_blocking(jm_adapter.test_domains)
     return ok(data)
+
+
+def _detect_lan_ipv4_list() -> List[str]:
+    ips: List[str] = []
+    seen: set[str] = set()
+
+    def _add(ip: str) -> None:
+        clean = ip.strip()
+        if not clean or clean in seen:
+            return
+        try:
+            addr = ipaddress.ip_address(clean)
+        except ValueError:
+            return
+        if addr.version != 4 or addr.is_loopback or addr.is_link_local or addr.is_unspecified:
+            return
+        seen.add(clean)
+        ips.append(clean)
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.3)
+            s.connect(("10.255.255.255", 1))
+            _add(s.getsockname()[0])
+    except OSError:
+        pass
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            _add(info[4][0])
+    except OSError:
+        pass
+
+    ips.sort(key=lambda x: (not ipaddress.ip_address(x).is_private, x))
+    return ips
+
+
+@router.get("/network-info", dependencies=_protected)
+async def get_network_info(
+    x_panel_token: Optional[str] = Header(default=None, alias="X-Panel-Token"),
+    token: Optional[str] = Query(default=None),
+):
+    settings = config_manager.get_settings()
+    port = int(settings.port or 8800)
+    ips = _detect_lan_ipv4_list()
+    urls = [f"http://{ip}:{port}" for ip in ips] or [f"http://127.0.0.1:{port}"]
+    active_token = (x_panel_token or token or "").strip() if settings.pin_enabled else ""
+    params: Dict[str, str] = {"url": urls[0]}
+    if active_token:
+        params["token"] = active_token
+    pairing_uri = f"jmlis://connect?{urlencode(params)}"
+    return ok(
+        {
+            "port": port,
+            "urls": urls,
+            "pin_enabled": bool(settings.pin_enabled),
+            "pairing_uri": pairing_uri,
+        }
+    )
 
 
 @router.post("/proxy/test", dependencies=_protected)

@@ -1,15 +1,19 @@
-from typing import List, Optional
+import time
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.api.v2.common import ok
-from app.db.repositories import BookmarkRepository, HistoryRepository, ShelfRepository
+from app.core.executor import run_blocking
+from app.db.repositories import BookmarkRepository, HistoryRepository, ShelfRepository, TrackedRepository
+from app.services.jm_adapter import jm_adapter
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 history_repo = HistoryRepository()
 bookmark_repo = BookmarkRepository()
 shelf_repo = ShelfRepository()
+tracked_repo = TrackedRepository()
 
 
 class HistoryItemBody(BaseModel):
@@ -169,3 +173,172 @@ async def add_shelf_item(shelf_id: str, body: ShelfItemBody):
 async def remove_shelf_item(shelf_id: str, album_id: str):
     await shelf_repo.remove_item(shelf_id, album_id)
     return ok(None, "已从本地书单移除")
+
+
+# ---------- 追漫更新检测 (Tracked Comics) ----------
+
+
+class TrackComicBody(BaseModel):
+    album_id: str
+    title: str = ""
+    cover_url: str = ""
+    known_chapter_count: int = 1
+    latest_photo_id: str = ""
+
+
+@router.get("/tracked")
+async def list_tracked_comics():
+    return ok(await tracked_repo.list_tracked())
+
+
+@router.post("/tracked")
+async def track_comic(body: TrackComicBody):
+    saved = await tracked_repo.upsert_tracked(body.model_dump())
+    return ok(saved, "已加入追漫更新列表")
+
+
+@router.delete("/tracked/{album_id}")
+async def untrack_comic(album_id: str):
+    await tracked_repo.remove_tracked(album_id)
+    return ok(None, "已取消追漫追踪")
+
+
+@router.post("/tracked/{album_id}/ack")
+async def ack_tracked_update(
+    album_id: str,
+    known_chapter_count: Optional[int] = Query(default=None),
+    latest_photo_id: Optional[str] = Query(default=None),
+):
+    updated = await tracked_repo.ack_update(album_id, known_chapter_count, latest_photo_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="未追踪该漫画")
+    return ok(updated, "已标记为最新进度")
+
+
+@router.post("/tracked/check")
+async def check_tracked_updates(album_id: Optional[str] = Query(default=None)):
+    items = await tracked_repo.list_tracked()
+    if album_id:
+        items = [it for it in items if str(it["album_id"]) == str(album_id)]
+
+    updated_list = []
+    errors = []
+    now_ms = int(time.time() * 1000)
+
+    for item in items:
+        aid = str(item["album_id"])
+        try:
+            jm_adapter._invalidate_album_cache(aid)
+            detail = await run_blocking(jm_adapter.get_album_detail, aid)
+            eps = detail.get("episodes") or []
+            latest_count = max(1, len(eps))
+            latest_pid = str(eps[-1]["photo_id"]) if eps else str(aid)
+            prev_count = int(item.get("known_chapter_count") or 1)
+            prev_pid = str(item.get("latest_photo_id") or "")
+            has_update = (
+                bool(item.get("has_update"))
+                or latest_count > prev_count
+                or (bool(prev_pid) and latest_pid != prev_pid)
+            )
+            saved = await tracked_repo.upsert_tracked(
+                {
+                    "album_id": aid,
+                    "title": detail.get("title") or item.get("title") or "",
+                    "cover_url": detail.get("cover_url") or item.get("cover_url") or "",
+                    "known_chapter_count": latest_count if not has_update else prev_count,
+                    "latest_photo_id": latest_pid,
+                    "has_update": has_update,
+                    "last_checked_at": now_ms,
+                }
+            )
+            saved["remote_chapter_count"] = latest_count
+            updated_list.append(saved)
+        except Exception as exc:
+            errors.append({"album_id": aid, "error": str(exc)})
+
+    new_count = sum(1 for x in updated_list if x.get("has_update"))
+    return ok(
+        {"checked": len(updated_list), "updates": new_count, "items": updated_list, "errors": errors},
+        f"已检查 {len(updated_list)} 部作品，发现 {new_count} 部有更新" if updated_list else "暂无追踪作品",
+    )
+
+
+# ---------- 数据备份与恢复 (Backup / Restore) ----------
+
+
+class BackupRestoreBody(BaseModel):
+    version: int = 1
+    history: List[Dict[str, Any]] = []
+    bookmarks: List[Dict[str, Any]] = []
+    shelves: List[Dict[str, Any]] = []
+    tracked: List[Dict[str, Any]] = []
+
+
+@router.get("/backup")
+async def export_backup():
+    history = await history_repo.list_history(limit=500)
+    bookmarks = await bookmark_repo.list_bookmarks(limit=500)
+    shelves = await shelf_repo.list_shelves()
+    shelves_full = []
+    for s in shelves:
+        items = await shelf_repo.list_shelf_items(s["shelf_id"])
+        shelves_full.append({**s, "items": items})
+    tracked = await tracked_repo.list_tracked()
+    return ok(
+        {
+            "version": 1,
+            "exported_at": int(time.time() * 1000),
+            "history": history,
+            "bookmarks": bookmarks,
+            "shelves": shelves_full,
+            "tracked": tracked,
+        }
+    )
+
+
+@router.post("/restore")
+async def restore_backup(body: BackupRestoreBody):
+    h_count = 0
+    b_count = 0
+    s_count = 0
+    t_count = 0
+
+    for h in body.history:
+        if h.get("album_id"):
+            await history_repo.upsert(h)
+            h_count += 1
+
+    for b in body.bookmarks:
+        if b.get("album_id") and b.get("photo_id"):
+            await bookmark_repo.upsert(b)
+            b_count += 1
+
+    for s in body.shelves:
+        name = str(s.get("name") or "").strip()
+        if not name:
+            continue
+        saved_shelf = await shelf_repo.upsert_shelf(
+            s.get("shelf_id"),
+            name,
+            str(s.get("description") or ""),
+        )
+        sid = saved_shelf["shelf_id"]
+        s_count += 1
+        for it in s.get("items") or []:
+            if it.get("album_id"):
+                await shelf_repo.add_item(sid, it)
+
+    for tr in body.tracked:
+        if tr.get("album_id"):
+            await tracked_repo.upsert_tracked(tr)
+            t_count += 1
+
+    return ok(
+        {
+            "imported_history": h_count,
+            "imported_bookmarks": b_count,
+            "imported_shelves": s_count,
+            "imported_tracked": t_count,
+        },
+        f"恢复完成：历史 {h_count} 条、书签 {b_count} 条、书单 {s_count} 个、追漫 {t_count} 部",
+    )

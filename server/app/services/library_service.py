@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import hashlib
 import json
 import mimetypes
@@ -5,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -19,6 +21,80 @@ ARCHIVE_EXTS = {".zip", ".cbz"}
 _JM_ID_RE = re.compile(r"(?:^|\D)(\d{5,8})(?:\D|$)")
 
 
+class _ChapterIndexCache:
+    """线程安全的本地书库章节清单缓存，避免翻页时反复遍历文件夹或解析 ZIP 目录。"""
+
+    def __init__(self, max_entries: int = 128) -> None:
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._entries: "OrderedDict[str, Tuple[Any, List[Dict[str, Any]]]]" = OrderedDict()
+
+    def get(self, key: str, signature: Any) -> Optional[List[Dict[str, Any]]]:
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit and hit[0] == signature:
+                self._entries.move_to_end(key)
+                return hit[1]
+            return None
+
+    def put(self, key: str, signature: Any, chapters: List[Dict[str, Any]]) -> None:
+        with self._lock:
+            self._entries[key] = (signature, chapters)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_chapter_cache = _ChapterIndexCache(max_entries=128)
+
+
+def _zip_signature(zip_path: Path) -> Tuple[int, int]:
+    st = zip_path.stat()
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _folder_signature(album_dir: Path) -> Tuple[int, int]:
+    """轻量检测目录自身与一层子目录的最新修改时间，避免深层遍历。"""
+    max_mtime = album_dir.stat().st_mtime_ns
+    sub_count = 0
+    for entry in album_dir.iterdir():
+        sub_count += 1
+        if entry.is_dir() and not entry.name.startswith("."):
+            try:
+                mt = entry.stat().st_mtime_ns
+                if mt > max_mtime:
+                    max_mtime = mt
+            except OSError:
+                pass
+    return (max_mtime, sub_count)
+
+
+def _inspect_folder_chapters_cached(album_dir: Path) -> List[Dict[str, Any]]:
+    key = f"dir:{album_dir}"
+    sig = _folder_signature(album_dir)
+    cached = _chapter_cache.get(key, sig)
+    if cached is not None:
+        return cached
+    chapters = _inspect_folder_chapters(album_dir)
+    _chapter_cache.put(key, sig, chapters)
+    return chapters
+
+
+def _inspect_zip_chapters_cached(zip_path: Path) -> List[Dict[str, Any]]:
+    key = f"zip:{zip_path}"
+    sig = _zip_signature(zip_path)
+    cached = _chapter_cache.get(key, sig)
+    if cached is not None:
+        return cached
+    chapters = _inspect_zip_chapters(zip_path)
+    _chapter_cache.put(key, sig, chapters)
+    return chapters
+
+
 def _natural_key(s: str):
     return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", s)]
 
@@ -31,8 +107,14 @@ def _extract_album_id(name: str, full_path: Path) -> str:
     return f"local_{digest}"
 
 
+def _meta_file_for_entry(entry: Path) -> Path:
+    if entry.is_dir():
+        return entry / ".jmlis-meta.json"
+    return entry.parent / f".{entry.name}.jmlis-meta.json"
+
+
 def _read_folder_meta(entry: Path) -> Dict[str, Any]:
-    meta_path = entry / ".jmlis-meta.json"
+    meta_path = _meta_file_for_entry(entry)
     if not meta_path.is_file():
         return {}
     try:
@@ -40,6 +122,14 @@ def _read_folder_meta(entry: Path) -> Dict[str, Any]:
         return raw if isinstance(raw, dict) else {}
     except Exception:
         return {}
+
+
+def _write_entry_meta(entry: Path, meta: Dict[str, Any]) -> None:
+    meta_path = _meta_file_for_entry(entry)
+    meta_path.write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
 
 def _inspect_folder_chapters(album_dir: Path) -> List[Dict[str, Any]]:
@@ -189,14 +279,16 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
                     chapters = _inspect_zip_chapters(entry)
                     if not chapters:
                         continue
+                    meta = _read_folder_meta(entry)
                     total_pages = sum(len(c["files"]) for c in chapters)
                     ext_label = "本地CBZ" if entry.suffix.lower() == ".cbz" else "本地ZIP"
+                    tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else [ext_label]
                     items.append(
                         {
-                            "album_id": _unique_album_id(_extract_album_id(entry.stem, entry), entry),
-                            "title": entry.stem,
-                            "author": parent_author,
-                            "tags": [ext_label],
+                            "album_id": _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.stem, entry)), entry),
+                            "title": str(meta.get("title") or entry.stem),
+                            "author": str(meta.get("author") or parent_author),
+                            "tags": [str(t) for t in tags],
                             "path": str(entry),
                             "format": "zip",
                             "chapter_count": len(chapters),
@@ -210,12 +302,14 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
                     continue
 
             elif entry.is_file() and entry.suffix.lower() == ".pdf":
+                meta = _read_folder_meta(entry)
+                tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地PDF"]
                 items.append(
                     {
-                        "album_id": _unique_album_id(_extract_album_id(entry.stem, entry), entry),
-                        "title": entry.stem,
-                        "author": parent_author,
-                        "tags": ["本地PDF"],
+                        "album_id": _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.stem, entry)), entry),
+                        "title": str(meta.get("title") or entry.stem),
+                        "author": str(meta.get("author") or parent_author),
+                        "tags": [str(t) for t in tags],
                         "path": str(entry),
                         "format": "pdf",
                         "chapter_count": 1,
@@ -235,6 +329,7 @@ class LocalLibraryService:
         self.repo = LibraryRepository()
 
     async def scan(self) -> List[Dict[str, Any]]:
+        _chapter_cache.clear()
         base_dir = Path(config_manager.get_settings().download_dir)
         items = await run_blocking(_scan_dir_sync, base_dir)
         await self.repo.replace_all(items)
@@ -249,7 +344,7 @@ class LocalLibraryService:
             return None
         path = Path(item["path"])
         if item["format"] == "zip":
-            raw_chapters = await run_blocking(_inspect_zip_chapters, path)
+            raw_chapters = await run_blocking(_inspect_zip_chapters_cached, path)
             chapters = [
                 {
                     "chapter_id": c["chapter_id"],
@@ -262,7 +357,7 @@ class LocalLibraryService:
         elif item["format"] == "pdf":
             chapters = [{"chapter_id": "1", "index": 1, "name": item["title"], "page_count": 0}]
         else:
-            raw_chapters = await run_blocking(_inspect_folder_chapters, path)
+            raw_chapters = await run_blocking(_inspect_folder_chapters_cached, path)
             chapters = [
                 {
                     "chapter_id": c["chapter_id"],
@@ -282,7 +377,7 @@ class LocalLibraryService:
         if item["format"] == "pdf":
             return []
         if item["format"] == "zip":
-            chapters = await run_blocking(_inspect_zip_chapters, path)
+            chapters = await run_blocking(_inspect_zip_chapters_cached, path)
             target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
             if not target:
                 raise FileNotFoundError("本地章节不存在")
@@ -295,7 +390,7 @@ class LocalLibraryService:
                 for idx, name in enumerate(target["files"])
             ]
 
-        chapters = await run_blocking(_inspect_folder_chapters, path)
+        chapters = await run_blocking(_inspect_folder_chapters_cached, path)
         target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
         if not target:
             raise FileNotFoundError("本地章节不存在")
@@ -315,7 +410,7 @@ class LocalLibraryService:
         path = Path(item["path"])
 
         if item["format"] == "zip":
-            chapters = await run_blocking(_inspect_zip_chapters, path)
+            chapters = await run_blocking(_inspect_zip_chapters_cached, path)
             target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
             if not target or page_index < 0 or page_index >= len(target["files"]):
                 raise IndexError("页码越界")
@@ -328,7 +423,7 @@ class LocalLibraryService:
 
             return await run_blocking(_read_zip)
 
-        chapters = await run_blocking(_inspect_folder_chapters, path)
+        chapters = await run_blocking(_inspect_folder_chapters_cached, path)
         target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
         if not target or page_index < 0 or page_index >= len(target["files"]):
             raise FileNotFoundError("本地页面不存在")
@@ -350,8 +445,9 @@ class LocalLibraryService:
         mime = mimetypes.guess_type(cover_path.name)[0] or "image/webp"
         return await run_blocking(cover_path.read_bytes), mime
 
-    async def prepare_export(self, album_id: str) -> Tuple[Path, str, str, bool]:
+    async def prepare_export(self, album_id: str, export_format: str = "zip") -> Tuple[Path, str, str, bool]:
         """准备导出文件，返回 (file_path, filename, media_type, is_temp)。"""
+        fmt = "cbz" if str(export_format).lower() == "cbz" else "zip"
         item = await self.repo.get_item(album_id)
         if not item:
             raise FileNotFoundError("本地漫画不存在")
@@ -359,12 +455,18 @@ class LocalLibraryService:
         if not path.exists():
             raise FileNotFoundError("源文件已不存在")
 
-        if item["format"] in ("zip", "pdf"):
-            media_type = "application/pdf" if item["format"] == "pdf" else "application/zip"
+        if item["format"] == "pdf":
+            return path, path.name, "application/pdf", False
+
+        if item["format"] == "zip":
+            if fmt == "cbz" and path.suffix.lower() != ".cbz":
+                return path, f"{path.stem}.cbz", "application/vnd.comicbook+zip", False
+            media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
             return path, path.name, media_type, False
 
         def _make_temp_zip() -> Path:
-            fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=".zip")
+            suffix = f".{fmt}"
+            fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=suffix)
             os.close(fd)
             tmp_path = Path(tmp_name)
             with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -375,7 +477,59 @@ class LocalLibraryService:
 
         tmp_zip = await run_blocking(_make_temp_zip)
         safe_title = re.sub(r'[\\/:*?"<>|]+', "_", item["title"] or f"JM{album_id}").strip() or f"JM{album_id}"
-        return tmp_zip, f"{safe_title}.zip", "application/zip", True
+        media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
+        return tmp_zip, f"{safe_title}.{fmt}", media_type, True
+
+    async def update_metadata(
+        self,
+        album_id: str,
+        title: Optional[str] = None,
+        author: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        item = await self.repo.get_item(album_id)
+        if not item:
+            raise FileNotFoundError("本地漫画不存在")
+        entry = Path(item["path"])
+        existing_meta = await run_blocking(_read_folder_meta, entry) if entry.exists() else {}
+        next_title = (title if title is not None else item.get("title") or "").strip() or item.get("title") or album_id
+        next_author = (author if author is not None else item.get("author") or "").strip()
+        next_tags = [str(t).strip() for t in (tags if tags is not None else item.get("tags") or []) if str(t).strip()]
+        if entry.exists():
+            payload = {
+                **existing_meta,
+                "album_id": str(existing_meta.get("album_id") or album_id),
+                "title": next_title,
+                "author": next_author,
+                "tags": next_tags,
+            }
+            await run_blocking(_write_entry_meta, entry, payload)
+        updated = await self.repo.update_item_meta(album_id, next_title, next_author, next_tags)
+        return updated or {**item, "title": next_title, "author": next_author, "tags": next_tags}
+
+    async def scrape_metadata(self, album_id: str, jm_album_id: Optional[str] = None) -> Dict[str, Any]:
+        from app.services.jm_adapter import jm_adapter
+
+        item = await self.repo.get_item(album_id)
+        if not item:
+            raise FileNotFoundError("本地漫画不存在")
+        candidate = (jm_album_id or "").strip()
+        if not candidate:
+            if str(album_id).isdigit():
+                candidate = str(album_id)
+            else:
+                m = _JM_ID_RE.search(item.get("title") or "")
+                if m:
+                    candidate = m.group(1)
+        if not candidate or not candidate.isdigit():
+            raise ValueError("无法识别 JM 车号，请手动输入有效的纯数字 JM ID")
+
+        detail = await run_blocking(jm_adapter.get_album_detail, candidate)
+        title = str(detail.get("title") or item.get("title") or f"JM{candidate}").strip()
+        authors = detail.get("authors") or []
+        author_str = ", ".join(str(a) for a in authors if a) if isinstance(authors, list) else str(authors or "")
+        tags = [str(t) for t in (detail.get("tags") or []) if t]
+        return await self.update_metadata(album_id, title=title, author=author_str, tags=tags)
 
     async def delete_item(self, album_id: str, remove_files: bool = False) -> None:
         item = await self.repo.get_item(album_id)
@@ -384,6 +538,8 @@ class LocalLibraryService:
             if path.is_dir():
                 await run_blocking(shutil.rmtree, path, True)
             elif path.is_file():
+                sidecar = _meta_file_for_entry(path)
+                sidecar.unlink(missing_ok=True)
                 path.unlink(missing_ok=True)
         await self.repo.delete_item(album_id)
 

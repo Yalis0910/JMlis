@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -18,6 +18,17 @@ class CreateDownloadBody(BaseModel):
     download_type: str = "folder"
 
 
+class BatchDownloadItem(BaseModel):
+    album_id: str
+    photo_id: Optional[str] = None
+    download_type: Optional[str] = None
+
+
+class BatchDownloadBody(BaseModel):
+    items: List[BatchDownloadItem]
+    download_type: str = "folder"
+
+
 @router.post("/tasks")
 async def create_download(body: CreateDownloadBody):
     try:
@@ -26,7 +37,23 @@ async def create_download(body: CreateDownloadBody):
             download_type=body.download_type,
             photo_id=body.photo_id,
         )
-        return ok(task, "下载任务已创建")
+        dedup = bool(task.pop("_deduplicated", False))
+        msg = "该任务已在队列中，已复用现有任务" if dedup else "下载任务已创建"
+        return ok(task, msg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/batch")
+async def create_batch_download(body: BatchDownloadBody):
+    try:
+        tasks = await download_manager.start_batch_download(
+            items=[it.model_dump() for it in body.items],
+            default_download_type=body.download_type,
+        )
+        return ok(tasks, f"已入队 {len(tasks)} 个下载任务")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

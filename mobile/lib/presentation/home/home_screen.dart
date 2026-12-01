@@ -10,6 +10,7 @@ import '../explore/explore_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
+import 'section_list_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenExplore;
@@ -22,7 +23,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
-  List<({String title, List<ComicSummary> albums})> _sections = const [];
+  List<PromoteSection> _sections = const [];
   List<ComicSummary> _latestAlbums = const [];
   List<String> _hotTags = const [];
   bool _loading = true;
@@ -47,7 +48,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final results = await Future.wait([promoteFuture, latestFuture, metaFuture]);
       if (mounted) {
         setState(() {
-          _sections = results[0] as List<({String title, List<ComicSummary> albums})>;
+          _sections = results[0] as List<PromoteSection>;
           _latestAlbums = results[1] as List<ComicSummary>;
           _hotTags = (results[2] as CategoryMetaResult).hotTags;
           _loading = false;
@@ -61,6 +62,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         });
       }
     }
+  }
+
+  Widget _buildMoreButton({required VoidCallback onTap}) {
+    return LiquidSpringControl(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: LiquidTokens.accentSoft(context),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '查看更多',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: LiquidTokens.accent(context),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              CupertinoIcons.chevron_right,
+              size: 13,
+              color: LiquidTokens.accent(context),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -499,19 +532,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        sec.title,
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.3,
-                          color: LiquidTokens.ink(context),
+                      Expanded(
+                        child: Text(
+                          sec.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.3,
+                            color: LiquidTokens.ink(context),
+                          ),
                         ),
                       ),
-                      Text(
-                        '${sec.albums.length} 部 · 左右滑动',
-                        style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                      ),
+                      const SizedBox(width: 8),
+                      if (sec.supportsMore)
+                        _buildMoreButton(
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute(
+                              builder: (_) => SectionListScreen.fromPromoteSection(sec),
+                            ),
+                          ),
+                        )
+                      else
+                        Text(
+                          '${sec.albums.length} 部 · 左右滑动',
+                          style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                        ),
                     ],
                   ),
                 ),
@@ -546,18 +593,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '最新更新',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.3,
-                        color: LiquidTokens.ink(context),
+                    Expanded(
+                      child: Text(
+                        '最新更新',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.3,
+                          color: LiquidTokens.ink(context),
+                        ),
                       ),
                     ),
-                    Text(
-                      '${_latestAlbums.length} 部 · 左右滑动',
-                      style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                    const SizedBox(width: 8),
+                    _buildMoreButton(
+                      onTap: () => Navigator.of(context).push(
+                        CupertinoPageRoute(
+                          builder: (_) => const SectionListScreen(
+                            kind: SectionListKind.latest,
+                            title: '最新更新',
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),

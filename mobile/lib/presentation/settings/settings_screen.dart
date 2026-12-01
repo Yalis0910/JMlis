@@ -80,6 +80,81 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _importPairingUri() async {
+    final pairCtrl = TextEditingController();
+    final raw = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('导入局域网配对串'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(
+            controller: pairCtrl,
+            placeholder: '粘贴 jmlis://connect?... 或 http://IP:8800',
+            autofocus: true,
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('取消'),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('导入并连接'),
+            onPressed: () => Navigator.pop(ctx, pairCtrl.text.trim()),
+          ),
+        ],
+      ),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 400), pairCtrl.dispose);
+    if (raw == null || raw.isEmpty || !mounted) return;
+
+    String nextUrl = '';
+    String nextToken = '';
+    final parsed = Uri.tryParse(raw);
+    if (parsed != null && parsed.scheme == 'jmlis') {
+      nextUrl = (parsed.queryParameters['url'] ?? '').trim();
+      nextToken = (parsed.queryParameters['token'] ?? '').trim();
+    } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      nextUrl = raw;
+    }
+
+    if (nextUrl.isEmpty) {
+      showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('格式无效'),
+          content: const Text('请粘贴 Web 设置页复制的 jmlis://connect?... 配对串或完整 http 地址。'),
+          actions: [
+            CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+          ],
+        ),
+      );
+      return;
+    }
+
+    _urlCtrl.text = nextUrl;
+    _tokenCtrl.text = nextToken;
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final current = ref.read(hybridControllerProvider).settings;
+    await ctrl.updateSettings(
+      current.copyWith(serverUrl: nextUrl, panelToken: nextToken),
+    );
+    final probe = await ctrl.probeAndSwitch();
+    if (!mounted) return;
+    showCupertinoDialog(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(probe.lanReachable ? '配对成功' : '已导入配置'),
+        content: Text(probe.message),
+        actions: [
+          CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openDailyCalendar() async {
     await showCupertinoModalPopup<void>(
       context: context,
@@ -459,6 +534,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                             );
                           },
+                        ),
+                        Container(height: 0.7, color: LiquidTokens.separator(context)),
+                        CupertinoListTile(
+                          title: Text(
+                            '粘贴配对串快速导入',
+                            style: TextStyle(
+                              color: LiquidTokens.accentStrong(context),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          subtitle: const Text('从 Web 设置页复制 jmlis:// 配对串一键填入'),
+                          onTap: _importPairingUri,
                         ),
                       ],
                     ),

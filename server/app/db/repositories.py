@@ -222,29 +222,34 @@ class LibraryRepository:
         self.db = database
 
     async def replace_all(self, items: List[Dict[str, Any]]) -> None:
+        now = int(time.time())
+        rows = [
+            (
+                str(item["album_id"]),
+                item.get("title", ""),
+                item.get("author", ""),
+                json.dumps(item.get("tags", []), ensure_ascii=False),
+                item["path"],
+                item.get("format", "folder"),
+                int(item.get("chapter_count", 1)),
+                int(item.get("page_count", 0)),
+                item.get("cover_path", ""),
+                int(item.get("size_bytes", 0)),
+                int(item.get("scanned_at", now)),
+            )
+            for item in items
+        ]
         async with self.db.connect() as conn:
             await conn.execute("DELETE FROM local_library")
-            for item in items:
-                await conn.execute(
+            if rows:
+                await conn.executemany(
                     """
                     INSERT INTO local_library (
                         album_id, title, author, tags_json, path, format,
                         chapter_count, page_count, cover_path, size_bytes, scanned_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        str(item["album_id"]),
-                        item.get("title", ""),
-                        item.get("author", ""),
-                        json.dumps(item.get("tags", []), ensure_ascii=False),
-                        item["path"],
-                        item.get("format", "folder"),
-                        int(item.get("chapter_count", 1)),
-                        int(item.get("page_count", 0)),
-                        item.get("cover_path", ""),
-                        int(item.get("size_bytes", 0)),
-                        int(item.get("scanned_at", time.time())),
-                    ),
+                    rows,
                 )
             await conn.commit()
 
@@ -274,6 +279,32 @@ class LibraryRepository:
         async with self.db.connect() as conn:
             await conn.execute("DELETE FROM local_library WHERE album_id = ?", (str(album_id),))
             await conn.commit()
+
+    async def update_item_meta(
+        self,
+        album_id: str,
+        title: str,
+        author: str,
+        tags: List[str],
+    ) -> Optional[Dict[str, Any]]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute(
+                """
+                UPDATE local_library
+                SET title = ?, author = ?, tags_json = ?
+                WHERE album_id = ?
+                """,
+                (title, author, json.dumps(tags, ensure_ascii=False), str(album_id)),
+            )
+            await conn.commit()
+            cur = await conn.execute("SELECT * FROM local_library WHERE album_id = ?", (str(album_id),))
+            row = await cur.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["tags"] = json.loads(d.pop("tags_json", "[]"))
+            return d
 
 
 class BookmarkRepository:
@@ -531,3 +562,89 @@ class ShelfRepository:
                 (str(album_id),),
             )
             return [row[0] for row in await cur.fetchall()]
+
+
+class TrackedRepository:
+    def __init__(self, database: Database = default_db):
+        self.db = database
+
+    async def list_tracked(self) -> List[Dict[str, Any]]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT * FROM tracked_comics ORDER BY has_update DESC, updated_at DESC"
+            )
+            return [dict(r) for r in await cur.fetchall()]
+
+    async def get_tracked(self, album_id: str) -> Optional[Dict[str, Any]]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT * FROM tracked_comics WHERE album_id = ?",
+                (str(album_id),),
+            )
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def upsert_tracked(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        now_ms = int(time.time() * 1000)
+        aid = str(item["album_id"])
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute(
+                """
+                INSERT INTO tracked_comics (
+                    album_id, title, cover_url, known_chapter_count,
+                    latest_photo_id, has_update, last_checked_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(album_id) DO UPDATE SET
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE tracked_comics.title END,
+                    cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE tracked_comics.cover_url END,
+                    known_chapter_count = excluded.known_chapter_count,
+                    latest_photo_id = CASE WHEN excluded.latest_photo_id != '' THEN excluded.latest_photo_id ELSE tracked_comics.latest_photo_id END,
+                    has_update = excluded.has_update,
+                    last_checked_at = excluded.last_checked_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    aid,
+                    item.get("title") or "",
+                    item.get("cover_url") or f"/api/v2/media/cover/{aid}",
+                    max(1, int(item.get("known_chapter_count") or 1)),
+                    str(item.get("latest_photo_id") or ""),
+                    1 if item.get("has_update") else 0,
+                    int(item.get("last_checked_at") or now_ms),
+                    now_ms,
+                ),
+            )
+            await conn.commit()
+            cur = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
+            return dict(await cur.fetchone())
+
+    async def remove_tracked(self, album_id: str) -> None:
+        async with self.db.connect() as conn:
+            await conn.execute("DELETE FROM tracked_comics WHERE album_id = ?", (str(album_id),))
+            await conn.commit()
+
+    async def ack_update(self, album_id: str, known_chapter_count: Optional[int] = None, latest_photo_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        now_ms = int(time.time() * 1000)
+        aid = str(album_id)
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
+            existing = await cur.fetchone()
+            if not existing:
+                return None
+            next_cnt = int(known_chapter_count) if known_chapter_count is not None else existing["known_chapter_count"]
+            next_pid = str(latest_photo_id) if latest_photo_id is not None else existing["latest_photo_id"]
+            await conn.execute(
+                """
+                UPDATE tracked_comics
+                SET has_update = 0, known_chapter_count = ?, latest_photo_id = ?, updated_at = ?
+                WHERE album_id = ?
+                """,
+                (max(1, next_cnt), next_pid, now_ms, aid),
+            )
+            await conn.commit()
+            cur2 = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
+            return dict(await cur2.fetchone())

@@ -18,6 +18,15 @@ async def get_promote(page: int = Query(1, ge=1)):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@router.get("/promote/{promote_id}")
+async def get_promote_list(promote_id: str, page: int = Query(1, ge=1)):
+    try:
+        data = await run_blocking(jm_adapter.get_promote_list, promote_id, page)
+        return ok(data)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @router.get("/latest")
 async def get_latest(page: int = Query(1, ge=1)):
     try:

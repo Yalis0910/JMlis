@@ -8,6 +8,7 @@ import { ComicCard } from '../../components/liquid/ComicCard';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags, resolveCategories, resolveSubCategories } from '../../utils/categories';
+import { filterBlockedAlbums } from '../../utils/filter';
 
 export function SearchPage() {
   const navigate = useNavigate();
@@ -22,7 +23,7 @@ export function SearchPage() {
   const [timeRange, setTimeRange] = useState(params.get('time') || 'a');
   const [category, setCategory] = useState(params.get('cat') || '0');
   const [subCategory, setSubCategory] = useState(params.get('sub') || '');
-  const { recentSearches, quickTags, addRecentSearch, removeRecentSearch, clearRecentSearches } = useAppStore();
+  const { recentSearches, quickTags, blockedTags, addRecentSearch, removeRecentSearch, clearRecentSearches } = useAppStore();
 
   useEffect(() => {
     setInput(params.get('q') || '');
@@ -343,25 +344,29 @@ export function SearchPage() {
         </div>
       )}
 
-      {data && (
-        <>
-          <div className="text-[13px] font-medium" style={{ color: 'var(--liquid-muted)' }}>
-            共找到 <span className="tabular-nums font-semibold" style={{ color: 'var(--liquid-ink)' }}>{data.total}</span> 条结果
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-            {data.albums.map((a) => (
-              <ComicCard key={a.album_id} album={a} />
-            ))}
-          </div>
-          {data.page_count > 1 && (
-            <PaginationBar
-              page={page}
-              pageCount={data.page_count}
-              onPageChange={(nextPage) => updateParams({ page: String(nextPage) })}
-            />
-          )}
-        </>
-      )}
+      {data && (() => {
+        const { visible: filteredAlbums, hiddenCount } = filterBlockedAlbums(data.albums, blockedTags);
+        return (
+          <>
+            <div className="text-[13px] font-medium" style={{ color: 'var(--liquid-muted)' }}>
+              共找到 <span className="tabular-nums font-semibold" style={{ color: 'var(--liquid-ink)' }}>{data.total}</span> 条结果
+              {hiddenCount > 0 && <span className="ml-2">（已屏蔽 {hiddenCount} 条）</span>}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+              {filteredAlbums.map((a) => (
+                <ComicCard key={a.album_id} album={a} />
+              ))}
+            </div>
+            {data.page_count > 1 && (
+              <PaginationBar
+                page={page}
+                pageCount={data.page_count}
+                onPageChange={(nextPage) => updateParams({ page: String(nextPage) })}
+              />
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }

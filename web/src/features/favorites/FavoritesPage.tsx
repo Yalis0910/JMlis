@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, LogOut, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { api, getPanelToken } from '../../api/client';
+import { BellRing, Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, LogOut, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { api, getPanelToken, type BookmarkItem } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
@@ -15,7 +15,7 @@ export function FavoritesPage() {
   const queryClient = useQueryClient();
   const { showToast } = useAppStore();
 
-  const activeTab = (params.get('tab') as 'fav' | 'shelves' | 'bookmarks' | 'history') || 'fav';
+  const activeTab = (params.get('tab') as 'fav' | 'shelves' | 'tracked' | 'bookmarks' | 'history') || 'fav';
   const [folderId, setFolderId] = useState('0');
   const [orderBy, setOrderBy] = useState('mr');
   const [page, setPage] = useState(1);
@@ -24,6 +24,8 @@ export function FavoritesPage() {
   const [newShelfName, setNewShelfName] = useState('');
   const [renameTarget, setRenameTarget] = useState<{ shelf_id: string; name: string } | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [editingBookmark, setEditingBookmark] = useState<BookmarkItem | null>(null);
+  const [bookmarkNoteDraft, setBookmarkNoteDraft] = useState('');
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -63,6 +65,63 @@ export function FavoritesPage() {
     queryKey: ['bookmarks'],
     queryFn: () => api.listBookmarks(),
     enabled: activeTab === 'bookmarks',
+  });
+
+  const { data: tracked = [] } = useQuery({
+    queryKey: ['tracked'],
+    queryFn: api.listTracked,
+    enabled: activeTab === 'tracked',
+  });
+
+  const checkTrackedMutation = useMutation({
+    mutationFn: () => api.checkTrackedUpdates(),
+    onSuccess: (res) => {
+      showToast(
+        res.updates > 0
+          ? `检查完成，发现 ${res.updates} 部漫画有新章节`
+          : `已检查 ${res.checked} 部漫画，暂无新章节`,
+        res.updates > 0 ? 'success' : 'default'
+      );
+      queryClient.invalidateQueries({ queryKey: ['tracked'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const saveBookmarkNoteMutation = useMutation({
+    mutationFn: async () => {
+      if (!editingBookmark) return;
+      return api.saveBookmark({
+        bookmark_id: editingBookmark.bookmark_id,
+        album_id: editingBookmark.album_id,
+        photo_id: editingBookmark.photo_id,
+        source: editingBookmark.source,
+        title: editingBookmark.title,
+        chapter_title: editingBookmark.chapter_title,
+        cover_url: editingBookmark.cover_url,
+        page_index: editingBookmark.page_index,
+        note: bookmarkNoteDraft.trim(),
+      });
+    },
+    onSuccess: () => {
+      setEditingBookmark(null);
+      setBookmarkNoteDraft('');
+      showToast('书签备注已保存', 'success');
+      queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const batchDownloadShelfMutation = useMutation({
+    mutationFn: () =>
+      api.createBatchDownload(
+        shelfItems.map((it) => ({ album_id: it.album_id, download_type: 'folder' })),
+        'folder'
+      ),
+    onSuccess: (tasks) => {
+      showToast(`已将书单内 ${tasks.length} 部漫画加入下载队列`, 'success');
+      queryClient.invalidateQueries({ queryKey: ['downloads'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
   });
 
   const createShelfMutation = useMutation({
@@ -155,6 +214,7 @@ export function FavoritesPage() {
           options={[
             { value: 'fav', label: '云端收藏' },
             { value: 'shelves', label: '本地书单' },
+            { value: 'tracked', label: '追漫' },
             { value: 'bookmarks', label: '书签' },
             { value: 'history', label: '历史' },
           ]}
@@ -433,7 +493,26 @@ export function FavoritesPage() {
                   该书单暂无作品，可在漫画详情页点击「加书单」添加
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                <div className="space-y-4">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={batchDownloadShelfMutation.isPending}
+                      onClick={() => batchDownloadShelfMutation.mutate()}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
+                      style={{
+                        backgroundColor: 'var(--liquid-solid)',
+                        border: '1px solid var(--liquid-separator)',
+                        color: 'var(--liquid-accent)',
+                      }}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {batchDownloadShelfMutation.isPending
+                        ? '正在入队...'
+                        : `批量下载书单 (${shelfItems.length})`}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
                   {shelfItems.map((item) => (
                     <div key={item.album_id} className="relative group/shelf">
                       <ComicCard
@@ -461,9 +540,129 @@ export function FavoritesPage() {
                       </button>
                     </div>
                   ))}
+                  </div>
                 </div>
               )}
             </>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'tracked' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+              共追踪 {tracked.length} 部连载作品
+            </span>
+            <button
+              type="button"
+              disabled={tracked.length === 0 || checkTrackedMutation.isPending}
+              onClick={() => checkTrackedMutation.mutate()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+              style={{ backgroundColor: 'var(--liquid-scene)' }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkTrackedMutation.isPending ? 'animate-spin' : ''}`} />
+              {checkTrackedMutation.isPending ? '检查中...' : '检查全部更新'}
+            </button>
+          </div>
+
+          {tracked.length === 0 ? (
+            <div className="liquid-solid-card p-10 text-center space-y-2">
+              <BellRing className="w-9 h-9 mx-auto opacity-30" />
+              <p className="text-[15px] font-semibold">暂无追漫追踪</p>
+              <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                在任意漫画详情页点击「追漫」，即可在此集中检测新章节更新
+              </p>
+            </div>
+          ) : (
+            <InsetGroup title={`追漫列表 (${tracked.length})`}>
+              {tracked.map((t, idx) => {
+                const hasNew = Boolean(t.has_update);
+                return (
+                  <div
+                    key={t.album_id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => navigate(`/album/${t.album_id}`)}
+                    className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
+                      idx < tracked.length - 1 ? 'liquid-hairline-b' : ''
+                    }`}
+                  >
+                    <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
+                      <CoverImage src={t.cover_url || `/api/v2/media/cover/${t.album_id}`} alt={t.title} />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14.5px] font-semibold truncate">{t.title || `JM${t.album_id}`}</span>
+                        {hasNew && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0"
+                            style={{ backgroundColor: 'var(--liquid-danger)' }}
+                          >
+                            NEW
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
+                        JM{t.album_id} · 已记录 {t.known_chapter_count} 话
+                        {t.last_checked_at ? ` · 上次检查 ${new Date(t.last_checked_at).toLocaleString()}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {hasNew && t.latest_photo_id && (
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await api.createDownload(t.album_id, 'folder', t.latest_photo_id);
+                              await api.ackTrackedUpdate(t.album_id, t.remote_chapter_count, t.latest_photo_id);
+                              showToast('已入队最新章节下载并消除红点', 'success');
+                              queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                              queryClient.invalidateQueries({ queryKey: ['downloads'] });
+                            } catch (err: any) {
+                              showToast(err.message, 'error');
+                            }
+                          }}
+                          className="min-h-[34px] px-3 py-1 rounded-full text-[12px] font-semibold text-white cursor-pointer liquid-tactile"
+                          style={{ backgroundColor: 'var(--liquid-scene)' }}
+                        >
+                          下最新话
+                        </button>
+                      )}
+                      {hasNew && (
+                        <button
+                          type="button"
+                          title="标记已读"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await api.ackTrackedUpdate(t.album_id, t.remote_chapter_count, t.latest_photo_id);
+                            queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                          }}
+                          className="p-2 cursor-pointer"
+                          style={{ color: 'var(--liquid-accent)' }}
+                        >
+                          <Check className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="取消追踪"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.untrackComic(t.album_id);
+                          queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                        }}
+                        className="p-2 cursor-pointer opacity-65 hover:opacity-100"
+                        style={{ color: 'var(--liquid-danger)' }}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </InsetGroup>
           )}
         </div>
       )}
@@ -514,6 +713,19 @@ export function FavoritesPage() {
                       </div>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    title="编辑书签备注"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingBookmark(b);
+                      setBookmarkNoteDraft(b.note || '');
+                    }}
+                    className="p-2 cursor-pointer opacity-65 hover:opacity-100"
+                    style={{ color: 'var(--liquid-accent)' }}
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
                   <button
                     type="button"
                     onClick={async (e) => {
@@ -747,6 +959,37 @@ export function FavoritesPage() {
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
             {renameShelfMutation.isPending ? '保存中...' : '保存新名称'}
+          </button>
+        </form>
+      </BottomSheet>
+      {/* 编辑书签备注 Sheet */}
+      <BottomSheet
+        open={!!editingBookmark}
+        onClose={() => setEditingBookmark(null)}
+        title="编辑书签备注"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveBookmarkNoteMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <input
+            type="text"
+            value={bookmarkNoteDraft}
+            onChange={(e) => setBookmarkNoteDraft(e.target.value)}
+            placeholder="输入备注说明（如名场面/剧情节点）..."
+            className="w-full min-h-[44px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
+            style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
+          />
+          <button
+            type="submit"
+            disabled={saveBookmarkNoteMutation.isPending}
+            className="w-full min-h-[44px] rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+            style={{ backgroundColor: 'var(--liquid-scene)' }}
+          >
+            {saveBookmarkNoteMutation.isPending ? '保存中...' : '保存备注'}
           </button>
         </form>
       </BottomSheet>
