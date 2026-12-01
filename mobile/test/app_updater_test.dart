@@ -119,18 +119,21 @@ void main() {
       List<int> partialBytes,
       int totalLength,
     ) async {
-      req.response.statusCode = HttpStatus.ok;
-      req.response.contentLength = totalLength;
-      req.response.add(partialBytes);
-      await req.response.flush();
-      try {
-        final socket = await req.response.detachSocket(writeHeaders: false);
-        socket.destroy();
-      } catch (_) {
-        try {
-          await req.response.close();
-        } catch (_) {}
-      }
+      await req.drain<void>();
+      final socket = await req.response.detachSocket(writeHeaders: false);
+      socket.listen((_) {}, onError: (_) {}, cancelOnError: true);
+      socket.add(
+        ascii.encode(
+          'HTTP/1.1 200 OK\r\n'
+          'Content-Type: application/octet-stream\r\n'
+          'Content-Length: $totalLength\r\n'
+          'Connection: close\r\n'
+          '\r\n',
+        ),
+      );
+      socket.add(partialBytes);
+      await socket.flush();
+      await socket.close();
     }
 
     test('automatically retries with Range header after mid-stream drop', () async {
@@ -160,7 +163,11 @@ void main() {
           );
           return;
         }
-        expect(range, 'bytes=$splitAt-');
+        if (range != 'bytes=$splitAt-') {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
         final remaining = payload.sublist(splitAt);
         req.response.statusCode = HttpStatus.partialContent;
         req.response.headers.set(
@@ -212,6 +219,7 @@ void main() {
       });
 
       var callIndex = 0;
+      String? resumedRange;
       server.listen((req) async {
         callIndex += 1;
         final range = req.headers.value(HttpHeaders.rangeHeader);
@@ -223,7 +231,12 @@ void main() {
           );
           return;
         }
-        expect(range, 'bytes=$splitAt-');
+        resumedRange = range;
+        if (range != 'bytes=$splitAt-') {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
         final remaining = payload.sublist(splitAt);
         req.response.statusCode = HttpStatus.partialContent;
         req.response.headers.set(
@@ -259,6 +272,7 @@ void main() {
         onProgress: (received, _) => resumedProgress.add(received),
       );
 
+      expect(resumedRange, 'bytes=$splitAt-');
       expect(resumedProgress.first, splitAt);
       expect(resumedProgress.last, payload.length);
       expect(await file.readAsBytes(), payload);
