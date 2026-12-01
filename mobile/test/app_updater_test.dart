@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/core/network/app_updater.dart';
 
@@ -92,5 +96,293 @@ void main() {
     expect(formatBytes(512), '512 B');
     expect(formatBytes(15 * 1024), '15 KB');
     expect(formatBytes((28.4 * 1024 * 1024).round()), '28.4 MB');
+  });
+
+  group('AppUpdater resumable download', () {
+    AppReleaseInfo buildRelease(int port, int sizeBytes) {
+      return AppReleaseInfo(
+        tagName: 'v2.4.0',
+        version: '2.4.0',
+        title: 'JMlis v2.4.0',
+        body: 'Test release',
+        htmlUrl: 'https://example.com/release',
+        publishedAt: DateTime.utc(2026, 12, 1),
+        apkName: 'JMlis-v2.4.0.apk',
+        apkDownloadUrl: 'http://127.0.0.1:$port/JMlis-v2.4.0.apk',
+        apkSizeBytes: sizeBytes,
+        hasUpdate: true,
+      );
+    }
+
+    Future<void> abortResponseMidStream(
+      HttpRequest req,
+      List<int> partialBytes,
+      int totalLength,
+    ) async {
+      req.response.statusCode = HttpStatus.ok;
+      req.response.contentLength = totalLength;
+      req.response.add(partialBytes);
+      await req.response.flush();
+      try {
+        final socket = await req.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+      } catch (_) {
+        try {
+          await req.response.close();
+        } catch (_) {}
+      }
+    }
+
+    test('automatically retries with Range header after mid-stream drop', () async {
+      final payload = utf8.encode(List.generate(200, (i) => 'chunk-$i-').join());
+      final splitAt = payload.length ~/ 2;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_upd_retry_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final seenRanges = <String?>[];
+      var requestCount = 0;
+      server.listen((req) async {
+        requestCount += 1;
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        seenRanges.add(range);
+        if (requestCount == 1) {
+          await abortResponseMidStream(
+            req,
+            payload.sublist(0, splitAt),
+            payload.length,
+          );
+          return;
+        }
+        expect(range, 'bytes=$splitAt-');
+        final remaining = payload.sublist(splitAt);
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $splitAt-${payload.length - 1}/${payload.length}',
+        );
+        req.response.contentLength = remaining.length;
+        req.response.add(remaining);
+        await req.response.close();
+      });
+
+      final release = buildRelease(server.port, payload.length);
+      final progressEvents = <int>[];
+      var retryEvents = 0;
+
+      final file = await AppUpdater.instance.downloadApk(
+        release,
+        baseDir: tempDir,
+        retryDelays: const [Duration(milliseconds: 10)],
+        onProgress: (received, _) => progressEvents.add(received),
+        onRetry: (attempt, maxAttempts, _) {
+          retryEvents += 1;
+          expect(attempt, 1);
+          expect(maxAttempts, 4);
+        },
+      );
+
+      expect(retryEvents, 1);
+      expect(seenRanges, [null, 'bytes=$splitAt-']);
+      expect(await file.readAsBytes(), payload);
+      expect(progressEvents.last, payload.length);
+      expect(
+        await AppUpdater.instance.getPartialApkSize(release, baseDir: tempDir),
+        0,
+      );
+    });
+
+    test('preserves partial file on failure and resumes on subsequent call', () async {
+      final payload = utf8.encode(List.generate(180, (i) => 'line-$i\n').join());
+      final splitAt = 420;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_upd_resume_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      var callIndex = 0;
+      server.listen((req) async {
+        callIndex += 1;
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        if (callIndex == 1) {
+          await abortResponseMidStream(
+            req,
+            payload.sublist(0, splitAt),
+            payload.length,
+          );
+          return;
+        }
+        expect(range, 'bytes=$splitAt-');
+        final remaining = payload.sublist(splitAt);
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $splitAt-${payload.length - 1}/${payload.length}',
+        );
+        req.response.contentLength = remaining.length;
+        req.response.add(remaining);
+        await req.response.close();
+      });
+
+      final release = buildRelease(server.port, payload.length);
+
+      await expectLater(
+        AppUpdater.instance.downloadApk(
+          release,
+          baseDir: tempDir,
+          maxRetries: 0,
+          onProgress: (_, __) {},
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      expect(
+        await AppUpdater.instance.getPartialApkSize(release, baseDir: tempDir),
+        splitAt,
+      );
+
+      final resumedProgress = <int>[];
+      final file = await AppUpdater.instance.downloadApk(
+        release,
+        baseDir: tempDir,
+        onProgress: (received, _) => resumedProgress.add(received),
+      );
+
+      expect(resumedProgress.first, splitAt);
+      expect(resumedProgress.last, payload.length);
+      expect(await file.readAsBytes(), payload);
+    });
+
+    test('overwrites partial file cleanly when server ignores Range with 200 OK', () async {
+      final payload = utf8.encode(List.generate(120, (i) => 'full-$i|').join());
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_upd_200_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final updatesDir = Directory('${tempDir.path}${Platform.pathSeparator}updates');
+      await updatesDir.create(recursive: true);
+      final partFile = File('${updatesDir.path}${Platform.pathSeparator}JMlis-v2.4.0.apk.part');
+      await partFile.writeAsBytes(List.filled(150, 0x7A));
+
+      server.listen((req) async {
+        expect(req.headers.value(HttpHeaders.rangeHeader), 'bytes=150-');
+        req.response.statusCode = HttpStatus.ok;
+        req.response.contentLength = payload.length;
+        req.response.add(payload);
+        await req.response.close();
+      });
+
+      final release = buildRelease(server.port, payload.length);
+      final file = await AppUpdater.instance.downloadApk(
+        release,
+        baseDir: tempDir,
+        onProgress: (_, __) {},
+      );
+
+      expect(await file.readAsBytes(), payload);
+    });
+
+    test('recovers from 416 Range Not Satisfiable by restarting from byte 0', () async {
+      final payload = utf8.encode(List.generate(100, (i) => 'data-$i;').join());
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_upd_416_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final updatesDir = Directory('${tempDir.path}${Platform.pathSeparator}updates');
+      await updatesDir.create(recursive: true);
+      final partFile = File('${updatesDir.path}${Platform.pathSeparator}JMlis-v2.4.0.apk.part');
+      await partFile.writeAsBytes(List.filled(200, 0x41));
+
+      var attempt = 0;
+      server.listen((req) async {
+        attempt += 1;
+        if (attempt == 1) {
+          req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          await req.response.close();
+          return;
+        }
+        expect(req.headers.value(HttpHeaders.rangeHeader), isNull);
+        req.response.statusCode = HttpStatus.ok;
+        req.response.contentLength = payload.length;
+        req.response.add(payload);
+        await req.response.close();
+      });
+
+      final release = buildRelease(server.port, payload.length);
+      final file = await AppUpdater.instance.downloadApk(
+        release,
+        baseDir: tempDir,
+        onProgress: (_, __) {},
+      );
+
+      expect(attempt, 2);
+      expect(await file.readAsBytes(), payload);
+    });
+
+    test('cancellation preserves partial file for later resume', () async {
+      final payload = utf8.encode(List.generate(300, (i) => 'seg-$i-').join());
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_upd_cancel_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      server.listen((req) async {
+        await abortResponseMidStream(
+          req,
+          payload.sublist(0, 256),
+          payload.length,
+        );
+      });
+
+      final release = buildRelease(server.port, payload.length);
+      final cancelToken = CancelToken();
+
+      await expectLater(
+        AppUpdater.instance.downloadApk(
+          release,
+          baseDir: tempDir,
+          cancelToken: cancelToken,
+          retryDelays: const [Duration(seconds: 5)],
+          onRetry: (_, __, ___) => cancelToken.cancel(),
+          onProgress: (_, __) {},
+        ),
+        throwsA(
+          predicate((e) => e.toString().contains('已取消下载')),
+        ),
+      );
+
+      expect(
+        await AppUpdater.instance.getPartialApkSize(release, baseDir: tempDir),
+        256,
+      );
+    });
   });
 }

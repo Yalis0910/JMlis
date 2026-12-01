@@ -61,10 +61,23 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
   Future<void> _checkCachedApk() async {
     try {
       final cached = await AppUpdater.instance.findCachedApk(widget.release);
-      if (mounted && cached != null) {
+      if (!mounted) return;
+      if (cached != null) {
         setState(() {
           _downloadedApk = cached;
           _statusNote = '已缓存新版安装包，可直接安装';
+        });
+        return;
+      }
+      final partialBytes =
+          await AppUpdater.instance.getPartialApkSize(widget.release);
+      if (mounted && partialBytes > 0) {
+        setState(() {
+          _received = partialBytes;
+          if (widget.release.apkSizeBytes > 0) {
+            _total = widget.release.apkSizeBytes;
+          }
+          _statusNote = '已保留 ${formatBytes(partialBytes)} 进度，可继续下载';
         });
       }
     } catch (_) {}
@@ -77,14 +90,25 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
       return;
     }
 
+    var initialReceived = 0;
+    try {
+      initialReceived =
+          await AppUpdater.instance.getPartialApkSize(widget.release);
+    } catch (_) {}
+    if (!mounted) return;
+
     final token = CancelToken();
     setState(() {
       _downloading = true;
       _cancelToken = token;
-      _received = 0;
-      _total = widget.release.apkSizeBytes;
+      _received = initialReceived;
+      if (widget.release.apkSizeBytes > 0) {
+        _total = widget.release.apkSizeBytes;
+      }
       _error = null;
-      _statusNote = '正在从 GitHub Releases 下载安装包...';
+      _statusNote = initialReceived > 0
+          ? '正在从断点继续下载...'
+          : '正在从 GitHub Releases 下载安装包...';
     });
 
     try {
@@ -96,6 +120,16 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
           setState(() {
             _received = received;
             if (total > 0) _total = total;
+            if (_statusNote != null && _statusNote!.startsWith('网络波动')) {
+              _statusNote = '正在继续下载安装包...';
+            }
+          });
+        },
+        onRetry: (attempt, maxAttempts, delay) {
+          if (!mounted) return;
+          final seconds = delay.inSeconds < 1 ? 1 : delay.inSeconds;
+          setState(() {
+            _statusNote = '网络波动，$seconds 秒后自动第 $attempt/$maxAttempts 次续传...';
           });
         },
       );
@@ -108,12 +142,20 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
       });
       await _installFile(file);
     } catch (e) {
+      var savedBytes = 0;
+      try {
+        savedBytes =
+            await AppUpdater.instance.getPartialApkSize(widget.release);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _downloading = false;
         _cancelToken = null;
+        _received = savedBytes;
         _error = '$e'.replaceFirst('Exception: ', '');
-        _statusNote = null;
+        _statusNote = savedBytes > 0
+            ? '已保留 ${formatBytes(savedBytes)} 进度，点击下方按钮可继续下载'
+            : null;
       });
     }
   }
@@ -281,13 +323,15 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                   ),
                 ),
               ),
-              if (_downloading) ...[
+              if (_downloading || (_received > 0 && !hasCached)) ...[
                 const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      _total > 0 ? '正在下载安装包 $pct%' : '正在下载安装包...',
+                      _downloading
+                          ? (_total > 0 ? '正在下载安装包 $pct%' : '正在下载安装包...')
+                          : (_total > 0 ? '已保留下载进度 $pct%' : '已保留部分下载进度'),
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -324,7 +368,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                   ),
                 ),
               ],
-              if (_statusNote != null && !_downloading) ...[
+              if (_statusNote != null) ...[
                 const SizedBox(height: 12),
                 Text(
                   _statusNote!,
@@ -380,7 +424,11 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                     child: Text(
                       _installing
                           ? '正在打开安装器...'
-                          : (hasCached ? '立即安装更新' : '下载并安装'),
+                          : (hasCached
+                              ? '立即安装更新'
+                              : (_received > 0
+                                  ? (_total > 0 ? '继续下载 ($pct%)' : '继续下载')
+                                  : '下载并安装')),
                       style: const TextStyle(
                         color: CupertinoColors.white,
                         fontWeight: FontWeight.w600,
