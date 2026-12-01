@@ -807,8 +807,8 @@ export function AlbumDetailPage() {
           <InsetGroup>
             {(
               [
-                { fmt: 'folder', label: '图片文件夹', desc: '保留原始解密分章图片，可直接进本地书库阅读' },
-                { fmt: 'zip', label: 'ZIP 压缩包', desc: '打包为单个归档文件，同样支持本地书库阅读' },
+                { fmt: 'folder', label: '图片文件夹', desc: '保留原始解密分章图片，可在「本地书单 · 已下载漫画」直读' },
+                { fmt: 'zip', label: 'ZIP 压缩包', desc: '打包为单个归档文件，同样支持在线直读与导出' },
                 { fmt: 'pdf', label: 'PDF 文档', desc: '合并为单一 PDF 便于归档或电子书阅读器' },
                 { fmt: 'long_img', label: '长图 PNG', desc: '拼接为竖向长图' },
               ] as const

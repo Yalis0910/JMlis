@@ -233,9 +233,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Future<void> _loadEpisodes() async {
     try {
       final ctrl = ref.read(hybridControllerProvider.notifier);
-      final eps = widget.source == 'local'
-          ? await ctrl.lanSource.getLocalEpisodes(widget.albumId)
-          : (await ctrl.activeSource.getAlbumDetail(widget.albumId)).episodes;
+      List<ComicEpisode> eps;
+      if (widget.source == 'local') {
+        eps = await ctrl.lanSource.getLocalEpisodes(widget.albumId);
+      } else if (widget.source == 'offline') {
+        eps = await ctrl.getOfflineEpisodes(widget.albumId);
+        if (eps.isEmpty && RegExp(r'^\d+$').hasMatch(widget.albumId)) {
+          eps = (await ctrl.activeSource.getAlbumDetail(widget.albumId)).episodes;
+        }
+      } else {
+        eps = (await ctrl.activeSource.getAlbumDetail(widget.albumId)).episodes;
+      }
       if (mounted && eps.isNotEmpty) {
         setState(() => _episodes = eps);
       }
@@ -274,6 +282,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           if (offlineList.isEmpty) rethrow;
           list = offlineList;
         }
+      }
+    } else if (widget.source == 'offline') {
+      final offlineList = await ctrl.listOfflineChapterImages(targetPhotoId);
+      if (offlineList.isNotEmpty) {
+        list = offlineList;
+      } else {
+        list = await ctrl.activeSource.getChapterImages(targetPhotoId);
       }
     } else {
       try {

@@ -827,6 +827,62 @@ class JMProtocolAdapter:
             ttl=180.0,
         )
 
+    def fetch_nonempty_photo_detail(
+        self,
+        photo_id: str,
+        client=None,
+        *,
+        fetch_album: bool = False,
+        fetch_scramble_id: bool = True,
+    ):
+        """获取章节详情，并在主 API 节点返回空图片列表时自动尝试备用域名或 HTML 客户端。"""
+        target = client or self.get_client()
+        photo = target.get_photo_detail(
+            photo_id,
+            fetch_album=fetch_album,
+            fetch_scramble_id=fetch_scramble_id,
+        )
+        if len(photo) > 0:
+            return photo
+
+        target_key = getattr(target, "client_key", None)
+        if target_key != "html":
+            domains = list(getattr(target, "domain_list", None) or [])
+            for dom in domains[1:]:
+                try:
+                    opt = self._build_option(impl="api")
+                    opt.client.domain = [dom]
+                    alt_client = opt.new_jm_client()
+                    alt_photo = alt_client.get_photo_detail(
+                        photo_id,
+                        fetch_album=False,
+                        fetch_scramble_id=fetch_scramble_id,
+                    )
+                    if len(alt_photo) > 0:
+                        if getattr(photo, "from_album", None) is not None and getattr(alt_photo, "from_album", None) is None:
+                            alt_photo.from_album = photo.from_album
+                        logger.info("章节 %s 主节点图片为空，已自动切换备用 API 域名 %s (%d 页)", photo_id, dom, len(alt_photo))
+                        return alt_photo
+                except Exception:
+                    continue
+
+            try:
+                html_client = self.get_html_client(prefer_auth=False)
+                html_photo = html_client.get_photo_detail(
+                    photo_id,
+                    fetch_album=False,
+                    fetch_scramble_id=fetch_scramble_id,
+                )
+                if len(html_photo) > 0:
+                    if getattr(photo, "from_album", None) is not None and getattr(html_photo, "from_album", None) is None:
+                        html_photo.from_album = photo.from_album
+                    logger.info("章节 %s API 图片为空，已自动回退 HTML 客户端 (%d 页)", photo_id, len(html_photo))
+                    return html_photo
+            except Exception:
+                pass
+
+        return photo
+
     def get_photo_detail(self, photo_id: str) -> Dict[str, Any]:
         impl = config_manager.get_settings().client_impl or "api"
         cache_key = ("photo", str(photo_id), impl)
@@ -834,7 +890,12 @@ class JMProtocolAdapter:
         if cached is not None:
             return cached
         client = self.get_client()
-        photo = client.get_photo_detail(photo_id, fetch_album=False, fetch_scramble_id=True)
+        photo = self.fetch_nonempty_photo_detail(
+            photo_id,
+            client=client,
+            fetch_album=False,
+            fetch_scramble_id=True,
+        )
         scramble_id = getattr(photo, "scramble_id", None) or ""
         from urllib.parse import quote
 
@@ -853,19 +914,18 @@ class JMProtocolAdapter:
                 }
             )
 
-        return self._meta_set(
-            cache_key,
-            {
-                "photo_id": str(photo.photo_id),
-                "album_id": str(photo.album_id),
-                "name": photo.name,
-                "sort": photo.sort,
-                "scramble_id": str(scramble_id),
-                "image_count": len(photo),
-                "images": images,
-            },
-            ttl=300.0,
-        )
+        payload = {
+            "photo_id": str(photo.photo_id),
+            "album_id": str(photo.album_id),
+            "name": photo.name,
+            "sort": photo.sort,
+            "scramble_id": str(scramble_id),
+            "image_count": len(photo),
+            "images": images,
+        }
+        if images:
+            return self._meta_set(cache_key, payload, ttl=300.0)
+        return payload
 
     def get_comments(self, album_id: str, page: int = 1) -> Dict[str, Any]:
         client = self.get_api_client()

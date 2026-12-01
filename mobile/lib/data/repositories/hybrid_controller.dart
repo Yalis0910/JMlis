@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/painting.dart';
@@ -13,6 +16,7 @@ import '../models/comic_models.dart';
 import '../sources/comic_data_source.dart';
 import '../sources/direct_jm_source.dart';
 import '../sources/lan_server_source.dart';
+import 'offline_archive_helper.dart';
 
 class HybridSettings {
   final String serverUrl;
@@ -96,6 +100,10 @@ class HybridState {
   final List<HistoryRecord> history;
   final List<BookmarkRecord> bookmarks;
   final UserAccountStatus account;
+  final List<OfflineDownloadTask> offlineTasks;
+  final List<OfflineFolderModel> offlineFolders;
+  final List<OfflineAlbumGroup> offlineAlbums;
+  final bool offlineReady;
 
   const HybridState({
     required this.settings,
@@ -106,6 +114,10 @@ class HybridState {
     this.history = const [],
     this.bookmarks = const [],
     this.account = UserAccountStatus.empty,
+    this.offlineTasks = const [],
+    this.offlineFolders = const [],
+    this.offlineAlbums = const [],
+    this.offlineReady = false,
   });
 
   HybridState copyWith({
@@ -118,6 +130,10 @@ class HybridState {
     List<HistoryRecord>? history,
     List<BookmarkRecord>? bookmarks,
     UserAccountStatus? account,
+    List<OfflineDownloadTask>? offlineTasks,
+    List<OfflineFolderModel>? offlineFolders,
+    List<OfflineAlbumGroup>? offlineAlbums,
+    bool? offlineReady,
   }) =>
       HybridState(
         settings: settings ?? this.settings,
@@ -128,6 +144,10 @@ class HybridState {
         history: history ?? this.history,
         bookmarks: bookmarks ?? this.bookmarks,
         account: account ?? this.account,
+        offlineTasks: offlineTasks ?? this.offlineTasks,
+        offlineFolders: offlineFolders ?? this.offlineFolders,
+        offlineAlbums: offlineAlbums ?? this.offlineAlbums,
+        offlineReady: offlineReady ?? this.offlineReady,
       );
 }
 
@@ -162,6 +182,10 @@ class HybridController extends StateNotifier<HybridState> {
   final DirectJmSource _directSource = DirectJmSource();
   LanServerSource? _lanSource;
   bool _startupUpdateChecked = false;
+  bool _offlineWorkerRunning = false;
+  final Map<String, CancelToken> _offlineCancelTokens = {};
+  final Map<String, String> _offlineCancelIntent = {}; // 'pause' | 'cancel'
+  DateTime _lastTaskPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -228,6 +252,7 @@ class HybridController extends StateNotifier<HybridState> {
             .where((b) => !b.deleted)
             .toList();
     state = state.copyWith(settings: loaded, history: histList, bookmarks: bmList);
+    await refreshOfflineState(normalizeInterruptedTasks: true);
     await probeAndSwitch();
   }
 
@@ -501,15 +526,39 @@ class HybridController extends StateNotifier<HybridState> {
     } catch (_) {}
   }
 
-  Future<File?> getCachedPageFile(String photoId, int index) async {
+  Future<Directory> _offlineRootDir() async {
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/offline/$photoId/$index.jpg');
-    return await file.exists() ? file : null;
+    return Directory('${dir.path}/offline');
+  }
+
+  Future<File?> getCachedPageFile(String photoId, int index) async {
+    final root = await _offlineRootDir();
+    final basePath = '${root.path}/$photoId/$index';
+    for (final ext in supportedOfflineImageExtensions) {
+      final file = File('$basePath$ext');
+      if (await file.exists()) return file;
+    }
+    return null;
   }
 
   Future<File> _offlineIndexFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/offline/index.json');
+    final root = await _offlineRootDir();
+    return File('${root.path}/index.json');
+  }
+
+  Future<File> _offlineFoldersFile() async {
+    final root = await _offlineRootDir();
+    return File('${root.path}/folders.json');
+  }
+
+  Future<File> _offlineAlbumsFile() async {
+    final root = await _offlineRootDir();
+    return File('${root.path}/albums.json');
+  }
+
+  Future<File> _offlineTasksFile() async {
+    final root = await _offlineRootDir();
+    return File('${root.path}/tasks.json');
   }
 
   Future<Map<String, OfflineChapterMeta>> _readOfflineIndex() async {
@@ -538,29 +587,106 @@ class HybridController extends StateNotifier<HybridState> {
     await file.writeAsString(jsonEncode(map));
   }
 
-  Future<List<OfflineChapterMeta>> listOfflineChapters() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final offlineDir = Directory('${dir.path}/offline');
+  Future<List<OfflineFolderModel>> _readOfflineFolders() async {
+    final file = await _offlineFoldersFile();
+    if (!await file.exists()) return const [];
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((e) => OfflineFolderModel.fromJson(Map<String, dynamic>.from(e)))
+          .where((f) => f.folderId.isNotEmpty && f.name.isNotEmpty)
+          .toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> _writeOfflineFolders(List<OfflineFolderModel> folders) async {
+    final file = await _offlineFoldersFile();
+    await file.parent.create(recursive: true);
+    await file.writeAsString(jsonEncode(folders.map((f) => f.toJson()).toList()));
+  }
+
+  Future<Map<String, OfflineAlbumMeta>> _readOfflineAlbums() async {
+    final file = await _offlineAlbumsFile();
+    if (!await file.exists()) return {};
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return {};
+      final out = <String, OfflineAlbumMeta>{};
+      decoded.forEach((k, v) {
+        if (v is Map) {
+          out['$k'] = OfflineAlbumMeta.fromJson(Map<String, dynamic>.from(v));
+        }
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _writeOfflineAlbums(Map<String, OfflineAlbumMeta> albums) async {
+    final file = await _offlineAlbumsFile();
+    await file.parent.create(recursive: true);
+    final map = <String, dynamic>{};
+    albums.forEach((k, v) => map[k] = v.toJson());
+    await file.writeAsString(jsonEncode(map));
+  }
+
+  Future<List<OfflineDownloadTask>> _readOfflineTasks() async {
+    final file = await _offlineTasksFile();
+    if (!await file.exists()) return const [];
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((e) => OfflineDownloadTask.fromJson(Map<String, dynamic>.from(e)))
+          .where((t) => t.taskId.isNotEmpty && t.photoId.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> _writeOfflineTasks(List<OfflineDownloadTask> tasks, {bool force = true}) async {
+    final now = DateTime.now();
+    if (!force && now.difference(_lastTaskPersistAt).inMilliseconds < 1200) {
+      return;
+    }
+    _lastTaskPersistAt = now;
+    final file = await _offlineTasksFile();
+    await file.parent.create(recursive: true);
+    await file.writeAsString(jsonEncode(tasks.map((t) => t.toJson()).toList()));
+  }
+
+  Future<List<OfflineChapterMeta>> listOfflineChapters({List<OfflineDownloadTask>? tasks}) async {
+    final offlineDir = await _offlineRootDir();
     if (!await offlineDir.exists()) return const [];
     final idxMap = await _readOfflineIndex();
+    final activeTasks = tasks ?? state.offlineTasks;
+    final incompletePhotoIds = activeTasks
+        .where((t) => t.status.isIncomplete || t.status == OfflineTaskStatus.cancelled)
+        .map((t) => t.photoId)
+        .toSet();
     final out = <OfflineChapterMeta>[];
     await for (final entity in offlineDir.list()) {
       if (entity is Directory) {
         final name = entity.path.split(Platform.pathSeparator).last;
-        final files = await entity.list().where((e) => e is File).length;
+        if (name == 'covers' || name.startsWith('.')) continue;
+        final meta = idxMap[name];
+        // 未写入 index.json 且仍处于未完成任务中的临时目录，不作为已完成章节展示
+        if (meta == null && incompletePhotoIds.contains(name)) {
+          continue;
+        }
+        final files = await entity.list().where((e) => e is File && isSupportedOfflineImageName(e.path)).length;
         if (files > 0) {
-          final meta = idxMap[name];
           out.add(
             meta != null
-                ? OfflineChapterMeta(
-                    albumId: meta.albumId,
-                    albumTitle: meta.albumTitle,
-                    photoId: name,
-                    chapterTitle: meta.chapterTitle,
-                    coverUrl: meta.coverUrl,
-                    pageCount: files,
-                    cachedAt: meta.cachedAt,
-                  )
+                ? meta.copyWith(photoId: name, pageCount: files)
                 : OfflineChapterMeta(
                     albumId: name,
                     albumTitle: '离线章节 $name',
@@ -577,69 +703,816 @@ class HybridController extends StateNotifier<HybridState> {
     return out;
   }
 
+  Future<void> refreshOfflineState({bool normalizeInterruptedTasks = false}) async {
+    final folders = await _readOfflineFolders();
+    final albumMetas = await _readOfflineAlbums();
+    var tasks = await _readOfflineTasks();
+    if (normalizeInterruptedTasks) {
+      var changed = false;
+      tasks = tasks.map((t) {
+        if (t.status == OfflineTaskStatus.running || t.status == OfflineTaskStatus.queued) {
+          changed = true;
+          return t.copyWith(
+            status: OfflineTaskStatus.paused,
+            clearError: true,
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          );
+        }
+        return t;
+      }).toList();
+      if (changed) {
+        await _writeOfflineTasks(tasks);
+      }
+    }
+    final chapters = await listOfflineChapters(tasks: tasks);
+    final groups = buildOfflineAlbumGroups(
+      chapters: chapters,
+      albumMetas: albumMetas,
+      tasks: tasks,
+      validFolderIds: folders.map((f) => f.folderId).toSet(),
+    );
+    state = state.copyWith(
+      offlineFolders: folders,
+      offlineTasks: tasks,
+      offlineAlbums: groups,
+      offlineReady: true,
+    );
+  }
+
+  Future<void> _rebuildGroupsFromCurrentTasks() async {
+    final folders = state.offlineFolders;
+    final albumMetas = await _readOfflineAlbums();
+    final chapters = await listOfflineChapters(tasks: state.offlineTasks);
+    final groups = buildOfflineAlbumGroups(
+      chapters: chapters,
+      albumMetas: albumMetas,
+      tasks: state.offlineTasks,
+      validFolderIds: folders.map((f) => f.folderId).toSet(),
+    );
+    state = state.copyWith(offlineAlbums: groups);
+  }
+
+  Future<String> _ensureLocalCover(String albumId, String coverUrl, List<String> fallbacks) async {
+    final root = await _offlineRootDir();
+    final coverFile = File('${root.path}/covers/$albumId.jpg');
+    if (await coverFile.exists() && await coverFile.length() > 0) {
+      return coverFile.path;
+    }
+    final candidates = [
+      if (coverUrl.isNotEmpty) coverUrl,
+      ...fallbacks.where((u) => u.isNotEmpty),
+    ];
+    if (candidates.isEmpty) return '';
+    final headers = <String, String>{};
+    if (state.activeMode == ActiveMode.lanServer && state.settings.panelToken.isNotEmpty) {
+      headers['X-Panel-Token'] = state.settings.panelToken;
+    }
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 6),
+        receiveTimeout: const Duration(seconds: 12),
+      ),
+    );
+    try {
+      for (final url in candidates) {
+        try {
+          final resp = await dio.get<List<int>>(
+            url,
+            options: Options(
+              responseType: ResponseType.bytes,
+              headers: headers.isEmpty ? null : headers,
+            ),
+          );
+          final data = resp.data;
+          if (data != null && data.isNotEmpty) {
+            await coverFile.parent.create(recursive: true);
+            await coverFile.writeAsBytes(data);
+            return coverFile.path;
+          }
+        } catch (_) {}
+      }
+    } finally {
+      dio.close(force: true);
+    }
+    return '';
+  }
+
   Future<List<ChapterImageItem>> listOfflineChapterImages(String photoId) async {
-    final dir = await getApplicationDocumentsDirectory();
-    final chapterDir = Directory('${dir.path}/offline/$photoId');
+    final root = await _offlineRootDir();
+    final chapterDir = Directory('${root.path}/$photoId');
     if (!await chapterDir.exists()) return const [];
-    final files = await chapterDir.list().where((e) => e is File).cast<File>().toList();
-    final indices = <int>[];
+    final files = await chapterDir
+        .list()
+        .where((e) => e is File && isSupportedOfflineImageName(e.path))
+        .cast<File>()
+        .toList();
+    final indices = <int>{};
     for (final f in files) {
-      final base = f.path.split(Platform.pathSeparator).last.replaceAll('.jpg', '');
-      final idx = int.tryParse(base);
+      final idx = parseOfflinePageIndexFromPath(f.path);
       if (idx != null) indices.add(idx);
     }
-    indices.sort();
-    return indices
+    final sorted = indices.toList()..sort();
+    return sorted
         .map((i) => ChapterImageItem(index: i, url: 'offline://$photoId/$i', scrambleId: 0))
         .toList();
   }
 
+  Future<List<ComicEpisode>> getOfflineEpisodes(String albumId) async {
+    for (final g in state.offlineAlbums) {
+      if (g.albumId == albumId && g.chapters.isNotEmpty) {
+        return g.chapters
+            .asMap()
+            .entries
+            .map(
+              (e) => ComicEpisode(
+                photoId: e.value.photoId,
+                index: e.value.chapterIndex > 0 ? e.value.chapterIndex : e.key + 1,
+                name: e.value.chapterTitle,
+              ),
+            )
+            .toList();
+      }
+    }
+    final idxMap = await _readOfflineIndex();
+    final matched = idxMap.values.where((c) => c.albumId == albumId).toList()
+      ..sort((a, b) => a.chapterIndex.compareTo(b.chapterIndex));
+    return matched
+        .asMap()
+        .entries
+        .map(
+          (e) => ComicEpisode(
+            photoId: e.value.photoId,
+            index: e.value.chapterIndex > 0 ? e.value.chapterIndex : e.key + 1,
+            name: e.value.chapterTitle,
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> _deleteOfflineAlbumCoverFiles(Directory root, String albumId) async {
+    for (final ext in supportedOfflineImageExtensions) {
+      final coverFile = File('${root.path}/covers/$albumId$ext');
+      if (await coverFile.exists()) {
+        await coverFile.delete();
+      }
+    }
+  }
+
+  Future<ImportArchiveResult> importOfflineArchive({
+    required String archivePath,
+    required String fileName,
+    String folderId = '',
+  }) async {
+    final root = await _offlineRootDir();
+    await root.create(recursive: true);
+    final albums = await _readOfflineAlbums();
+    final idxMap = await _readOfflineIndex();
+    final existingAlbumIds = {
+      ...albums.keys,
+      for (final g in state.offlineAlbums) g.albumId,
+    };
+    final existingPhotoIds = {
+      ...idxMap.keys,
+      for (final g in state.offlineAlbums) ...g.chapters.map((c) => c.photoId),
+    };
+    final normalizedFolderId =
+        folderId.isNotEmpty && state.offlineFolders.any((f) => f.folderId == folderId) ? folderId : '';
+
+    final args = ImportArchiveArgs(
+      archivePath: archivePath,
+      originalFileName: fileName,
+      offlineRootPath: root.path,
+      folderId: normalizedFolderId,
+      existingAlbumIds: existingAlbumIds,
+      existingPhotoIds: existingPhotoIds,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    final result = await Isolate.run(() => importZipOrCbzSync(args));
+
+    final latestAlbums = await _readOfflineAlbums();
+    latestAlbums[result.albumId] = OfflineAlbumMeta.fromJson(result.albumMetaJson);
+    await _writeOfflineAlbums(latestAlbums);
+
+    final latestIdx = await _readOfflineIndex();
+    for (final chMap in result.chaptersJson) {
+      final meta = OfflineChapterMeta.fromJson(chMap);
+      if (meta.photoId.isNotEmpty) {
+        latestIdx[meta.photoId] = meta;
+      }
+    }
+    await _writeOfflineIndex(latestIdx);
+    await refreshOfflineState();
+    return result;
+  }
+
+  Future<({File file, String fileName})> exportOfflineAlbumToTempArchive({
+    required String albumId,
+    String format = 'cbz',
+  }) async {
+    final fmt = format.toLowerCase() == 'zip' ? 'zip' : 'cbz';
+    OfflineAlbumGroup? target;
+    for (final g in state.offlineAlbums) {
+      if (g.albumId == albumId) {
+        target = g;
+        break;
+      }
+    }
+    if (target == null || target.chapters.isEmpty) {
+      throw Exception('暂无可导出的已下载章节');
+    }
+
+    final root = await _offlineRootDir();
+    final tempDir = await getTemporaryDirectory();
+    final safeTitle = sanitizeArchiveSegment(target.title, fallback: 'JM${target.albumId}');
+    final outFileName = '$safeTitle.$fmt';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final outPath = '${tempDir.path}/jmlis_export_${target.albumId}_$nowMs.$fmt';
+
+    final chapterInputs = [
+      for (var i = 0; i < target.chapters.length; i++)
+        ExportChapterInput(
+          photoId: target.chapters[i].photoId,
+          chapterTitle: target.chapters[i].chapterTitle,
+          chapterIndex: target.chapters[i].chapterIndex > 0 ? target.chapters[i].chapterIndex : i + 1,
+          chapterDirPath: '${root.path}/${target.chapters[i].photoId}',
+        ),
+    ];
+
+    final args = ExportArchiveArgs(
+      albumId: target.albumId,
+      title: target.title,
+      author: target.author,
+      format: fmt,
+      outputFilePath: outPath,
+      chapters: chapterInputs,
+      exportedAtMs: nowMs,
+    );
+
+    final writtenPath = await Isolate.run(() => exportAlbumArchiveSync(args));
+    return (file: File(writtenPath), fileName: outFileName);
+  }
+
   Future<void> deleteOfflineChapter(String photoId) async {
-    final dir = await getApplicationDocumentsDirectory();
-    final target = Directory('${dir.path}/offline/$photoId');
+    final root = await _offlineRootDir();
+    final target = Directory('${root.path}/$photoId');
     if (await target.exists()) {
       await target.delete(recursive: true);
     }
     final idxMap = await _readOfflineIndex();
-    if (idxMap.remove(photoId) != null) {
+    final removed = idxMap.remove(photoId);
+    if (removed != null) {
       await _writeOfflineIndex(idxMap);
+      final stillHasChapter = idxMap.values.any((c) => c.albumId == removed.albumId);
+      if (!stillHasChapter && !state.offlineTasks.any((t) => t.albumId == removed.albumId && t.status.isIncomplete)) {
+        final albums = await _readOfflineAlbums();
+        albums.remove(removed.albumId);
+        await _writeOfflineAlbums(albums);
+        await _deleteOfflineAlbumCoverFiles(root, removed.albumId);
+      }
+    }
+    await refreshOfflineState();
+  }
+
+  Future<void> deleteOfflineAlbum(String albumId) async {
+    final matchingTasks = state.offlineTasks.where((t) => t.albumId == albumId).toList();
+    for (final t in matchingTasks) {
+      if (t.status == OfflineTaskStatus.running) {
+        _offlineCancelIntent[t.taskId] = 'cancel';
+        _offlineCancelTokens[t.taskId]?.cancel('album deleted');
+      }
+    }
+    final root = await _offlineRootDir();
+    final idxMap = await _readOfflineIndex();
+    final photoIdsToDelete = <String>{
+      for (final entry in idxMap.entries)
+        if (entry.value.albumId == albumId || entry.key == albumId) entry.key,
+      for (final t in matchingTasks) t.photoId,
+    };
+    for (final pid in photoIdsToDelete) {
+      final dir = Directory('${root.path}/$pid');
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      idxMap.remove(pid);
+    }
+    await _writeOfflineIndex(idxMap);
+
+    final albums = await _readOfflineAlbums();
+    albums.remove(albumId);
+    await _writeOfflineAlbums(albums);
+
+    await _deleteOfflineAlbumCoverFiles(root, albumId);
+
+    final nextTasks = state.offlineTasks.where((t) => t.albumId != albumId).toList();
+    state = state.copyWith(offlineTasks: nextTasks);
+    await _writeOfflineTasks(nextTasks);
+    await refreshOfflineState();
+  }
+
+  Future<OfflineFolderModel> createOfflineFolder(String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) throw Exception('文件夹名称不能为空');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final folder = OfflineFolderModel(
+      folderId: 'offline_folder_$now',
+      name: clean,
+      updatedAt: now,
+    );
+    final next = [folder, ...state.offlineFolders];
+    await _writeOfflineFolders(next);
+    state = state.copyWith(offlineFolders: next);
+    await _rebuildGroupsFromCurrentTasks();
+    return folder;
+  }
+
+  Future<void> renameOfflineFolder(String folderId, String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) throw Exception('文件夹名称不能为空');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final next = state.offlineFolders
+        .map((f) => f.folderId == folderId ? f.copyWith(name: clean, updatedAt: now) : f)
+        .toList();
+    await _writeOfflineFolders(next);
+    state = state.copyWith(offlineFolders: next);
+    await _rebuildGroupsFromCurrentTasks();
+  }
+
+  Future<void> deleteOfflineFolder(String folderId) async {
+    final nextFolders = state.offlineFolders.where((f) => f.folderId != folderId).toList();
+    await _writeOfflineFolders(nextFolders);
+
+    final albums = await _readOfflineAlbums();
+    var albumsChanged = false;
+    albums.updateAll((k, v) {
+      if (v.folderId == folderId) {
+        albumsChanged = true;
+        return v.copyWith(folderId: '');
+      }
+      return v;
+    });
+    if (albumsChanged) await _writeOfflineAlbums(albums);
+
+    final idxMap = await _readOfflineIndex();
+    var idxChanged = false;
+    idxMap.updateAll((k, v) {
+      if (v.folderId == folderId) {
+        idxChanged = true;
+        return v.copyWith(folderId: '');
+      }
+      return v;
+    });
+    if (idxChanged) await _writeOfflineIndex(idxMap);
+
+    final nextTasks = state.offlineTasks
+        .map((t) => t.folderId == folderId ? t.copyWith(folderId: '') : t)
+        .toList();
+    await _writeOfflineTasks(nextTasks);
+
+    state = state.copyWith(offlineFolders: nextFolders, offlineTasks: nextTasks);
+    await _rebuildGroupsFromCurrentTasks();
+  }
+
+  Future<void> moveOfflineAlbumToFolder(String albumId, String folderId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final albums = await _readOfflineAlbums();
+    final existing = albums[albumId];
+    if (existing != null) {
+      albums[albumId] = existing.copyWith(folderId: folderId, updatedAt: now);
+    } else {
+      OfflineAlbumGroup? groupMatch;
+      for (final g in state.offlineAlbums) {
+        if (g.albumId == albumId) {
+          groupMatch = g;
+          break;
+        }
+      }
+      albums[albumId] = OfflineAlbumMeta(
+        albumId: albumId,
+        title: groupMatch?.title ?? 'JM$albumId',
+        author: groupMatch?.author ?? '',
+        coverUrl: groupMatch?.coverUrl ?? '',
+        localCoverPath: groupMatch?.localCoverPath ?? '',
+        folderId: folderId,
+        updatedAt: now,
+      );
+    }
+    await _writeOfflineAlbums(albums);
+
+    final idxMap = await _readOfflineIndex();
+    var idxChanged = false;
+    idxMap.updateAll((k, v) {
+      if (v.albumId == albumId) {
+        idxChanged = true;
+        return v.copyWith(folderId: folderId);
+      }
+      return v;
+    });
+    if (idxChanged) await _writeOfflineIndex(idxMap);
+
+    final nextTasks = state.offlineTasks
+        .map((t) => t.albumId == albumId ? t.copyWith(folderId: folderId) : t)
+        .toList();
+    state = state.copyWith(offlineTasks: nextTasks);
+    await _writeOfflineTasks(nextTasks);
+    await _rebuildGroupsFromCurrentTasks();
+  }
+
+  Future<int> enqueueOfflineEpisodes(
+    ComicDetail detail,
+    List<ComicEpisode> episodes, {
+    String? folderId,
+  }) async {
+    if (episodes.isEmpty) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final albums = await _readOfflineAlbums();
+    final prevAlbum = albums[detail.albumId];
+    final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+
+    albums[detail.albumId] = OfflineAlbumMeta(
+      albumId: detail.albumId,
+      title: detail.title.isNotEmpty ? detail.title : (prevAlbum?.title ?? 'JM${detail.albumId}'),
+      author: detail.authors.isNotEmpty ? detail.authors.join(', ') : (prevAlbum?.author ?? ''),
+      coverUrl: detail.coverUrl.isNotEmpty ? detail.coverUrl : (prevAlbum?.coverUrl ?? ''),
+      localCoverPath: prevAlbum?.localCoverPath ?? '',
+      folderId: resolvedFolder,
+      updatedAt: now,
+    );
+    await _writeOfflineAlbums(albums);
+
+    // 异步缓存封面文件到本地，保证断网状态可展示封面
+    unawaited(
+      _ensureLocalCover(detail.albumId, detail.coverUrl, detail.coverFallbacks).then((localPath) async {
+        if (localPath.isEmpty) return;
+        final latestAlbums = await _readOfflineAlbums();
+        final cur = latestAlbums[detail.albumId];
+        if (cur != null && cur.localCoverPath != localPath) {
+          latestAlbums[detail.albumId] = cur.copyWith(localCoverPath: localPath);
+          await _writeOfflineAlbums(latestAlbums);
+          await _rebuildGroupsFromCurrentTasks();
+        }
+      }),
+    );
+
+    final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+    var addedCount = 0;
+    for (final ep in episodes) {
+      final tid = '${detail.albumId}:${ep.photoId}';
+      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+        continue;
+      }
+      final newTask = OfflineDownloadTask(
+        taskId: tid,
+        albumId: detail.albumId,
+        photoId: ep.photoId,
+        albumTitle: detail.title.isNotEmpty ? detail.title : 'JM${detail.albumId}',
+        chapterTitle: '第 ${ep.index} 话 ${ep.name}'.trim(),
+        chapterIndex: ep.index,
+        author: detail.authors.join(', '),
+        coverUrl: detail.coverUrl,
+        folderId: resolvedFolder,
+        status: OfflineTaskStatus.queued,
+        completedPages: 0,
+        totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
+        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+        updatedAt: now,
+      );
+      if (existingIdx >= 0) {
+        nextTasks[existingIdx] = newTask;
+      } else {
+        nextTasks.add(newTask);
+      }
+      addedCount++;
+    }
+
+    if (addedCount > 0) {
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks);
+      await _rebuildGroupsFromCurrentTasks();
+      _kickOfflineWorker();
+    }
+    return addedCount;
+  }
+
+  void _updateTaskInState(
+    String taskId,
+    OfflineDownloadTask Function(OfflineDownloadTask cur) transform, {
+    bool persist = false,
+    bool forcePersist = false,
+  }) {
+    final list = List<OfflineDownloadTask>.from(state.offlineTasks);
+    final idx = list.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    list[idx] = transform(list[idx]);
+    state = state.copyWith(offlineTasks: list);
+    if (persist) {
+      unawaited(_writeOfflineTasks(list, force: forcePersist));
     }
   }
 
-  Future<void> cacheChapterOffline(
-    String photoId,
-    List<ChapterImageItem> items, {
-    String albumId = '',
-    String albumTitle = '',
-    String chapterTitle = '',
-    String coverUrl = '',
-    void Function(int done, int total)? onProgress,
-  }) async {
-    final dir = await getApplicationDocumentsDirectory();
-    final chapterDir = Directory('${dir.path}/offline/$photoId');
-    await chapterDir.create(recursive: true);
-    final src = activeSource;
-    var done = 0;
-    for (final item in items) {
-      final f = File('${chapterDir.path}/${item.index}.jpg');
-      if (!await f.exists()) {
-        final bytes = await src.fetchChapterImageBytes(item);
-        await f.writeAsBytes(bytes);
+  void _kickOfflineWorker() {
+    if (_offlineWorkerRunning) return;
+    _offlineWorkerRunning = true;
+    unawaited(_processOfflineQueue());
+  }
+
+  Future<void> _processOfflineQueue() async {
+    try {
+      while (true) {
+        OfflineDownloadTask? next;
+        for (final t in state.offlineTasks) {
+          if (t.status == OfflineTaskStatus.queued) {
+            next = t;
+            break;
+          }
+        }
+        if (next == null) break;
+
+        final taskId = next.taskId;
+        final cancelToken = CancelToken();
+        _offlineCancelTokens[taskId] = cancelToken;
+        _offlineCancelIntent.remove(taskId);
+
+        _updateTaskInState(
+          taskId,
+          (cur) => cur.copyWith(
+            status: OfflineTaskStatus.running,
+            clearError: true,
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+          persist: true,
+          forcePersist: true,
+        );
+        await _rebuildGroupsFromCurrentTasks();
+
+        await _runSingleOfflineTask(next, cancelToken);
+
+        _offlineCancelTokens.remove(taskId);
+        _offlineCancelIntent.remove(taskId);
+        await _rebuildGroupsFromCurrentTasks();
       }
-      done++;
-      onProgress?.call(done, items.length);
+    } finally {
+      _offlineWorkerRunning = false;
     }
+  }
+
+  Future<void> _runSingleOfflineTask(OfflineDownloadTask task, CancelToken cancelToken) async {
+    final root = await _offlineRootDir();
+    final chapterDir = Directory('${root.path}/${task.photoId}');
+    try {
+      final src = activeSource;
+      final items = await src.getChapterImages(task.photoId);
+      if (cancelToken.isCancelled) {
+        throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
+      }
+      if (items.isEmpty) {
+        throw Exception('章节暂无可下载图片');
+      }
+
+      await chapterDir.create(recursive: true);
+
+      // 统计已存在的完整页，支持断点续传跳过已下载页
+      final pendingItems = <ChapterImageItem>[];
+      var doneCount = 0;
+      for (final item in items) {
+        final f = File('${chapterDir.path}/${item.index}.jpg');
+        if (await f.exists() && await f.length() > 0) {
+          doneCount++;
+        } else {
+          pendingItems.add(item);
+        }
+      }
+
+      _updateTaskInState(
+        task.taskId,
+        (cur) => cur.copyWith(
+          completedPages: doneCount,
+          totalPages: items.length,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        persist: true,
+      );
+
+      var cursor = 0;
+      final workerCount = math.min(3, pendingItems.length);
+      Future<void> runWorker() async {
+        while (true) {
+          if (cancelToken.isCancelled) return;
+          if (cursor >= pendingItems.length) return;
+          final item = pendingItems[cursor++];
+          final targetFile = File('${chapterDir.path}/${item.index}.jpg');
+          final partFile = File('${chapterDir.path}/${item.index}.jpg.part');
+          final bytes = await src.fetchChapterImageBytes(item, cancelToken: cancelToken);
+          if (cancelToken.isCancelled) return;
+          if (bytes.isEmpty) {
+            throw Exception('第 ${item.index} 页图片数据为空');
+          }
+          await partFile.writeAsBytes(bytes);
+          if (await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          await partFile.rename(targetFile.path);
+          doneCount++;
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              completedPages: doneCount,
+              totalPages: items.length,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+          );
+        }
+      }
+
+      if (workerCount > 0) {
+        await Future.wait(List.generate(workerCount, (_) => runWorker()));
+      }
+
+      if (cancelToken.isCancelled) {
+        throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
+      }
+
+      final albums = await _readOfflineAlbums();
+      final albumMeta = albums[task.albumId];
+      final localCoverPath = albumMeta?.localCoverPath ?? '';
+      final folderId = albumMeta?.folderId ?? task.folderId;
+
+      final idxMap = await _readOfflineIndex();
+      idxMap[task.photoId] = OfflineChapterMeta(
+        albumId: task.albumId,
+        albumTitle: task.albumTitle,
+        photoId: task.photoId,
+        chapterTitle: task.chapterTitle,
+        chapterIndex: task.chapterIndex,
+        author: task.author,
+        coverUrl: task.coverUrl,
+        localCoverPath: localCoverPath,
+        folderId: folderId,
+        pageCount: items.length,
+        cachedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      await _writeOfflineIndex(idxMap);
+
+      _updateTaskInState(
+        task.taskId,
+        (cur) => cur.copyWith(
+          status: OfflineTaskStatus.completed,
+          completedPages: items.length,
+          totalPages: items.length,
+          clearError: true,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        persist: true,
+        forcePersist: true,
+      );
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e) || cancelToken.isCancelled) {
+        final intent = _offlineCancelIntent[task.taskId] ?? 'cancel';
+        if (intent == 'pause') {
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.paused,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+        } else {
+          await _cleanupPartialChapterIfNotIndexed(task.photoId);
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.cancelled,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+        }
+        return;
+      }
+      _updateTaskInState(
+        task.taskId,
+        (cur) => cur.copyWith(
+          status: OfflineTaskStatus.failed,
+          error: '$e'.replaceFirst('Exception: ', ''),
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        persist: true,
+        forcePersist: true,
+      );
+    } catch (e) {
+      if (cancelToken.isCancelled) {
+        final intent = _offlineCancelIntent[task.taskId] ?? 'cancel';
+        if (intent == 'pause') {
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.paused,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+          return;
+        }
+      }
+      _updateTaskInState(
+        task.taskId,
+        (cur) => cur.copyWith(
+          status: OfflineTaskStatus.failed,
+          error: '$e'.replaceFirst('Exception: ', ''),
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        persist: true,
+        forcePersist: true,
+      );
+    }
+  }
+
+  Future<void> _cleanupPartialChapterIfNotIndexed(String photoId) async {
     final idxMap = await _readOfflineIndex();
-    idxMap[photoId] = OfflineChapterMeta(
-      albumId: albumId.isNotEmpty ? albumId : photoId,
-      albumTitle: albumTitle.isNotEmpty ? albumTitle : 'JM$albumId',
-      photoId: photoId,
-      chapterTitle: chapterTitle.isNotEmpty ? chapterTitle : '章节 $photoId',
-      coverUrl: coverUrl,
-      pageCount: items.length,
-      cachedAt: DateTime.now().millisecondsSinceEpoch,
+    if (idxMap.containsKey(photoId)) return;
+    final root = await _offlineRootDir();
+    final target = Directory('${root.path}/$photoId');
+    if (await target.exists()) {
+      await target.delete(recursive: true);
+    }
+  }
+
+  Future<void> pauseOfflineTask(String taskId) async {
+    final idx = state.offlineTasks.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    final task = state.offlineTasks[idx];
+    if (task.status == OfflineTaskStatus.queued) {
+      _updateTaskInState(
+        taskId,
+        (cur) => cur.copyWith(
+          status: OfflineTaskStatus.paused,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        persist: true,
+        forcePersist: true,
+      );
+      await _rebuildGroupsFromCurrentTasks();
+    } else if (task.status == OfflineTaskStatus.running) {
+      _offlineCancelIntent[taskId] = 'pause';
+      _offlineCancelTokens[taskId]?.cancel('paused');
+    }
+  }
+
+  Future<void> resumeOfflineTask(String taskId) async {
+    final idx = state.offlineTasks.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    _updateTaskInState(
+      taskId,
+      (cur) => cur.copyWith(
+        status: OfflineTaskStatus.queued,
+        clearError: true,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      persist: true,
+      forcePersist: true,
     );
-    await _writeOfflineIndex(idxMap);
+    await _rebuildGroupsFromCurrentTasks();
+    _kickOfflineWorker();
+  }
+
+  Future<void> cancelOfflineTask(String taskId) async {
+    final idx = state.offlineTasks.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    final task = state.offlineTasks[idx];
+    if (task.status == OfflineTaskStatus.running) {
+      _offlineCancelIntent[taskId] = 'cancel';
+      _offlineCancelTokens[taskId]?.cancel('cancelled');
+      return;
+    }
+    await _cleanupPartialChapterIfNotIndexed(task.photoId);
+    _updateTaskInState(
+      taskId,
+      (cur) => cur.copyWith(
+        status: OfflineTaskStatus.cancelled,
+        clearError: true,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      persist: true,
+      forcePersist: true,
+    );
+    await _rebuildGroupsFromCurrentTasks();
+  }
+
+  Future<void> clearFinishedOfflineTasks() async {
+    final next = state.offlineTasks
+        .where((t) => t.status != OfflineTaskStatus.completed && t.status != OfflineTaskStatus.cancelled)
+        .toList();
+    state = state.copyWith(offlineTasks: next);
+    await _writeOfflineTasks(next);
   }
 
   // ---------- 本地收藏夹 / 书单（支持局域网与直连离线双向工作） ----------

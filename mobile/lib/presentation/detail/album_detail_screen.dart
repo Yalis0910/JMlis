@@ -25,8 +25,6 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   List<CommentItemModel> _comments = const [];
   bool _loading = true;
   bool _commentsLoading = false;
-  bool _caching = false;
-  String _cacheProgressText = '';
   bool _favBusy = false;
   bool _isFavorite = false;
   bool _epReverse = false;
@@ -207,70 +205,59 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     }
   }
 
-  Future<void> _cacheEpisodes(List<ComicEpisode> targets) async {
-    if (targets.isEmpty || _caching) return;
-    setState(() {
-      _caching = true;
-      _cacheProgressText = '准备中';
-    });
-    var totalPages = 0;
-    try {
-      final d = _detail;
-      final ctrl = ref.read(hybridControllerProvider.notifier);
-      for (var i = 0; i < targets.length; i++) {
-        final ep = targets[i];
-        final imgs = await ctrl.activeSource.getChapterImages(ep.photoId);
-        await ctrl.cacheChapterOffline(
-          ep.photoId,
-          imgs,
-          albumId: widget.albumId,
-          albumTitle: d?.title ?? 'JM${widget.albumId}',
-          chapterTitle: '第 ${ep.index} 话 ${ep.name}'.trim(),
-          coverUrl: d?.coverUrl ?? '',
-          onProgress: (done, total) {
-            if (!mounted) return;
-            setState(() {
-              _cacheProgressText = targets.length > 1
-                  ? '${i + 1}/${targets.length}话'
-                  : '$done/$total页';
-            });
-          },
-        );
-        totalPages += imgs.length;
-      }
-      if (mounted) {
-        showCupertinoDialog(
-          context: context,
-          builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('离线缓存完成'),
-            content: Text('已缓存 ${targets.length} 话共 $totalPages 页到本地手机存储，可在「书架 → 离线缓存」查看'),
-            actions: [
-              CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
-            ],
+  Future<String?> _pickOfflineFolderForDownload() async {
+    final folders = ref.read(hybridControllerProvider).offlineFolders;
+    if (folders.isEmpty) return '';
+    return showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('保存到哪个本地文件夹'),
+        message: const Text('可在「书架 → 本地书单 → 已下载漫画」随时调整'),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('未分类（默认）'),
           ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        showCupertinoDialog(
-          context: context,
-          builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('离线缓存失败'),
-            content: Text('$e'.replaceFirst('Exception: ', '')),
-            actions: [
-              CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
-            ],
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _caching = false;
-          _cacheProgressText = '';
-        });
-      }
-    }
+          for (final f in folders)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, f.folderId),
+              child: Text(f.name),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          isDestructiveAction: true,
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _enqueueOfflineDownload(ComicDetail d, List<ComicEpisode> targets) async {
+    if (targets.isEmpty) return;
+    final folderId = await _pickOfflineFolderForDownload();
+    if (folderId == null || !mounted) return;
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final added = await ctrl.enqueueOfflineEpisodes(
+      d,
+      targets,
+      folderId: folderId.isEmpty ? null : folderId,
+    );
+    if (!mounted) return;
+    showCupertinoDialog(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(added > 0 ? '已加入下载队列' : '已在下载队列中'),
+        content: Text(
+          added > 0
+              ? '已将 $added 话加入手机离线下载队列，离开此页面仍会在后台持续下载。可在「书架 → 本地书单 → 已下载漫画」查看实时进度。'
+              : '所选章节正在队列或下载中，无需重复添加。',
+        ),
+        actions: [
+          CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+        ],
+      ),
+    );
   }
 
   Future<void> _triggerServerDownload(String downloadType) async {
@@ -580,62 +567,99 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
       ),
     );
     if (picked != null) {
-      await _cacheEpisodes([picked]);
+      await _enqueueOfflineDownload(d, [picked]);
     }
   }
 
   Future<void> _openDownloadSheet(ComicDetail d) async {
-    if (_caching) return;
-    final src = ref.read(hybridControllerProvider.notifier).activeSource;
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final src = ctrl.activeSource;
     final hasEpisodes = d.episodes.isNotEmpty;
     final supportsServer = src.supportsServerDownload;
+    final tasks = ref
+        .read(hybridControllerProvider)
+        .offlineTasks
+        .where((t) => t.albumId == d.albumId && t.status.isIncomplete)
+        .toList();
+    final activeTasks = tasks.where((t) => t.status.isActive).toList();
+    final pausedOrFailed = tasks
+        .where((t) => t.status == OfflineTaskStatus.paused || t.status == OfflineTaskStatus.failed)
+        .toList();
+
+    final statusSummary = activeTasks.isNotEmpty
+        ? '当前有 ${activeTasks.length} 个章节正在后台下载（可在「书架 → 本地书单 → 已下载漫画」查看明细）'
+        : pausedOrFailed.isNotEmpty
+            ? '当前有 ${pausedOrFailed.length} 个章节已暂停或待重试'
+            : (supportsServer
+                ? '可下载到手机离线阅读，或创建局域网电脑端下载任务'
+                : '将解密后的漫画章节下载到手机本地，支持后台队列与断网阅读');
 
     await showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: const Text('下载与离线缓存'),
-        message: Text(
-          supportsServer
-              ? '可离线缓存到手机，或创建局域网服务端下载任务'
-              : '将解密后的漫画章节缓存到手机本地存储',
-        ),
+        title: const Text('下载漫画'),
+        message: Text(statusSummary),
         actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _openLocalShelfPicker(d);
-            },
-            child: const Text('加入本地书单 / 标签'),
-          ),
+          if (activeTasks.isNotEmpty)
+            CupertinoActionSheetAction(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                for (final t in activeTasks) {
+                  await ctrl.pauseOfflineTask(t.taskId);
+                }
+              },
+              child: const Text('暂停当前手机下载'),
+            ),
+          if (pausedOrFailed.isNotEmpty)
+            CupertinoActionSheetAction(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                for (final t in pausedOrFailed) {
+                  await ctrl.resumeOfflineTask(t.taskId);
+                }
+              },
+              child: Text('继续 / 重试手机下载 (${pausedOrFailed.length} 话)'),
+            ),
+          if (tasks.isNotEmpty)
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () async {
+                Navigator.pop(ctx);
+                for (final t in tasks) {
+                  await ctrl.cancelOfflineTask(t.taskId);
+                }
+              },
+              child: const Text('取消本作未完成的下载任务'),
+            ),
           if (hasEpisodes && d.episodes.length == 1)
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
-                _cacheEpisodes([d.episodes.first]);
+                _enqueueOfflineDownload(d, [d.episodes.first]);
               },
-              child: const Text('离线缓存到手机'),
+              child: const Text('下载到手机（离线阅读）'),
             ),
           if (hasEpisodes && d.episodes.length > 1) ...[
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
-                _cacheEpisodes([d.episodes.first]);
+                _enqueueOfflineDownload(d, [d.episodes.first]);
               },
-              child: Text('离线缓存第 ${d.episodes.first.index} 话'),
+              child: Text('下载第 ${d.episodes.first.index} 话到手机'),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _openChapterCachePicker(d);
               },
-              child: const Text('选择章节离线缓存'),
+              child: const Text('选择章节下载到手机'),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
-                _cacheEpisodes(d.episodes);
+                _enqueueOfflineDownload(d, d.episodes);
               },
-              child: Text('离线缓存全部 (${d.episodes.length} 话)'),
+              child: Text('下载全部到手机 (${d.episodes.length} 话)'),
             ),
           ],
           if (supportsServer) ...[
@@ -644,28 +668,28 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 Navigator.pop(ctx);
                 _triggerServerDownload('folder');
               },
-              child: const Text('下载到服务端 · 图片文件夹'),
+              child: const Text('下载到电脑服务端 · 图片文件夹'),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _triggerServerDownload('zip');
               },
-              child: const Text('下载到服务端 · ZIP 压缩包'),
+              child: const Text('下载到电脑服务端 · ZIP 压缩包'),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _triggerServerDownload('pdf');
               },
-              child: const Text('下载到服务端 · PDF 文档'),
+              child: const Text('下载到电脑服务端 · PDF 文档'),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _triggerServerDownload('long_img');
               },
-              child: const Text('下载到服务端 · 长图 PNG'),
+              child: const Text('下载到电脑服务端 · 长图 PNG'),
             ),
           ],
         ],
@@ -1088,6 +1112,8 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     ComicDetail d,
     List<ComicEpisode> episodes,
     HistoryRecord? historyMatch,
+    Set<String> cachedPhotoIds,
+    Map<String, OfflineDownloadTask> taskByPhotoId,
   ) {
     const previewLimit = 20;
     final hasMore = episodes.length > previewLimit;
@@ -1178,6 +1204,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               final isFirst = idx == 0;
               final isLast = idx == visibleCount - 1;
               final isCurrent = historyMatch?.photoId == ep.photoId;
+              final isCached = cachedPhotoIds.contains(ep.photoId);
+              final epTask = taskByPhotoId[ep.photoId];
+              String? statusBadge;
+              if (epTask != null && epTask.status.isIncomplete) {
+                statusBadge = switch (epTask.status) {
+                  OfflineTaskStatus.running =>
+                    epTask.totalPages > 0 ? '${epTask.completedPages}/${epTask.totalPages}页' : '下载中',
+                  OfflineTaskStatus.queued => '排队中',
+                  OfflineTaskStatus.paused => '已暂停',
+                  OfflineTaskStatus.failed => '失败',
+                  _ => null,
+                };
+              } else if (isCached) {
+                statusBadge = '已离线';
+              }
               return Container(
                 decoration: BoxDecoration(
                   color: isCurrent ? LiquidTokens.accentSoft(ctx) : LiquidTokens.solid(ctx),
@@ -1205,6 +1246,29 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (statusBadge != null)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isCached && epTask == null
+                                  ? LiquidTokens.accentSoft(ctx)
+                                  : LiquidTokens.elevated(ctx),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              statusBadge,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: epTask?.status == OfflineTaskStatus.failed
+                                    ? CupertinoColors.systemRed
+                                    : LiquidTokens.accentStrong(ctx),
+                              ),
+                            ),
+                          ),
+                        ),
                       if (isCurrent)
                         Padding(
                           padding: const EdgeInsets.only(right: 6),
@@ -1347,6 +1411,56 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     final d = _detail;
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
+    final offlineTasks = ref.watch(hybridControllerProvider.select((s) => s.offlineTasks));
+    final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
+
+    final albumTasks = offlineTasks.where((t) => t.albumId == widget.albumId).toList();
+    final taskByPhotoId = <String, OfflineDownloadTask>{
+      for (final t in albumTasks) t.photoId: t,
+    };
+    final activeAlbumTasks = albumTasks.where((t) => t.status.isActive).toList();
+    OfflineDownloadTask? runningTask;
+    for (final t in activeAlbumTasks) {
+      if (t.status == OfflineTaskStatus.running) {
+        runningTask = t;
+        break;
+      }
+    }
+    final hasPausedOrFailed = albumTasks.any(
+      (t) => t.status == OfflineTaskStatus.paused || t.status == OfflineTaskStatus.failed,
+    );
+    OfflineAlbumGroup? offlineGroup;
+    for (final g in offlineAlbums) {
+      if (g.albumId == widget.albumId) {
+        offlineGroup = g;
+        break;
+      }
+    }
+    final cachedPhotoIds = {
+      for (final ch in (offlineGroup?.chapters ?? const <OfflineChapterMeta>[])) ch.photoId,
+    };
+
+    String downloadButtonLabel = '下载';
+    if (activeAlbumTasks.isNotEmpty) {
+      if (activeAlbumTasks.length > 1) {
+        final completedInBatch = albumTasks
+            .where((t) => t.status == OfflineTaskStatus.completed)
+            .length;
+        final totalInBatch = completedInBatch + activeAlbumTasks.length;
+        downloadButtonLabel = runningTask != null && runningTask.totalPages > 0
+            ? '${runningTask.completedPages}/${runningTask.totalPages}'
+            : '$completedInBatch/$totalInBatch话';
+      } else if (runningTask != null && runningTask.totalPages > 0) {
+        downloadButtonLabel = '${runningTask.completedPages}/${runningTask.totalPages}页';
+      } else {
+        downloadButtonLabel = '队列中';
+      }
+    } else if (hasPausedOrFailed) {
+      downloadButtonLabel = '已暂停';
+    } else if (cachedPhotoIds.isNotEmpty) {
+      downloadButtonLabel = '已离线';
+    }
+
     HistoryRecord? historyMatch;
     for (final h in history) {
       if (h.albumId == widget.albumId) {
@@ -1408,7 +1522,14 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                         if (_activeTab == _DetailTab.intro)
                           ..._buildIntroSlivers(context, d)
                         else if (_activeTab == _DetailTab.chapters)
-                          ..._buildChaptersSlivers(context, d, episodes, historyMatch)
+                          ..._buildChaptersSlivers(
+                            context,
+                            d,
+                            episodes,
+                            historyMatch,
+                            cachedPhotoIds,
+                            taskByPhotoId,
+                          )
                         else
                           ..._buildCommentsSlivers(context, d),
                         SliverToBoxAdapter(child: SizedBox(height: bottomInset + 108)),
@@ -1531,7 +1652,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                             ),
                             const SizedBox(width: 6),
                             LiquidSpringControl(
-                              onTap: _caching ? null : () => _openDownloadSheet(d),
+                              onTap: () => _openDownloadSheet(d),
                               child: Container(
                                 height: 46,
                                 padding: const EdgeInsets.symmetric(horizontal: 13),
@@ -1544,19 +1665,19 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    if (_caching)
+                                    if (activeAlbumTasks.isNotEmpty)
                                       const CupertinoActivityIndicator(radius: 8)
                                     else
                                       Icon(
-                                        CupertinoIcons.arrow_down_to_line,
+                                        cachedPhotoIds.isNotEmpty
+                                            ? CupertinoIcons.checkmark_circle_fill
+                                            : CupertinoIcons.arrow_down_to_line,
                                         size: 17,
                                         color: LiquidTokens.accentStrong(context),
                                       ),
                                     const SizedBox(width: 5),
                                     Text(
-                                      _caching
-                                          ? (_cacheProgressText.isNotEmpty ? _cacheProgressText : '下载中')
-                                          : '下载',
+                                      downloadButtonLabel,
                                       style: TextStyle(
                                         color: LiquidTokens.accentStrong(context),
                                         fontSize: 13.5,
