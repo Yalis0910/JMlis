@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -48,6 +49,52 @@ void main() {
         },
       ]),
       isNull,
+    );
+  });
+
+  test('selectBestApkAsset matches device ABI and falls back to universal APK', () {
+    final splitAssets = [
+      {
+        'name': 'JMlis-v2.4.1-armeabi-v7a.apk',
+        'browser_download_url': 'https://example.com/JMlis-v2.4.1-armeabi-v7a.apk',
+        'size': 24000000,
+      },
+      {
+        'name': 'JMlis-v2.4.1-arm64-v8a.apk',
+        'browser_download_url': 'https://example.com/JMlis-v2.4.1-arm64-v8a.apk',
+        'size': 25000000,
+      },
+      {
+        'name': 'JMlis-v2.4.1-x86_64.apk',
+        'browser_download_url': 'https://example.com/JMlis-v2.4.1-x86_64.apk',
+        'size': 26000000,
+      },
+      {
+        'name': 'JMlis-v2.4.1-universal.apk',
+        'browser_download_url': 'https://example.com/JMlis-v2.4.1-universal.apk',
+        'size': 62000000,
+      },
+    ];
+
+    expect(
+      selectBestApkAsset(splitAssets, currentAbi: Abi.androidArm64)?.name,
+      'JMlis-v2.4.1-arm64-v8a.apk',
+    );
+    expect(
+      selectBestApkAsset(splitAssets, currentAbi: Abi.androidArm)?.name,
+      'JMlis-v2.4.1-armeabi-v7a.apk',
+    );
+    expect(
+      selectBestApkAsset(splitAssets, currentAbi: Abi.androidX64)?.name,
+      'JMlis-v2.4.1-x86_64.apk',
+    );
+    expect(
+      selectBestApkAsset(splitAssets, currentAbi: Abi.androidIA32)?.name,
+      'JMlis-v2.4.1-universal.apk',
+    );
+    expect(
+      selectBestApkAsset(splitAssets)?.name,
+      'JMlis-v2.4.1-universal.apk',
     );
   });
 
