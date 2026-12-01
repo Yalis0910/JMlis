@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -15,11 +16,11 @@ const String kReleasesPageUrl =
 /// 由 CI `--dart-define=APP_VERSION=...` 注入；本地直编时默认与 pubspec.yaml 保持同步。
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.3.0',
+  defaultValue: '2.3.1',
 );
 const int kAppBuildNumber = int.fromEnvironment(
   'APP_BUILD',
-  defaultValue: 7,
+  defaultValue: 8,
 );
 
 class AppSemVer implements Comparable<AppSemVer> {
@@ -252,10 +253,62 @@ String formatBytes(int bytes) {
   return '$bytes B';
 }
 
+class _ContentRangeInfo {
+  final int start;
+  final int end;
+  final int? total;
+
+  const _ContentRangeInfo({
+    required this.start,
+    required this.end,
+    required this.total,
+  });
+
+  static _ContentRangeInfo? tryParse(String? raw) {
+    if (raw == null) return null;
+    final match = RegExp(
+      r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$',
+      caseSensitive: false,
+    ).firstMatch(raw.trim());
+    if (match == null) return null;
+    final start = int.tryParse(match.group(1)!);
+    final end = int.tryParse(match.group(2)!);
+    final totalRaw = match.group(3)!;
+    final total = totalRaw == '*' ? null : int.tryParse(totalRaw);
+    if (start == null || end == null || end < start) return null;
+    if (totalRaw != '*' && (total == null || total <= 0)) return null;
+    return _ContentRangeInfo(start: start, end: end, total: total);
+  }
+}
+
+class _RestartDownloadException implements Exception {
+  const _RestartDownloadException();
+}
+
+class _TruncatedDownloadException implements Exception {
+  final int downloadedBytes;
+  final int expectedBytes;
+
+  const _TruncatedDownloadException(this.downloadedBytes, this.expectedBytes);
+}
+
+class _RetryableDownloadException implements Exception {
+  final String message;
+
+  const _RetryableDownloadException(this.message);
+}
+
 class AppUpdater {
   AppUpdater._();
 
   static final AppUpdater instance = AppUpdater._();
+
+  static const List<Duration> _defaultRetryDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 6),
+  ];
 
   Dio _createDio({Duration receiveTimeout = const Duration(seconds: 20)}) {
     return Dio(
@@ -343,15 +396,247 @@ class AppUpdater {
     return file;
   }
 
+  /// 查询当前版本本地已保存的未完成分片大小（用于展示断点续传进度）。
+  Future<int> getPartialApkSize(
+    AppReleaseInfo release, {
+    Directory? baseDir,
+  }) async {
+    final dir = await _updatesDirectory(baseDir: baseDir);
+    final partFile = File(
+      '${dir.path}${Platform.pathSeparator}${_safeApkFileName(release)}.part',
+    );
+    if (!await partFile.exists()) return 0;
+    final len = await partFile.length();
+    if (len <= 0) return 0;
+    if (release.apkSizeBytes > 0 && len > release.apkSizeBytes) {
+      return 0;
+    }
+    return len;
+  }
+
+  bool _isRetryableDownloadError(Object error) {
+    if (error is _TruncatedDownloadException ||
+        error is _RetryableDownloadException ||
+        error is SocketException ||
+        error is HttpException ||
+        error is HandshakeException ||
+        error is TimeoutException) {
+      return true;
+    }
+    if (error is DioException) {
+      if (CancelToken.isCancel(error)) return false;
+      switch (error.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.connectionError:
+        case DioExceptionType.unknown:
+          return true;
+        case DioExceptionType.badResponse:
+          final status = error.response?.statusCode ?? 0;
+          return status == 408 ||
+              status == 429 ||
+              (status >= 500 && status < 600);
+        case DioExceptionType.cancel:
+        case DioExceptionType.badCertificate:
+          return false;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _sleepWithCancel(
+    Duration duration,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken == null) {
+      await Future<void>.delayed(duration);
+      return;
+    }
+    if (cancelToken.isCancelled) {
+      throw DioException(
+        requestOptions: RequestOptions(path: ''),
+        type: DioExceptionType.cancel,
+      );
+    }
+    final completer = Completer<void>();
+    final timer = Timer(duration, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    cancelToken.whenCancel.then((err) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.completeError(err);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _closeResponseBody(ResponseBody? body) async {
+    if (body == null) return;
+    try {
+      final sub = body.stream.listen((_) {});
+      await sub.cancel();
+    } catch (_) {}
+  }
+
+  Future<void> _downloadAttempt({
+    required Dio client,
+    required AppReleaseInfo release,
+    required File partFile,
+    required void Function(int received, int total) onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    var offset = 0;
+    if (await partFile.exists()) {
+      final existing = await partFile.length();
+      if (existing > 0) {
+        offset = existing;
+      }
+    }
+
+    final headers = <String, dynamic>{
+      'Accept': 'application/octet-stream',
+      if (offset > 0) 'Range': 'bytes=$offset-',
+    };
+
+    final resp = await client.get<ResponseBody>(
+      release.apkDownloadUrl,
+      cancelToken: cancelToken,
+      options: Options(
+        headers: headers,
+        responseType: ResponseType.stream,
+        followRedirects: true,
+        validateStatus: (status) =>
+            status != null && ((status >= 200 && status < 300) || status == 416),
+      ),
+    );
+
+    final statusCode = resp.statusCode ?? 0;
+    final body = resp.data;
+
+    if (statusCode == 416) {
+      await _closeResponseBody(body);
+      if (await partFile.exists()) {
+        await partFile.delete();
+      }
+      throw const _RestartDownloadException();
+    }
+
+    if (body == null) {
+      throw const _RetryableDownloadException('服务器未返回下载数据流');
+    }
+
+    final isPartial = offset > 0 && statusCode == 206;
+    final contentLength =
+        int.tryParse(resp.headers.value(HttpHeaders.contentLengthHeader) ?? '') ??
+            0;
+    var effectiveTotal = release.apkSizeBytes;
+    var downloaded = 0;
+
+    if (isPartial) {
+      final rangeHeader = resp.headers.value(HttpHeaders.contentRangeHeader);
+      if (rangeHeader != null && rangeHeader.trim().isNotEmpty) {
+        final parsed = _ContentRangeInfo.tryParse(rangeHeader);
+        if (parsed == null || parsed.start != offset) {
+          await _closeResponseBody(body);
+          if (await partFile.exists()) {
+            await partFile.delete();
+          }
+          throw const _RestartDownloadException();
+        }
+        if (parsed.total != null && parsed.total! > 0) {
+          effectiveTotal = parsed.total!;
+        }
+      }
+      if (effectiveTotal <= 0 && contentLength > 0) {
+        effectiveTotal = offset + contentLength;
+      }
+      downloaded = offset;
+    } else {
+      if (contentLength > 0) {
+        effectiveTotal = contentLength;
+      }
+      downloaded = 0;
+    }
+
+    final sink = partFile.openWrite(
+      mode: isPartial ? FileMode.append : FileMode.write,
+    );
+    var lastProgressTime = DateTime.now();
+    var lastProgressBytes = downloaded;
+    onProgress(downloaded, effectiveTotal);
+
+    try {
+      await for (final chunk in body.stream) {
+        if (cancelToken?.isCancelled ?? false) {
+          throw DioException(
+            requestOptions: resp.requestOptions,
+            type: DioExceptionType.cancel,
+          );
+        }
+        if (chunk.isEmpty) continue;
+        sink.add(chunk);
+        downloaded += chunk.length;
+        final now = DateTime.now();
+        if (downloaded - lastProgressBytes >= 65536 ||
+            now.difference(lastProgressTime).inMilliseconds >= 80) {
+          lastProgressTime = now;
+          lastProgressBytes = downloaded;
+          onProgress(downloaded, effectiveTotal);
+        }
+      }
+      await sink.flush();
+      if (downloaded != lastProgressBytes) {
+        onProgress(downloaded, effectiveTotal);
+      }
+    } finally {
+      await sink.close();
+    }
+
+    if (effectiveTotal > 0 && downloaded < effectiveTotal) {
+      throw _TruncatedDownloadException(downloaded, effectiveTotal);
+    }
+  }
+
+  String _formatDownloadFailure(Object error, int savedBytes) {
+    final savedHint = savedBytes > 0 ? '（已保留 ${formatBytes(savedBytes)} 进度）' : '';
+    if (error is _TruncatedDownloadException) {
+      return '安装包下载中断$savedHint，请重试继续下载';
+    }
+    if (error is _RetryableDownloadException) {
+      return '${error.message}$savedHint';
+    }
+    if (error is DioException) {
+      if (CancelToken.isCancel(error)) {
+        return '已取消下载';
+      }
+      final status = error.response?.statusCode;
+      if (status != null) {
+        return '下载失败（HTTP $status）$savedHint';
+      }
+      return '下载中断$savedHint：${error.message ?? "网络连接异常"}';
+    }
+    return '下载中断$savedHint：$error';
+  }
+
   Future<File> downloadApk(
     AppReleaseInfo release, {
     required void Function(int received, int total) onProgress,
+    void Function(int attempt, int maxAttempts, Duration retryDelay)? onRetry,
     CancelToken? cancelToken,
     Dio? dio,
     Directory? baseDir,
+    int maxRetries = 4,
+    List<Duration>? retryDelays,
   }) async {
     if (release.apkDownloadUrl.isEmpty) {
       throw Exception('当前 Release 未附带 APK 安装包，请前往 GitHub 页面手动下载');
+    }
+    if (cancelToken?.isCancelled ?? false) {
+      throw Exception('已取消下载');
     }
 
     final dir = await _updatesDirectory(baseDir: baseDir);
@@ -369,32 +654,76 @@ class AppUpdater {
       await targetFile.delete();
     }
 
-    // 清理旧版本残留安装包，避免占用缓存空间。
+    // 清理旧版本残留安装包，但保留当前版本目标文件与未完成分片以支持断点续传。
     await for (final entity in dir.list()) {
-      if (entity is File && entity.path != targetFile.path) {
+      if (entity is File &&
+          entity.path != targetFile.path &&
+          entity.path != partFile.path) {
         try {
           await entity.delete();
         } catch (_) {}
       }
     }
 
-    final client = dio ?? _createDio(receiveTimeout: const Duration(minutes: 5));
+    if (await partFile.exists()) {
+      final partLen = await partFile.length();
+      if (release.apkSizeBytes > 0 && partLen == release.apkSizeBytes) {
+        onProgress(partLen, partLen);
+        return await partFile.rename(targetFile.path);
+      }
+      if (release.apkSizeBytes > 0 && partLen > release.apkSizeBytes) {
+        await partFile.delete();
+      }
+    }
+
+    final client = dio ?? _createDio(receiveTimeout: const Duration(seconds: 30));
     final ownsClient = dio == null;
+    final delays = retryDelays ?? _defaultRetryDelays;
+    var retryCount = 0;
+    var restartCount = 0;
+
     try {
-      await client.download(
-        release.apkDownloadUrl,
-        partFile.path,
-        cancelToken: cancelToken,
-        deleteOnError: true,
-        options: Options(
-          headers: {'Accept': 'application/octet-stream'},
-          followRedirects: true,
-        ),
-        onReceiveProgress: (received, total) {
-          final effectiveTotal = total > 0 ? total : release.apkSizeBytes;
-          onProgress(received, effectiveTotal);
-        },
-      );
+      while (true) {
+        try {
+          await _downloadAttempt(
+            client: client,
+            release: release,
+            partFile: partFile,
+            onProgress: onProgress,
+            cancelToken: cancelToken,
+          );
+          break;
+        } on _RestartDownloadException {
+          restartCount += 1;
+          if (restartCount > 1) {
+            throw Exception('服务器 Range 校验异常，请稍后重试');
+          }
+          onProgress(0, release.apkSizeBytes);
+          continue;
+        } catch (e) {
+          if (e is DioException && CancelToken.isCancel(e) ||
+              (cancelToken?.isCancelled ?? false)) {
+            throw Exception('已取消下载');
+          }
+          if (!_isRetryableDownloadError(e) || retryCount >= maxRetries) {
+            final saved = await partFile.exists() ? await partFile.length() : 0;
+            throw Exception(_formatDownloadFailure(e, saved));
+          }
+          retryCount += 1;
+          final delay = delays.isEmpty
+              ? const Duration(seconds: 2)
+              : delays[(retryCount - 1).clamp(0, delays.length - 1)];
+          onRetry?.call(retryCount, maxRetries, delay);
+          try {
+            await _sleepWithCancel(delay, cancelToken);
+          } on DioException catch (cancelErr) {
+            if (CancelToken.isCancel(cancelErr)) {
+              throw Exception('已取消下载');
+            }
+            rethrow;
+          }
+        }
+      }
 
       if (!await partFile.exists()) {
         throw Exception('安装包下载失败，未生成本地文件');
@@ -405,17 +734,20 @@ class AppUpdater {
         throw Exception('下载的安装包为空文件，请重试');
       }
       if (release.apkSizeBytes > 0 && downloadedSize != release.apkSizeBytes) {
-        await partFile.delete();
+        if (downloadedSize > release.apkSizeBytes) {
+          await partFile.delete();
+          throw Exception(
+            '安装包校验异常（期望 ${formatBytes(release.apkSizeBytes)}，实际 ${formatBytes(downloadedSize)}），已清理损坏分片，请重试',
+          );
+        }
         throw Exception(
-          '安装包校验不完整（期望 ${formatBytes(release.apkSizeBytes)}，实际 ${formatBytes(downloadedSize)}）',
+          '安装包下载中断（已保存 ${formatBytes(downloadedSize)} / ${formatBytes(release.apkSizeBytes)}），请重试继续下载',
         );
       }
-      return await partFile.rename(targetFile.path);
-    } on DioException catch (e) {
-      if (CancelToken.isCancel(e)) {
-        throw Exception('已取消下载');
+      if (await targetFile.exists()) {
+        await targetFile.delete();
       }
-      throw Exception('下载失败：${e.message ?? "网络连接异常"}');
+      return await partFile.rename(targetFile.path);
     } finally {
       if (ownsClient) {
         client.close(force: true);
