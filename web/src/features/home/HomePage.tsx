@@ -1,19 +1,122 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, BookOpen, ChevronRight, Clock, Flame, Search, Sparkles } from 'lucide-react';
-import { api, withPanelToken } from '../../api/client';
+import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Clock, Flame, Search, Sparkles } from 'lucide-react';
+import { api, withPanelToken, type AlbumSummary } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags } from '../../utils/categories';
+import { filterBlockedAlbums } from '../../utils/filter';
+
+import { cleanSectionTitle } from './SectionListPage';
+
+type PromoteSectionItem = {
+  id: string;
+  title: string;
+  slug: string;
+  type: string;
+  filter_val?: string;
+};
+
+function buildSectionUrl(sec: PromoteSectionItem): string | null {
+  const title = cleanSectionTitle(sec.title);
+  if (sec.type === 'promote' && sec.id) {
+    return `/section?kind=promote&id=${encodeURIComponent(sec.id)}&title=${encodeURIComponent(title)}`;
+  }
+  if (sec.type === 'category_id') {
+    const cat = sec.slug || sec.filter_val || '';
+    if (cat) {
+      return `/section?kind=category&category=${encodeURIComponent(cat)}&title=${encodeURIComponent(title)}`;
+    }
+  }
+  if (sec.type === 'not_in_category_id') {
+    const q = sec.slug || title;
+    if (q) {
+      return `/section?kind=search&q=${encodeURIComponent(q)}&title=${encodeURIComponent(title)}`;
+    }
+  }
+  return null;
+}
+
+function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [canPrev, setCanPrev] = useState(false);
+  const [canNext, setCanNext] = useState(false);
+
+  const syncScrollState = useCallback(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    setCanPrev(el.scrollLeft > 8);
+    setCanNext(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
+  }, []);
+
+  useEffect(() => {
+    syncScrollState();
+    window.addEventListener('resize', syncScrollState);
+    return () => window.removeEventListener('resize', syncScrollState);
+  }, [albums, syncScrollState]);
+
+  const scrollByStep = (direction: -1 | 1) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const step = Math.max(280, Math.round(el.clientWidth * 0.78));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  };
+
+  return (
+    <div className="relative group/strip">
+      <div
+        ref={trackRef}
+        onScroll={syncScrollState}
+        className="flex gap-4 overflow-x-auto no-scrollbar pb-2 scroll-smooth snap-x snap-proximity"
+      >
+        {albums.map((album) => (
+          <div key={album.album_id} className="w-[152px] sm:w-[176px] md:w-[188px] shrink-0 snap-start">
+            <ComicCard album={album} />
+          </div>
+        ))}
+      </div>
+
+      {canPrev && (
+        <button
+          type="button"
+          aria-label="向左滚动"
+          onClick={() => scrollByStep(-1)}
+          className="hidden md:flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-0 group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
+          style={{
+            backgroundColor: 'rgba(15, 25, 32, 0.58)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4), 0 8px 20px rgba(0,0,0,0.24)',
+          }}
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+      )}
+
+      {canNext && (
+        <button
+          type="button"
+          aria-label="向右滚动"
+          onClick={() => scrollByStep(1)}
+          className="hidden md:flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-0 group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
+          style={{
+            backgroundColor: 'rgba(15, 25, 32, 0.58)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4), 0 8px 20px rgba(0,0,0,0.24)',
+          }}
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function HomePage() {
   const navigate = useNavigate();
   const [keyword, setKeyword] = useState('');
-  const { quickTags, addRecentSearch, showCovers, coverPrivacyMode } = useAppStore();
+  const { quickTags, blockedTags, addRecentSearch, showCovers, coverPrivacyMode } = useAppStore();
   const canShowBackdrop = coverPrivacyMode ? coverPrivacyMode === 'show' : showCovers;
 
   const { data: history = [] } = useQuery({
@@ -286,39 +389,61 @@ export function HomePage() {
       )}
 
       {/* 首页精选推荐分区 */}
-      {promote?.sections.map((sec) => (
-        <section key={sec.id || sec.title} className="space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4.5 h-4.5" style={{ color: 'var(--liquid-accent)' }} />
-              <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{sec.title}</h2>
+      {promote?.sections.map((sec) => {
+        const moreUrl = buildSectionUrl(sec);
+        const { visible: secAlbums } = filterBlockedAlbums(sec.albums, blockedTags);
+        if (secAlbums.length === 0) return null;
+        return (
+          <section key={sec.id || sec.title} className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4.5 h-4.5 shrink-0" style={{ color: 'var(--liquid-accent)' }} />
+                <h2 className="text-[22px] font-semibold tracking-[-0.02em] truncate">{sec.title}</h2>
+              </div>
+              {moreUrl ? (
+                <button
+                  type="button"
+                  onClick={() => navigate(moreUrl)}
+                  className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer liquid-focus-ring rounded-full px-3 py-1.5 liquid-tactile shrink-0"
+                  style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+                >
+                  查看更多 <ChevronRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <span className="text-[12.5px] font-medium tabular-nums shrink-0" style={{ color: 'var(--liquid-muted)' }}>
+                  {secAlbums.length} 部作品
+                </span>
+              )}
             </div>
-            <span className="text-[12.5px] font-medium tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
-              {sec.albums.length} 部作品
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-            {sec.albums.slice(0, 10).map((album) => (
-              <ComicCard key={album.album_id} album={album} />
-            ))}
-          </div>
-        </section>
-      ))}
+            <HorizontalAlbumStrip albums={secAlbums} />
+          </section>
+        );
+      })}
 
       {/* 最新更新 */}
-      {latest && latest.albums.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center gap-2">
-            <Flame className="w-4.5 h-4.5" style={{ color: 'var(--liquid-accent)' }} />
-            <h2 className="text-[22px] font-semibold tracking-[-0.02em]">最新更新</h2>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-            {latest.albums.slice(0, 15).map((album) => (
-              <ComicCard key={album.album_id} album={album} />
-            ))}
-          </div>
-        </section>
-      )}
+      {latest && (() => {
+        const { visible: latestAlbums } = filterBlockedAlbums(latest.albums, blockedTags);
+        if (latestAlbums.length === 0) return null;
+        return (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Flame className="w-4.5 h-4.5 shrink-0" style={{ color: 'var(--liquid-accent)' }} />
+                <h2 className="text-[22px] font-semibold tracking-[-0.02em]">最新更新</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate(`/section?kind=latest&title=${encodeURIComponent('最新更新')}`)}
+                className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer liquid-focus-ring rounded-full px-3 py-1.5 liquid-tactile shrink-0"
+                style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+              >
+                查看更多 <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <HorizontalAlbumStrip albums={latestAlbums} />
+          </section>
+        );
+      })()}
     </div>
   );
 }

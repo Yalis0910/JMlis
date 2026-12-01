@@ -56,12 +56,42 @@ class DirectJmSource implements ComicDataSource {
 
   List<String> _apiDomains = List.of(defaultApiDomains);
   List<String> _imageDomains = List.of(defaultImageDomains);
+  final Map<String, DateTime> _demotedImageHosts = {};
   bool _domainsInitialized = false;
+  DateTime? _lastInitAttempt;
   Future<void>? _readyFuture;
   bool _sessionLoaded = false;
   final Map<String, String> _cookies = {};
   final Map<String, ({DateTime fetchedAt, PagedComicsResult result})> _pagedCache = {};
   UserAccountStatus _account = UserAccountStatus.empty;
+
+  bool _isHostDemoted(String host) {
+    final until = _demotedImageHosts[host];
+    if (until == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _demotedImageHosts.remove(host);
+      return false;
+    }
+    return true;
+  }
+
+  List<String> get _orderedImageDomains {
+    final healthy = <String>[];
+    final demoted = <String>[];
+    for (final d in _imageDomains) {
+      if (_isHostDemoted(d)) {
+        demoted.add(d);
+      } else {
+        healthy.add(d);
+      }
+    }
+    return [...healthy, ...demoted];
+  }
+
+  void _demoteImageHost(String host) {
+    if (host.isEmpty) return;
+    _demotedImageHosts[host] = DateTime.now().add(const Duration(minutes: 2));
+  }
 
   /// 代理开关或地址变更后重建连接池，使新路由立即生效。
   void resetHttpClient() {
@@ -137,14 +167,25 @@ class DirectJmSource implements ComicDataSource {
 
   Future<void> _ensureReady() {
     if (_domainsInitialized) return _ensureSessionLoaded();
+    final lastTry = _lastInitAttempt;
+    if (lastTry != null && DateTime.now().difference(lastTry) < const Duration(seconds: 20)) {
+      return _ensureSessionLoaded();
+    }
     final existing = _readyFuture;
     if (existing != null) return existing;
 
     final future = () async {
       await _ensureSessionLoaded();
+      var gotDomains = false;
       for (final url in domainServers) {
         try {
-          final resp = await _dio.get<String>(url);
+          final resp = await _dio.get<String>(
+            url,
+            options: Options(
+              sendTimeout: const Duration(seconds: 4),
+              receiveTimeout: const Duration(seconds: 4),
+            ),
+          );
           var text = (resp.data ?? '').trim();
           while (text.isNotEmpty && text.codeUnitAt(0) > 127) {
             text = text.substring(1);
@@ -158,14 +199,19 @@ class DirectJmSource implements ComicDataSource {
           final servers = (parsed['Server'] as List?)?.map((e) => '$e').toList();
           if (servers != null && servers.isNotEmpty) {
             _apiDomains = servers;
+            gotDomains = true;
             break;
           }
         } catch (_) {}
       }
+      var gotSetting = false;
       try {
-        await _reqSetting();
+        gotSetting = await _reqSetting();
       } catch (_) {}
-      _domainsInitialized = true;
+      _lastInitAttempt = DateTime.now();
+      if (gotDomains || gotSetting) {
+        _domainsInitialized = true;
+      }
     }();
 
     _readyFuture = future;
@@ -175,7 +221,7 @@ class DirectJmSource implements ComicDataSource {
     return future;
   }
 
-  Future<void> _reqSetting() async {
+  Future<bool> _reqSetting() async {
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final auth = JmCrypto.buildHeadersAuth(ts);
     for (final domain in _apiDomains) {
@@ -195,17 +241,20 @@ class DirectJmSource implements ComicDataSource {
               final imgHost = '${data['img_host'] ?? ''}'.replaceFirst(RegExp(r'^https?://'), '').replaceAll('/', '');
               if (imgHost.isNotEmpty) {
                 _imageDomains = [imgHost, ..._imageDomains.where((d) => d != imgHost)];
+                _demotedImageHosts.remove(imgHost);
               }
               final jm3Ver = '${data['jm3_version'] ?? ''}'.trim();
               if (jm3Ver.isNotEmpty) {
                 JmCrypto.appVersion = jm3Ver;
               }
+              return true;
             }
           }
         }
-        return;
+        return true;
       } catch (_) {}
     }
+    return false;
   }
 
   Future<dynamic> _reqApi(
@@ -215,6 +264,7 @@ class DirectJmSource implements ComicDataSource {
     Map<String, dynamic>? formData,
     String secret = JmCrypto.appTokenSecret,
     bool decodeData = true,
+    bool Function(dynamic decoded)? validate,
   }) async {
     await _ensureReady();
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -255,9 +305,18 @@ class DirectJmSource implements ComicDataSource {
           throw Exception(jsonMap['errorMsg'] ?? jsonMap['msg'] ?? 'API code=$code');
         }
         final encoded = '${jsonMap['data'] ?? ''}';
-        if (encoded.isEmpty) return {};
+        if (encoded.isEmpty) {
+          if (validate != null && !validate(const {})) {
+            throw const FormatException('empty api payload');
+          }
+          return {};
+        }
         final decoded = JmCrypto.decodeRespData(encoded, '$ts');
-        return jsonDecode(decoded);
+        final parsed = jsonDecode(decoded);
+        if (validate != null && !validate(parsed)) {
+          throw const FormatException('invalid or incomplete api payload');
+        }
+        return parsed;
       } on DioException catch (e) {
         lastErr = e;
         final sc = e.response?.statusCode;
@@ -282,7 +341,7 @@ class DirectJmSource implements ComicDataSource {
     final id = '${m['id'] ?? ''}';
     final author = m['author'] is List ? (m['author'] as List).join(', ') : '${m['author'] ?? ''}';
     final cat = m['category'];
-    final category = cat is Map ? '${cat['title'] ?? ''}' : '${cat ?? ''}';
+    final category = (cat is Map ? '${cat['title'] ?? ''}' : '${cat ?? ''}').trim();
     final covers = _coverUrls(id);
     return ComicSummary(
       albumId: id,
@@ -392,17 +451,51 @@ class DirectJmSource implements ComicDataSource {
   }
 
   @override
-  Future<List<({String title, List<ComicSummary> albums})>> getPromoteSections() async {
+  Future<List<PromoteSection>> getPromoteSections() async {
     final raw = await _reqApi('/promote', query: {'page': 1});
     if (raw is! List) return const [];
-    return raw.map((sec) {
+    return raw.whereType<Map>().map((sec) {
       final m = Map<String, dynamic>.from(sec);
       final list = (m['content'] as List?) ?? const [];
-      return (
+      return PromoteSection(
+        id: '${m['id'] ?? ''}'.trim(),
         title: '${m['title'] ?? '推荐'}',
+        slug: '${m['slug'] ?? ''}'.trim(),
+        type: '${m['type'] ?? ''}'.trim(),
+        filterVal: '${m['filter_val'] ?? ''}'.trim(),
         albums: list.map((a) => _parseRawAlbum(Map<String, dynamic>.from(a))).toList(),
       );
     }).toList();
+  }
+
+  @override
+  Future<PagedComicsResult> getPromoteList(String promoteId, {int page = 1}) async {
+    final safePage = max(1, page);
+    final raw = await _reqApi('/promote_list', query: {'id': promoteId, 'page': safePage});
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final list = (d['list'] as List?) ?? const [];
+    final albums = list.map((a) => _parseRawAlbum(Map<String, dynamic>.from(a))).toList();
+    final rawTotal = parseJsonInt(d['total'], albums.length);
+    const pageSize = 27;
+    final int pageCount;
+    if (albums.isEmpty) {
+      pageCount = max(1, safePage);
+    } else if (albums.length < pageSize) {
+      pageCount = safePage;
+    } else if (rawTotal > pageSize) {
+      pageCount = max(safePage + 1, ((rawTotal - pageSize) / pageSize).ceil());
+    } else if (rawTotal > 0) {
+      pageCount = max(safePage, (rawTotal / pageSize).ceil());
+    } else {
+      pageCount = safePage + 1;
+    }
+    final total = max(rawTotal, (safePage - 1) * pageSize + albums.length);
+    return PagedComicsResult(
+      albums: albums,
+      total: total,
+      pageCount: pageCount,
+      pageSize: pageSize,
+    );
   }
 
   @override
@@ -606,9 +699,24 @@ class DirectJmSource implements ComicDataSource {
     );
   }
 
+  static List<String> _extractImageNames(dynamic raw) {
+    if (raw is List) {
+      return raw.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList();
+    }
+    if (raw is Map) {
+      return raw.values.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList();
+    }
+    return const [];
+  }
+
   @override
   Future<List<ChapterImageItem>> getChapterImages(String photoId) async {
-    final chapterFuture = _reqApi('/chapter', query: {'id': photoId});
+    Future<dynamic> fetchValidatedChapter() => _reqApi(
+          '/chapter',
+          query: {'id': photoId},
+          validate: (decoded) => decoded is Map && _extractImageNames(decoded['images']).isNotEmpty,
+        );
+
     final scrambleFuture = _reqApi(
       '/chapter_view_template',
       query: {
@@ -623,7 +731,20 @@ class DirectJmSource implements ComicDataSource {
       decodeData: false,
     ).catchError((_) => '');
 
-    final rawChapter = await chapterFuture;
+    dynamic rawChapter;
+    try {
+      rawChapter = await fetchValidatedChapter();
+    } catch (_) {
+      // If domains were stale or a node transiently returned empty images, force one quick setting refresh & retry.
+      _domainsInitialized = false;
+      _lastInitAttempt = null;
+      try {
+        rawChapter = await fetchValidatedChapter();
+      } catch (_) {
+        rawChapter = await _reqApi('/chapter', query: {'id': photoId});
+      }
+    }
+
     if (rawChapter is! Map || rawChapter.isEmpty) {
       throw Exception('章节数据为空 (photoId=$photoId)');
     }
@@ -631,14 +752,15 @@ class DirectJmSource implements ComicDataSource {
     final scrambleHtml = await scrambleFuture;
     final match = RegExp(r'var scramble_id = (\d+);').firstMatch('$scrambleHtml');
     final scrambleId = int.tryParse(match?.group(1) ?? '') ?? 220980;
-    final imgHost = _imageDomains[Random().nextInt(min(3, _imageDomains.length))];
-    final images = (d['images'] as List?) ?? const [];
+    final hosts = _orderedImageDomains;
+    final imgHost = hosts[Random().nextInt(min(2, hosts.length))];
+    final images = _extractImageNames(d['images']);
     if (images.isEmpty) {
       throw Exception('章节暂无图片 (photoId=$photoId)');
     }
 
     return List.generate(images.length, (idx) {
-      final filename = '${images[idx]}';
+      final filename = images[idx];
       return ChapterImageItem(
         index: idx + 1,
         url: 'https://$imgHost/media/photos/$photoId/$filename',
@@ -661,13 +783,22 @@ class DirectJmSource implements ComicDataSource {
     bool fastDecode = false,
   }) async {
     final uri = Uri.tryParse(item.url);
-    final candidateUrls = <String>[item.url];
+    final candidateUrls = <String>[];
+    final seenUrls = <String>{};
     if (uri != null && uri.path.isNotEmpty) {
-      for (final domain in _imageDomains) {
-        if (domain != uri.host) {
-          candidateUrls.add(uri.replace(host: domain).toString());
+      final ordered = _orderedImageDomains;
+      if (uri.host.isNotEmpty && !_isHostDemoted(uri.host) && seenUrls.add(item.url)) {
+        candidateUrls.add(item.url);
+      }
+      for (final domain in ordered) {
+        final nextUrl = uri.replace(host: domain).toString();
+        if (seenUrls.add(nextUrl)) {
+          candidateUrls.add(nextUrl);
         }
       }
+    }
+    if (candidateUrls.isEmpty) {
+      candidateUrls.add(item.url);
     }
 
     Object? lastErr;
@@ -675,12 +806,15 @@ class DirectJmSource implements ComicDataSource {
       if (cancelToken?.isCancelled ?? false) {
         throw DioException.requestCancelled(requestOptions: RequestOptions(path: targetUrl), reason: 'cancelled');
       }
+      final host = Uri.tryParse(targetUrl)?.host ?? '';
       try {
         final resp = await _dio.get<List<int>>(
           targetUrl,
           cancelToken: cancelToken,
           options: Options(
             responseType: ResponseType.bytes,
+            sendTimeout: const Duration(seconds: 6),
+            receiveTimeout: const Duration(seconds: 12),
             headers: {
               'X-Requested-With': 'com.JMComic3.app',
               'Referer': 'https://${_apiDomains.first}',
@@ -688,13 +822,19 @@ class DirectJmSource implements ComicDataSource {
           ),
         );
         final raw = Uint8List.fromList(resp.data ?? const []);
-        if (raw.isEmpty) continue;
+        if (raw.isEmpty) {
+          _demoteImageHost(host);
+          continue;
+        }
+        _demotedImageHosts.remove(host);
         final num = JmImageDecoder.getNumByUrl(item.scrambleId, targetUrl);
         return await JmImageDecoder.decodeStrips(raw, num, fastBmp: fastDecode);
       } on DioException catch (e) {
         if (CancelToken.isCancel(e)) rethrow;
+        _demoteImageHost(host);
         lastErr = e;
       } catch (e) {
+        _demoteImageHost(host);
         lastErr = e;
       }
     }

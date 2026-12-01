@@ -8,6 +8,8 @@ from app.core.config import config_manager
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=5000;
+PRAGMA temp_store=MEMORY;
 
 CREATE TABLE IF NOT EXISTS reading_history (
     album_id TEXT PRIMARY KEY,
@@ -103,6 +105,17 @@ CREATE TABLE IF NOT EXISTS recent_searches (
     query TEXT PRIMARY KEY,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS tracked_comics (
+    album_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    known_chapter_count INTEGER NOT NULL DEFAULT 1,
+    latest_photo_id TEXT NOT NULL DEFAULT '',
+    has_update INTEGER NOT NULL DEFAULT 0,
+    last_checked_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -127,7 +140,7 @@ class Database:
             await db.commit()
 
     def connect(self) -> aiosqlite.Connection:
-        return aiosqlite.connect(self.db_path)
+        return aiosqlite.connect(self.db_path, timeout=15.0)
 
 
 db = Database()

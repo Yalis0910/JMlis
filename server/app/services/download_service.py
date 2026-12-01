@@ -182,12 +182,29 @@ class DownloadManager:
             self._loop = asyncio.get_running_loop()
         self._ensure_dispatcher()
 
+        norm_album = str(album_id).strip()
+        norm_photo = str(photo_id).strip() if photo_id else None
+        if not norm_album:
+            raise ValueError("album_id 不能为空")
+
+        with self._cond:
+            for existing in self._tasks.values():
+                if (
+                    existing.get("status") in ("pending", "running")
+                    and str(existing.get("album_id")) == norm_album
+                    and (existing.get("photo_id") or None) == norm_photo
+                    and existing.get("download_type") == download_type
+                ):
+                    dup = dict(existing)
+                    dup["_deduplicated"] = True
+                    return dup
+
         now = time.time()
         task_id = uuid.uuid4().hex[:12]
         task = {
             "task_id": task_id,
-            "album_id": str(album_id),
-            "photo_id": str(photo_id) if photo_id else None,
+            "album_id": norm_album,
+            "photo_id": norm_photo,
             "title": "",
             "status": "pending",
             "download_type": download_type,
@@ -209,6 +226,23 @@ class DownloadManager:
         await self.repo.upsert_task(task)
         self._broadcast("task_update", task)
         return task
+
+    async def start_batch_download(
+        self,
+        items: List[Dict[str, Optional[str]]],
+        default_download_type: str = "folder",
+    ) -> List[Dict[str, Any]]:
+        results: List[Dict[str, Any]] = []
+        for item in items:
+            aid = str(item.get("album_id") or "").strip()
+            if not aid:
+                continue
+            dl_type = str(item.get("download_type") or default_download_type or "folder")
+            pid = item.get("photo_id")
+            t = await self.start_download(album_id=aid, download_type=dl_type, photo_id=pid)
+            t.pop("_deduplicated", None)
+            results.append(t)
+        return results
 
     async def retry_task(self, task_id: str) -> Dict[str, Any]:
         self._ensure_dispatcher()
@@ -351,106 +385,139 @@ class DownloadManager:
             logger.debug("写入 .jmlis-meta.json 失败: %s", exc)
 
     def _worker_run(self, task_id: str, album_id: str, download_type: str, photo_id: Optional[str]) -> None:
+        max_retries = max(0, min(3, int(config_manager.get_settings().download_auto_retry)))
         try:
-            stop_ev = self.get_stop_event(task_id)
-            if stop_ev and stop_ev.is_set():
-                return
-
-            option = self._build_option(download_type, is_single_photo=bool(photo_id))
-            client = option.new_jm_client()
-            meta_payload: Dict[str, Any] = {"album_id": str(album_id)}
-            album_obj = None
-
-            if photo_id:
-                photo = client.get_photo_detail(photo_id, fetch_album=True)
-                total_pages = len(photo)
-                album_obj = getattr(photo, "from_album", None)
-                title = album_obj.name if album_obj else photo.name
-                meta_payload.update(
-                    {
-                        "title": title,
-                        "author": ", ".join(getattr(album_obj, "authors", []) or []) if album_obj else "",
-                        "tags": list(getattr(album_obj, "tags", []) or []) if album_obj else [],
-                    }
-                )
-            else:
-                album_obj = client.get_album_detail(album_id)
-                total_pages = int(album_obj.page_count or 0)
-                if total_pages <= 0:
-                    total_pages = sum(
-                        len(client.get_photo_detail(ep[0], fetch_album=False))
-                        for ep in album_obj.episode_list
-                    )
-                title = album_obj.name
-                meta_payload.update(
-                    {
-                        "title": title,
-                        "author": ", ".join(getattr(album_obj, "authors", []) or []),
-                        "tags": list(getattr(album_obj, "tags", []) or []),
-                    }
-                )
-
-            with self._lock:
-                task = self._tasks.get(task_id)
-                if task:
-                    task["title"] = title
-                    task["total_count"] = total_pages
-                    task["updated_at"] = time.time()
-                    snap = dict(task)
-                    self._broadcast("task_update", snap)
-                    self._persist_async(snap)
-
-            option._panel_mgr = self
-            option._panel_task_id = task_id
-            option._panel_total = max(1, total_pages)
-            option._panel_completed = 0
-            option._panel_lock = threading.Lock()
-
-            JmModuleConfig.REGISTRY_PLUGIN[ProgressPluginKey] = _ProgressPlugin
-            option.plugins.src_dict.setdefault("before_image", []).insert(
-                0, {"plugin": ProgressPluginKey, "kwargs": {}}
-            )
-
-            def _done_cb(*_args):
-                if download_type == "folder" and album_obj is not None:
-                    try:
-                        root_dir = Path(option.dir_rule.decide_album_root_dir(album_obj))
-                        self._write_album_metadata(root_dir, meta_payload)
-                    except Exception:
-                        pass
-                with self._lock:
-                    t = self._tasks.get(task_id)
-                    if t and t["status"] != "cancelled":
-                        t["status"] = "completed"
-                        t["progress"] = 100
-                        t["completed_count"] = max(t["completed_count"], t["total_count"])
-                        t["output_path"] = option.dir_rule.base_dir
-                        t["updated_at"] = time.time()
-                        snap2 = dict(t)
-                        self._broadcast("task_update", snap2)
-                        self._persist_async(snap2)
-                if self._loop:
-                    asyncio.run_coroutine_threadsafe(library_service.scan(), self._loop)
-
-            if photo_id:
-                download_photo(photo_id, option, callback=_done_cb, check_exception=True)
-            else:
-                download_album(album_id, option, callback=_done_cb, check_exception=True)
-
-        except Exception as exc:
-            with self._lock:
-                t = self._tasks.get(task_id)
-                if t and t["status"] != "cancelled":
-                    t["status"] = "failed"
-                    t["error"] = str(exc)
-                    t["updated_at"] = time.time()
-                    snap3 = dict(t)
-                    self._broadcast("task_update", snap3)
-                    self._persist_async(snap3)
+            for attempt in range(max_retries + 1):
+                stop_ev = self.get_stop_event(task_id)
+                if stop_ev and stop_ev.is_set():
+                    return
+                try:
+                    self._execute_download_once(task_id, album_id, download_type, photo_id)
+                    return
+                except Exception as exc:
+                    if stop_ev and stop_ev.is_set():
+                        return
+                    if attempt < max_retries:
+                        delay = 2 * (attempt + 1)
+                        with self._lock:
+                            t = self._tasks.get(task_id)
+                            if t and t["status"] != "cancelled":
+                                t["error"] = f"下载波动，{delay}s 后自动重试 ({attempt + 1}/{max_retries}): {exc}"
+                                t["updated_at"] = time.time()
+                                snap = dict(t)
+                                self._broadcast("task_update", snap)
+                        if stop_ev:
+                            if stop_ev.wait(timeout=delay):
+                                return
+                        else:
+                            time.sleep(delay)
+                        with self._lock:
+                            t = self._tasks.get(task_id)
+                            if t and t["status"] != "cancelled":
+                                t["error"] = None
+                        continue
+                    with self._lock:
+                        t = self._tasks.get(task_id)
+                        if t and t["status"] != "cancelled":
+                            t["status"] = "failed"
+                            t["error"] = str(exc)
+                            t["updated_at"] = time.time()
+                            snap3 = dict(t)
+                            self._broadcast("task_update", snap3)
+                            self._persist_async(snap3)
+                    return
         finally:
             with self._lock:
                 self._stop_events.pop(task_id, None)
                 self._last_persist_at.pop(task_id, None)
+
+    def _execute_download_once(self, task_id: str, album_id: str, download_type: str, photo_id: Optional[str]) -> None:
+        stop_ev = self.get_stop_event(task_id)
+        if stop_ev and stop_ev.is_set():
+            return
+
+        option = self._build_option(download_type, is_single_photo=bool(photo_id))
+        client = option.new_jm_client()
+        meta_payload: Dict[str, Any] = {"album_id": str(album_id)}
+        album_obj = None
+
+        if photo_id:
+            photo = client.get_photo_detail(photo_id, fetch_album=True)
+            total_pages = len(photo)
+            album_obj = getattr(photo, "from_album", None)
+            title = album_obj.name if album_obj else photo.name
+            meta_payload.update(
+                {
+                    "title": title,
+                    "author": ", ".join(getattr(album_obj, "authors", []) or []) if album_obj else "",
+                    "tags": list(getattr(album_obj, "tags", []) or []) if album_obj else [],
+                }
+            )
+        else:
+            album_obj = client.get_album_detail(album_id)
+            total_pages = int(album_obj.page_count or 0)
+            if total_pages <= 0:
+                total_pages = sum(
+                    len(client.get_photo_detail(ep[0], fetch_album=False))
+                    for ep in album_obj.episode_list
+                )
+            title = album_obj.name
+            meta_payload.update(
+                {
+                    "title": title,
+                    "author": ", ".join(getattr(album_obj, "authors", []) or []),
+                    "tags": list(getattr(album_obj, "tags", []) or []),
+                }
+            )
+
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task:
+                task["title"] = title
+                task["total_count"] = total_pages
+                task["error"] = None
+                task["updated_at"] = time.time()
+                snap = dict(task)
+                self._broadcast("task_update", snap)
+                self._persist_async(snap)
+
+        option._panel_mgr = self
+        option._panel_task_id = task_id
+        option._panel_total = max(1, total_pages)
+        option._panel_completed = 0
+        option._panel_lock = threading.Lock()
+
+        JmModuleConfig.REGISTRY_PLUGIN[ProgressPluginKey] = _ProgressPlugin
+        option.plugins.src_dict.setdefault("before_image", []).insert(
+            0, {"plugin": ProgressPluginKey, "kwargs": {}}
+        )
+
+        def _done_cb(*_args):
+            if download_type == "folder" and album_obj is not None:
+                try:
+                    root_dir = Path(option.dir_rule.decide_album_root_dir(album_obj))
+                    self._write_album_metadata(root_dir, meta_payload)
+                except Exception:
+                    pass
+            with self._lock:
+                t = self._tasks.get(task_id)
+                if t and t["status"] != "cancelled":
+                    t["status"] = "completed"
+                    t["progress"] = 100
+                    t["completed_count"] = max(t["completed_count"], t["total_count"])
+                    t["output_path"] = option.dir_rule.base_dir
+                    t["error"] = None
+                    t["updated_at"] = time.time()
+                    snap2 = dict(t)
+                    self._broadcast("task_update", snap2)
+                    self._persist_async(snap2)
+            if self._loop:
+                asyncio.run_coroutine_threadsafe(library_service.scan(), self._loop)
+
+        if photo_id:
+            download_photo(photo_id, option, callback=_done_cb, check_exception=True)
+        else:
+            download_album(album_id, option, callback=_done_cb, check_exception=True)
 
 
 ProgressPluginKey = _ProgressPlugin.plugin_key

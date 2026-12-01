@@ -1,19 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Download, FolderOpen, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Download, FolderOpen, Pencil, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react';
 import { api, type LocalComic } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
-import { BottomSheet, InsetGroup, InsetRow, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
+import { BottomSheet, InsetGroup, InsetRow, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 
 export function LibraryPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { showToast } = useAppStore();
   const [filter, setFilter] = useState('');
+  const [formatFilter, setFormatFilter] = useState<'all' | 'folder' | 'zip' | 'pdf'>('all');
+  const [readFilter, setReadFilter] = useState<'all' | 'unread' | 'reading' | 'finished'>('all');
+  const [sortBy, setSortBy] = useState<'scanned_at' | 'size_bytes' | 'page_count' | 'title'>('scanned_at');
   const [selected, setSelected] = useState<LocalComic | null>(null);
+  const [scrapeJmId, setScrapeJmId] = useState('');
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [metaTitle, setMetaTitle] = useState('');
+  const [metaAuthor, setMetaAuthor] = useState('');
+  const [metaTags, setMetaTags] = useState('');
 
   const { data: items = [], isLoading } = useQuery({
     queryKey: ['library'],
@@ -51,17 +59,75 @@ export function LibraryPage() {
     onError: (err: Error) => showToast(err.message, 'error'),
   });
 
+  const scrapeMutation = useMutation({
+    mutationFn: ({ id, jmId }: { id: string; jmId?: string }) => api.scrapeLibraryItem(id, jmId),
+    onSuccess: (updated) => {
+      setSelected(updated);
+      setScrapeJmId('');
+      showToast('已从在线接口补全元信息', 'success');
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+      queryClient.invalidateQueries({ queryKey: ['libraryDetail', updated.album_id] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const updateMetaMutation = useMutation({
+    mutationFn: () => {
+      if (!selected) throw new Error('未选择漫画');
+      return api.updateLibraryMeta(selected.album_id, {
+        title: metaTitle.trim(),
+        author: metaAuthor.trim(),
+        tags: metaTags
+          .split(/[,，\s]+/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+      });
+    },
+    onSuccess: (updated) => {
+      setSelected(updated);
+      setEditingMeta(false);
+      showToast('本地元信息已保存', 'success');
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+      queryClient.invalidateQueries({ queryKey: ['libraryDetail', updated.album_id] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const historyMap = useMemo(() => {
+    const m = new Map<string, (typeof history)[number]>();
+    for (const h of history) {
+      m.set(String(h.album_id), h);
+    }
+    return m;
+  }, [history]);
+
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (i) =>
+    const list = items.filter((i) => {
+      if (formatFilter !== 'all' && i.format !== formatFilter) return false;
+      if (readFilter !== 'all') {
+        const h = historyMap.get(String(i.album_id));
+        const isFinished = Boolean(h && h.total_pages > 0 && h.page_index >= h.total_pages - 1);
+        const isReading = Boolean(h && !isFinished);
+        if (readFilter === 'unread' && h) return false;
+        if (readFilter === 'reading' && !isReading) return false;
+        if (readFilter === 'finished' && !isFinished) return false;
+      }
+      if (!q) return true;
+      return (
         i.title.toLowerCase().includes(q) ||
         i.album_id.toLowerCase().includes(q) ||
         i.author.toLowerCase().includes(q) ||
         i.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  }, [items, filter]);
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'size_bytes') return b.size_bytes - a.size_bytes;
+      if (sortBy === 'page_count') return b.page_count - a.page_count;
+      if (sortBy === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+      return b.scanned_at - a.scanned_at || a.title.localeCompare(b.title, 'zh-CN');
+    });
+  }, [items, filter, formatFilter, readFilter, sortBy, historyMap]);
 
   const selectedHistory = useMemo(
     () => (selected ? history.find((h) => h.album_id === selected.album_id) : undefined),
@@ -105,6 +171,41 @@ export function LibraryPage() {
         </div>
       </LiquidGlass>
 
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<'all' | 'unread' | 'reading' | 'finished'>
+            value={readFilter}
+            onChange={setReadFilter}
+            options={[
+              { value: 'all', label: '全部状态' },
+              { value: 'unread', label: '未读' },
+              { value: 'reading', label: '在读' },
+              { value: 'finished', label: '已读完' },
+            ]}
+          />
+          <PillSelect<'all' | 'folder' | 'zip' | 'pdf'>
+            value={formatFilter}
+            onChange={setFormatFilter}
+            options={[
+              { value: 'all', label: '全部格式' },
+              { value: 'folder', label: '文件夹' },
+              { value: 'zip', label: 'ZIP/CBZ' },
+              { value: 'pdf', label: 'PDF' },
+            ]}
+          />
+        </div>
+        <PillSelect<'scanned_at' | 'size_bytes' | 'page_count' | 'title'>
+          value={sortBy}
+          onChange={setSortBy}
+          options={[
+            { value: 'scanned_at', label: '按最新扫描' },
+            { value: 'size_bytes', label: '按体积大小' },
+            { value: 'page_count', label: '按页数最多' },
+            { value: 'title', label: '按标题排序' },
+          ]}
+        />
+      </div>
+
       {isLoading ? (
         <SkeletonCardGrid count={10} />
       ) : filtered.length === 0 ? (
@@ -120,7 +221,14 @@ export function LibraryPage() {
           {filtered.map((item) => (
             <ComicCard
               key={item.album_id}
-              onClick={() => setSelected(item)}
+              onClick={() => {
+                setSelected(item);
+                setEditingMeta(false);
+                setScrapeJmId('');
+                setMetaTitle(item.title);
+                setMetaAuthor(item.author);
+                setMetaTags(item.tags.join(', '));
+              }}
               badge={
                 item.format === 'zip'
                   ? item.chapter_count > 1
@@ -204,15 +312,96 @@ export function LibraryPage() {
                     )
                   )}
                 </InsetGroup>
-                <InsetGroup>
+                <InsetGroup title="导出与元信息">
                   <InsetRow
                     label="导出打包下载到本地 (.zip)"
-                    sublabel="将本地漫画打包下载至当前浏览器设备"
-                    isLast
-                    onClick={() => window.open(api.getLibraryExportUrl(selected.album_id), '_blank')}
+                    sublabel="标准 ZIP 压缩包"
+                    onClick={() => window.open(api.getLibraryExportUrl(selected.album_id, false, 'zip'), '_blank')}
                     right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
                   />
+                  <InsetRow
+                    label="导出漫画归档 (.cbz)"
+                    sublabel="适用于第三方专业漫画阅读器"
+                    onClick={() => window.open(api.getLibraryExportUrl(selected.album_id, false, 'cbz'), '_blank')}
+                    right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                  <InsetRow
+                    label="编辑标题 / 作者 / 标签"
+                    sublabel="保存至 .jmlis-meta.json 持久化"
+                    isLast
+                    onClick={() => setEditingMeta((v) => !v)}
+                    right={<Pencil className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
                 </InsetGroup>
+
+                <div className="liquid-solid-card p-3.5 space-y-2.5">
+                  <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--liquid-accent)' }} />
+                    在线刮削补全信息
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={scrapeJmId}
+                      onChange={(e) => setScrapeJmId(e.target.value)}
+                      placeholder={/^\d+$/.test(selected.album_id) ? `留空则用 JM${selected.album_id}` : '输入纯数字 JM ID...'}
+                      className="flex-1 min-h-[38px] rounded-full px-3.5 py-1 text-[13px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
+                    />
+                    <button
+                      type="button"
+                      disabled={scrapeMutation.isPending}
+                      onClick={() => scrapeMutation.mutate({ id: selected.album_id, jmId: scrapeJmId.trim() || undefined })}
+                      className="min-h-[38px] px-4 py-1 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      {scrapeMutation.isPending ? '刮削中...' : '刮削'}
+                    </button>
+                  </div>
+                </div>
+
+                {editingMeta && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      updateMetaMutation.mutate();
+                    }}
+                    className="liquid-solid-card p-3.5 space-y-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={metaTitle}
+                      onChange={(e) => setMetaTitle(e.target.value)}
+                      placeholder="作品标题"
+                      className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <input
+                      type="text"
+                      value={metaAuthor}
+                      onChange={(e) => setMetaAuthor(e.target.value)}
+                      placeholder="作者"
+                      className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <input
+                      type="text"
+                      value={metaTags}
+                      onChange={(e) => setMetaTags(e.target.value)}
+                      placeholder="标签（逗号或空格分隔）"
+                      className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={updateMetaMutation.isPending}
+                      className="w-full min-h-[38px] rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      {updateMetaMutation.isPending ? '保存中...' : '保存元信息'}
+                    </button>
+                  </form>
+                )}
               </>
             )}
             <InsetGroup>

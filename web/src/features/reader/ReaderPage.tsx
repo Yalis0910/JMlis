@@ -11,12 +11,16 @@ import {
   List,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   RotateCw,
   SlidersHorizontal,
   Trash2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { api, withPanelToken } from '../../api/client';
-import { useAppStore, type ReaderMode } from '../../stores/useAppStore';
+import { useAppStore, type ReaderBackdropMode, type ReaderMode } from '../../stores/useAppStore';
 import { BottomSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 
@@ -29,37 +33,29 @@ function ComicImage({
   src,
   alt,
   className = '',
-  onVisible,
+  aspectRatio,
+  onDimensions,
 }: {
   src: string;
   alt: string;
   className?: string;
-  onVisible?: () => void;
+  aspectRatio?: number;
+  onDimensions?: (ratio: number) => void;
 }) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
-  const imgRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setStatus('loading');
   }, [src]);
 
-  useEffect(() => {
-    if (!onVisible || !imgRef.current) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) onVisible();
-      },
-      { threshold: 0, rootMargin: '-40% 0px -40% 0px' }
-    );
-    obs.observe(imgRef.current);
-    return () => obs.disconnect();
-  }, [onVisible]);
-
   const effectiveSrc = attempt > 0 ? `${src}${src.includes('?') ? '&' : '?'}retry=${attempt}` : src;
 
   return (
-    <div ref={imgRef} className={`relative flex items-center justify-center min-h-[260px] ${className}`}>
+    <div
+      className={`relative flex items-center justify-center min-h-[260px] ${className}`}
+      style={aspectRatio ? { aspectRatio: String(aspectRatio) } : undefined}
+    >
       {status === 'loading' && (
         <div className="absolute inset-0 flex items-center justify-center text-white/55 text-[13px]">
           加载中...
@@ -82,7 +78,14 @@ function ComicImage({
           src={effectiveSrc}
           alt={alt}
           loading="lazy"
-          onLoad={() => setStatus('loaded')}
+          decoding="async"
+          onLoad={(e) => {
+            setStatus('loaded');
+            const img = e.currentTarget;
+            if (onDimensions && img.naturalWidth > 0 && img.naturalHeight > 0) {
+              onDimensions(img.naturalWidth / img.naturalHeight);
+            }
+          }}
           onError={() => setStatus('error')}
           className="max-w-full max-h-full select-none object-contain"
         />
@@ -114,6 +117,10 @@ export function ReaderPage() {
     setReaderBrightness,
     pageGap,
     setPageGap,
+    readerBg,
+    setReaderBg,
+    autoScrollSpeed,
+    setAutoScrollSpeed,
     showToast,
   } = useAppStore();
 
@@ -127,10 +134,35 @@ export function ReaderPage() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [epReverse, setEpReverse] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [autoPlay, setAutoPlay] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  const [bookmarkNote, setBookmarkNote] = useState('');
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const verticalRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const initialScrolledPhotoRef = useRef<string>('');
+  const preloadCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [pageRatios, setPageRatios] = useState<Record<number, number>>({});
+
+  const stageBgColor =
+    readerBg === 'black' ? '#000000' : readerBg === 'paper' ? '#F3F2ED' : '#080d10';
+
+  const resetZoom = useCallback(() => {
+    setZoomScale(1);
+    setPanOffset({ x: 0, y: 0 });
+  }, []);
+
+  useEffect(() => {
+    setPageRatios({});
+    setAutoPlay(false);
+    resetZoom();
+  }, [photoId, resetZoom]);
+
+  useEffect(() => {
+    setPanOffset({ x: 0, y: 0 });
+  }, [currentIndex, readerMode]);
 
   const onlineAlbumQuery = useQuery({
     queryKey: ['album', albumId],
@@ -203,13 +235,18 @@ export function ReaderPage() {
     [bookmarksQuery.data, photoId, currentIndex, source]
   );
 
+  const epIndex = chapters.findIndex((c) => c.id === photoId);
+  const prevEp = epIndex > 0 ? chapters[epIndex - 1] : null;
+  const nextEp = epIndex >= 0 && epIndex < chapters.length - 1 ? chapters[epIndex + 1] : null;
+
   const bookmarkToggleMutation = useMutation({
-    mutationFn: async () => {
-      if (currentBookmark) {
+    mutationFn: async (customNote?: string) => {
+      if (currentBookmark && customNote === undefined) {
         await api.deleteBookmark(currentBookmark.bookmark_id);
         return false;
       }
       await api.saveBookmark({
+        bookmark_id: currentBookmark?.bookmark_id,
         album_id: albumId,
         photo_id: photoId,
         source: source === 'local' ? 'local' : 'online',
@@ -217,7 +254,7 @@ export function ReaderPage() {
         chapter_title: chapters[epIndex]?.name || '',
         cover_url: coverUrl,
         page_index: currentIndex,
-        note: '',
+        note: customNote !== undefined ? customNote : currentBookmark?.note || '',
       });
       return true;
     },
@@ -229,18 +266,102 @@ export function ReaderPage() {
     onError: (err: Error) => showToast(err.message, 'error'),
   });
 
-  const epIndex = chapters.findIndex((c) => c.id === photoId);
-  const prevEp = epIndex > 0 ? chapters[epIndex - 1] : null;
-  const nextEp = epIndex >= 0 && epIndex < chapters.length - 1 ? chapters[epIndex + 1] : null;
-
+  // 受控并发预加载队列（最多 3 个后台并发，防止抢占当前页连接）
   useEffect(() => {
     if (!pages.length) return;
+    let cancelled = false;
+    const queue: string[] = [];
     const end = Math.min(pages.length, currentIndex + preloadCount + 1);
     for (let i = currentIndex + 1; i < end; i++) {
-      const preloadImg = new Image();
-      preloadImg.src = pages[i].url;
+      const url = pages[i]?.url;
+      if (url && !preloadCacheRef.current.has(url)) {
+        queue.push(url);
+      }
     }
+    if (queue.length === 0) return;
+
+    let cursor = 0;
+    const concurrency = Math.min(3, queue.length);
+    const pump = () => {
+      if (cancelled || cursor >= queue.length) return;
+      const url = queue[cursor++];
+      const img = new Image();
+      const store = preloadCacheRef.current;
+      store.set(url, img);
+      if (store.size > 48) {
+        const oldest = store.keys().next().value;
+        if (oldest) store.delete(oldest);
+      }
+      img.onload = () => pump();
+      img.onerror = () => pump();
+      img.src = url;
+    };
+    for (let w = 0; w < concurrency; w++) {
+      pump();
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [currentIndex, pages, preloadCount]);
+
+  // 接近章末时自动预取下一话清单与前 2 页图片，减少切话等待
+  useEffect(() => {
+    if (!nextEp || pages.length === 0 || currentIndex < Math.max(0, pages.length - 3)) return;
+    if (source === 'local') {
+      queryClient
+        .prefetchQuery({
+          queryKey: ['libraryChapter', albumId, nextEp.id],
+          queryFn: () => api.getLibraryChapter(albumId, nextEp.id),
+          staleTime: 60_000,
+        })
+        .catch(() => {});
+    } else {
+      queryClient
+        .prefetchQuery({
+          queryKey: ['photo', nextEp.id],
+          queryFn: () => api.getPhoto(nextEp.id),
+          staleTime: 60_000,
+        })
+        .then(() => {
+          const cached = queryClient.getQueryData<{ images?: Array<{ proxy_url: string }> }>(['photo', nextEp.id]);
+          (cached?.images || []).slice(0, 2).forEach((im) => {
+            const url = withPanelToken(im.proxy_url);
+            if (!preloadCacheRef.current.has(url)) {
+              const img = new Image();
+              img.src = url;
+              preloadCacheRef.current.set(url, img);
+            }
+          });
+        })
+        .catch(() => {});
+    }
+  }, [albumId, currentIndex, nextEp, pages.length, queryClient, source]);
+
+  // 条漫模式共享单一 IntersectionObserver 追踪当前页码
+  useEffect(() => {
+    if (readerMode !== 'vertical' || pages.length === 0) return;
+    const rootEl = stageRef.current;
+    if (!rootEl) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const idxAttr = (entry.target as HTMLElement).dataset.pageIndex;
+            const idx = Number(idxAttr);
+            if (Number.isInteger(idx)) {
+              setCurrentIndex(idx);
+            }
+          }
+        }
+      },
+      { root: rootEl, threshold: 0, rootMargin: '-40% 0px -40% 0px' }
+    );
+    for (const p of pages) {
+      const el = verticalRefs.current[p.index];
+      if (el) obs.observe(el);
+    }
+    return () => obs.disconnect();
+  }, [pages, readerMode]);
 
   useEffect(() => {
     if (!albumId || !photoId || !pages.length) return;
@@ -343,11 +464,53 @@ export function ReaderPage() {
     [chapters, epReverse]
   );
 
+  // 自动滚动（条漫）与定时自动翻页（单页/双页）
+  useEffect(() => {
+    if (!autoPlay || pages.length === 0) return;
+    if (readerMode === 'vertical') {
+      let raf = 0;
+      let lastTs = performance.now();
+      const tick = (now: number) => {
+        const dt = Math.min(0.1, (now - lastTs) / 1000);
+        lastTs = now;
+        const el = stageRef.current;
+        if (el) {
+          const maxScroll = el.scrollHeight - el.clientHeight;
+          if (el.scrollTop >= maxScroll - 2) {
+            setAutoPlay(false);
+            return;
+          }
+          el.scrollTop += autoScrollSpeed * dt;
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(raf);
+    }
+
+    const intervalMs = Math.max(2000, Math.round((100 / Math.max(15, autoScrollSpeed)) * 3200));
+    const timer = setInterval(() => {
+      if (currentIndex >= pages.length - 1) {
+        setAutoPlay(false);
+      } else {
+        stepPage(1);
+      }
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [autoPlay, autoScrollSpeed, currentIndex, pages.length, readerMode, stepPage]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       const rtl = readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl);
-      if (e.key === 'Escape') navigate(-1);
-      else if (e.key === 'ArrowRight' || e.key === ' ') {
+      if (e.key === 'Escape') {
+        if (zoomScale > 1) {
+          resetZoom();
+        } else {
+          navigate(-1);
+        }
+      } else if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
         stepPage(rtl ? -1 : 1);
       } else if (e.key === 'ArrowLeft') {
@@ -355,12 +518,16 @@ export function ReaderPage() {
         stepPage(rtl ? 1 : -1);
       } else if (e.key === '[' && prevEp) switchChapter(prevEp.id);
       else if (e.key === ']' && nextEp) switchChapter(nextEp.id);
-      else if (e.key.toLowerCase() === 'b') bookmarkToggleMutation.mutate();
+      else if (e.key.toLowerCase() === 'b') bookmarkToggleMutation.mutate(undefined);
+      else if (e.key.toLowerCase() === 'p') setAutoPlay((v) => !v);
+      else if (e.key === '=' || e.key === '+') setZoomScale((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))));
+      else if (e.key === '-') setZoomScale((z) => Math.max(1, Number((z - 0.25).toFixed(2))));
+      else if (e.key === '0') resetZoom();
       else if (e.key === '?' || (e.shiftKey && e.key === '/')) setHelpOpen((v) => !v);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [bookmarkToggleMutation, doublePageRtl, navigate, nextEp, prevEp, readerMode, stepPage, switchChapter]);
+  }, [bookmarkToggleMutation, doublePageRtl, navigate, nextEp, prevEp, readerMode, resetZoom, stepPage, switchChapter, zoomScale]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -371,7 +538,15 @@ export function ReaderPage() {
   };
 
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (panDragRef.current?.moved) {
+      panDragRef.current.moved = false;
+      return;
+    }
     if (readerMode === 'vertical') {
+      setHudVisible((v) => !v);
+      return;
+    }
+    if (zoomScale > 1) {
       setHudVisible((v) => !v);
       return;
     }
@@ -387,6 +562,17 @@ export function ReaderPage() {
     }
   };
 
+  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.2 : -0.2;
+    setZoomScale((prev) => {
+      const next = Math.max(1, Math.min(2.5, Number((prev + delta).toFixed(2))));
+      if (next === 1) setPanOffset({ x: 0, y: 0 });
+      return next;
+    });
+  };
+
   const isLoading = source === 'local' ? localChapterQuery.isLoading : onlinePhotoQuery.isLoading;
   const loadError = source === 'local' ? localChapterQuery.error : onlinePhotoQuery.error;
   const retryChapter = () => {
@@ -398,7 +584,10 @@ export function ReaderPage() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#080d10] text-white flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 text-white flex flex-col overflow-hidden transition-colors duration-300"
+      style={{ backgroundColor: stageBgColor }}
+    >
       {/* 悬浮 Liquid Glass 顶部胶囊 HUD */}
       <header
         className={`fixed top-3 inset-x-0 z-30 px-3 sm:px-6 pointer-events-none transition-all duration-400 ${
@@ -440,9 +629,10 @@ export function ReaderPage() {
                 )}
                 <button
                   type="button"
-                  onClick={() => bookmarkToggleMutation.mutate()}
+                  onClick={() => bookmarkToggleMutation.mutate(undefined)}
                   onContextMenu={(e) => {
                     e.preventDefault();
+                    setBookmarkNote(currentBookmark?.note || '');
                     setBookmarksOpen(true);
                   }}
                   className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
@@ -450,10 +640,32 @@ export function ReaderPage() {
                     backgroundColor: currentBookmark ? 'rgba(199, 228, 229, 0.28)' : 'rgba(255, 255, 255, 0.12)',
                     color: currentBookmark ? '#C7E4E5' : '#ffffff',
                   }}
-                  title="收藏/取消本页书签（右键查看全部）"
+                  title="收藏/取消本页书签（右键查看与备注）"
                 >
                   <Bookmark className="w-4 h-4" fill={currentBookmark ? '#C7E4E5' : 'none'} />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoPlay((v) => !v)}
+                  className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
+                  style={{
+                    backgroundColor: autoPlay ? 'rgba(199, 228, 229, 0.28)' : 'rgba(255, 255, 255, 0.12)',
+                    color: autoPlay ? '#C7E4E5' : '#ffffff',
+                  }}
+                  title={readerMode === 'vertical' ? '自动滚动 (P)' : '定时翻页 (P)'}
+                >
+                  {autoPlay ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                </button>
+                {zoomScale > 1 && (
+                  <button
+                    type="button"
+                    onClick={resetZoom}
+                    className="hidden sm:inline-flex min-h-[34px] px-2.5 rounded-full bg-white/15 items-center gap-1 text-[11.5px] font-semibold tabular-nums cursor-pointer liquid-tactile"
+                    title="还原缩放 (0)"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" /> {Math.round(zoomScale * 100)}%
+                  </button>
+                )}
                 {showThumbStrip && (
                   <button
                     type="button"
@@ -498,8 +710,45 @@ export function ReaderPage() {
       <div
         ref={stageRef}
         onClick={handleStageClick}
-        className="flex-1 overflow-y-auto overflow-x-hidden select-none"
-        style={{ filter: readerBrightness < 100 ? `brightness(${readerBrightness / 100})` : undefined }}
+        onWheel={handleStageWheel}
+        onDoubleClick={() => {
+          if (zoomScale > 1) {
+            resetZoom();
+          } else {
+            setZoomScale(1.75);
+          }
+        }}
+        onPointerDown={(e) => {
+          if (readerMode !== 'vertical' && zoomScale > 1) {
+            panDragRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: panOffset.x,
+              origY: panOffset.y,
+              moved: false,
+            };
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!panDragRef.current || readerMode === 'vertical' || zoomScale <= 1) return;
+          const dx = e.clientX - panDragRef.current.startX;
+          const dy = e.clientY - panDragRef.current.startY;
+          if (Math.hypot(dx, dy) > 4) {
+            panDragRef.current.moved = true;
+          }
+          setPanOffset({ x: panDragRef.current.origX + dx, y: panDragRef.current.origY + dy });
+        }}
+        onPointerUp={() => {
+          panDragRef.current = null;
+        }}
+        onPointerCancel={() => {
+          panDragRef.current = null;
+        }}
+        className={`flex-1 overflow-y-auto select-none ${zoomScale > 1 && readerMode === 'vertical' ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
+        style={{
+          filter: readerBrightness < 100 ? `brightness(${readerBrightness / 100})` : undefined,
+          cursor: readerMode !== 'vertical' && zoomScale > 1 ? 'grab' : undefined,
+        }}
       >
         {isLoading ? (
           <div className="h-full flex items-center justify-center text-white/60 text-[14px]">
@@ -526,13 +775,15 @@ export function ReaderPage() {
           <div
             className="mx-auto flex flex-col items-center py-20"
             style={{
-              maxWidth: fitWidth ? '920px' : 'none',
+              maxWidth: fitWidth ? `${Math.round(920 * zoomScale)}px` : 'none',
+              width: zoomScale > 1 ? `${Math.round(zoomScale * 100)}%` : undefined,
               gap: `${pageGap}px`,
             }}
           >
             {pages.map((p) => (
               <div
                 key={p.index}
+                data-page-index={p.index}
                 ref={(el) => {
                   verticalRefs.current[p.index] = el;
                 }}
@@ -542,7 +793,12 @@ export function ReaderPage() {
                   src={p.url}
                   alt={`Page ${p.index + 1}`}
                   className={fitWidth ? 'w-full' : ''}
-                  onVisible={() => setCurrentIndex(p.index)}
+                  aspectRatio={fitWidth ? pageRatios[p.index] : undefined}
+                  onDimensions={(ratio) =>
+                    setPageRatios((prev) =>
+                      prev[p.index] && Math.abs(prev[p.index] - ratio) < 0.01 ? prev : { ...prev, [p.index]: ratio }
+                    )
+                  }
                 />
               </div>
             ))}
@@ -561,7 +817,12 @@ export function ReaderPage() {
             )}
           </div>
         ) : readerMode === 'double' ? (
-          <div className="h-full w-full flex items-center justify-center gap-2 px-2 py-16">
+          <div
+            className="h-full w-full flex items-center justify-center gap-2 px-2 py-16 transition-transform duration-150"
+            style={{
+              transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
+            }}
+          >
             {doubleSpreadPages.map((pg) => (
               <ComicImage
                 key={pg.index}
@@ -572,7 +833,12 @@ export function ReaderPage() {
             ))}
           </div>
         ) : (
-          <div className="h-full w-full flex items-center justify-center px-2 py-16">
+          <div
+            className="h-full w-full flex items-center justify-center px-2 py-16 transition-transform duration-150"
+            style={{
+              transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
+            }}
+          >
             <ComicImage
               src={pages[currentIndex]?.url || ''}
               alt={`Page ${currentIndex + 1}`}
@@ -684,6 +950,64 @@ export function ReaderPage() {
                   max={100}
                   value={readerBrightness}
                   onChange={(e) => setReaderBrightness(Number(e.target.value))}
+                  className="w-28 accent-[#557B79]"
+                />
+              }
+            />
+            <InsetRow
+              label="画布背景色"
+              right={
+                <SegmentedControl<ReaderBackdropMode>
+                  value={readerBg}
+                  onChange={setReaderBg}
+                  options={[
+                    { value: 'obsidian', label: '深海' },
+                    { value: 'black', label: '纯黑' },
+                    { value: 'paper', label: '暖纸' },
+                  ]}
+                />
+              }
+            />
+            <InsetRow
+              label={`缩放倍率 (${Math.round(zoomScale * 100)}%)`}
+              right={
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((z) => Math.max(1, Number((z - 0.25).toFixed(2))))}
+                    className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetZoom}
+                    className="px-2.5 h-8 rounded-full text-[12px] font-medium cursor-pointer"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  >
+                    重置
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
+                    className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              }
+            />
+            <InsetRow
+              label={`自动滚动/翻页速度 (${autoScrollSpeed})`}
+              right={
+                <input
+                  type="range"
+                  min={15}
+                  max={160}
+                  value={autoScrollSpeed}
+                  onChange={(e) => setAutoScrollSpeed(Number(e.target.value))}
                   className="w-28 accent-[#557B79]"
                 />
               }
@@ -836,14 +1160,39 @@ export function ReaderPage() {
       {/* 本漫书签 Sheet */}
       <BottomSheet open={bookmarksOpen} onClose={() => setBookmarksOpen(false)} title={`本漫书签 (${bookmarksQuery.data?.length || 0})`}>
         <div className="space-y-3.5">
-          <button
-            type="button"
-            onClick={() => bookmarkToggleMutation.mutate()}
-            className="w-full min-h-[42px] rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
-            style={{ backgroundColor: 'var(--liquid-scene)' }}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              bookmarkToggleMutation.mutate(bookmarkNote.trim());
+            }}
+            className="flex items-center gap-2"
           >
-            {currentBookmark ? `移除当前页 (第 ${currentIndex + 1} 页) 书签` : `添加当前页 (第 ${currentIndex + 1} 页) 书签`}
-          </button>
+            <input
+              type="text"
+              value={bookmarkNote}
+              onChange={(e) => setBookmarkNote(e.target.value)}
+              placeholder={`为第 ${currentIndex + 1} 页添加书签备注（可选）...`}
+              className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+              style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
+            />
+            <button
+              type="submit"
+              className="min-h-[40px] px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer liquid-tactile shrink-0"
+              style={{ backgroundColor: 'var(--liquid-scene)' }}
+            >
+              {currentBookmark ? '更新书签' : '保存书签'}
+            </button>
+          </form>
+          {currentBookmark && (
+            <button
+              type="button"
+              onClick={() => bookmarkToggleMutation.mutate(undefined)}
+              className="w-full min-h-[38px] rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
+              style={{ backgroundColor: 'rgba(197, 61, 67, 0.12)', color: 'var(--liquid-danger)' }}
+            >
+              移除当前页 (第 {currentIndex + 1} 页) 书签
+            </button>
+          )}
           {(bookmarksQuery.data?.length || 0) === 0 ? (
             <div className="py-6 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
               暂无书签
@@ -854,7 +1203,7 @@ export function ReaderPage() {
                 <InsetRow
                   key={b.bookmark_id}
                   label={`${b.chapter_title || `章节 ${b.photo_id}`} · 第 ${b.page_index + 1} 页`}
-                  sublabel={new Date(b.updated_at).toLocaleString()}
+                  sublabel={b.note ? `备注：${b.note} · ${new Date(b.updated_at).toLocaleString()}` : new Date(b.updated_at).toLocaleString()}
                   isLast={idx === arr.length - 1}
                   onClick={() => {
                     setBookmarksOpen(false);
@@ -890,9 +1239,11 @@ export function ReaderPage() {
         <InsetGroup>
           <InsetRow label="← / → / 空格" sublabel="上一页 / 下一页（日漫与 RTL 双页自动反向）" />
           <InsetRow label="[ / ]" sublabel="切换上一话 / 下一话" />
+          <InsetRow label="P" sublabel="开启 / 暂停自动滚动或定时翻页" />
+          <InsetRow label="+ / - / 0 / 双击" sublabel="放大 / 缩小 / 还原画面比例（单页可拖拽平移）" />
           <InsetRow label="B" sublabel="收藏或移除当前页书签" />
           <InsetRow label="?" sublabel="打开 / 关闭快捷键说明" />
-          <InsetRow label="Esc" sublabel="退出阅读器返回上一页" isLast />
+          <InsetRow label="Esc" sublabel="还原缩放或退出阅读器" isLast />
         </InsetGroup>
       </BottomSheet>
     </div>

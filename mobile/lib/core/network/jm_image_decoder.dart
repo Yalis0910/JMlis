@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -5,9 +7,35 @@ import 'package:image/image.dart' as img;
 
 import 'jm_crypto.dart';
 
+class _DecodeGate {
+  final int maxConcurrent;
+  int _active = 0;
+  final Queue<Completer<void>> _waiters = Queue();
+
+  _DecodeGate(this.maxConcurrent);
+
+  Future<T> run<T>(Future<T> Function() task) async {
+    if (_active >= maxConcurrent) {
+      final c = Completer<void>();
+      _waiters.add(c);
+      await c.future;
+    }
+    _active++;
+    try {
+      return await task();
+    } finally {
+      _active--;
+      if (_waiters.isNotEmpty) {
+        _waiters.removeFirst().complete();
+      }
+    }
+  }
+}
+
 class JmImageDecoder {
   static const int scramble268850 = 268850;
   static const int scramble421926 = 421926;
+  static final _DecodeGate _isolateGate = _DecodeGate(3);
 
   static int getNum(int scrambleId, int aid, String filenameWithoutExt) {
     if (aid < scrambleId) return 0;
@@ -65,6 +93,8 @@ class JmImageDecoder {
     bool fastBmp = false,
   }) {
     if (num <= 0) return Future.value(rawBytes);
-    return Isolate.run(() => decodeStripsSync(rawBytes, num, fastBmp: fastBmp));
+    return _isolateGate.run(
+      () => Isolate.run(() => decodeStripsSync(rawBytes, num, fastBmp: fastBmp)),
+    );
   }
 }

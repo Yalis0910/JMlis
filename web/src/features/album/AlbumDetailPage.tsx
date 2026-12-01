@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowUpDown,
+  Bell,
+  BellRing,
   Bookmark,
   BookOpen,
   Check,
@@ -38,6 +40,8 @@ export function AlbumDetailPage() {
   const [dlSheetOpen, setDlSheetOpen] = useState(false);
   const [dlTargetPhotoId, setDlTargetPhotoId] = useState<string | null>(null);
   const [dlTargetLabel, setDlTargetLabel] = useState<string>('');
+  const [dlScope, setDlScope] = useState<'all' | 'selected'>('all');
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [favSheetOpen, setFavSheetOpen] = useState(false);
   const [shelfSheetOpen, setShelfSheetOpen] = useState(false);
   const [newShelfName, setNewShelfName] = useState('');
@@ -90,6 +94,39 @@ export function AlbumDetailPage() {
     enabled: !!id,
   });
 
+  const { data: trackedList = [] } = useQuery({
+    queryKey: ['tracked'],
+    queryFn: api.listTracked,
+  });
+
+  const isTracked = useMemo(
+    () => trackedList.some((t) => String(t.album_id) === String(id)),
+    [trackedList, id]
+  );
+
+  const trackMutation = useMutation({
+    mutationFn: async () => {
+      if (isTracked) {
+        await api.untrackComic(id);
+        return false;
+      }
+      const eps = album?.episodes || [];
+      await api.trackComic({
+        album_id: id,
+        title: album?.title || '',
+        cover_url: album?.cover_url || '',
+        known_chapter_count: Math.max(1, eps.length),
+        latest_photo_id: eps.length > 0 ? eps[eps.length - 1].photo_id : id,
+      });
+      return true;
+    },
+    onSuccess: (added) => {
+      showToast(added ? '已开启追漫更新追踪' : '已取消追漫追踪', 'success');
+      queryClient.invalidateQueries({ queryKey: ['tracked'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
   const { data: commentsData, isLoading: commentsLoading } = useQuery({
     queryKey: ['comments', id, commentPage],
     queryFn: () => api.getComments(id, commentPage),
@@ -109,13 +146,33 @@ export function AlbumDetailPage() {
   });
 
   const dlMutation = useMutation({
-    mutationFn: (fmt: DownloadTask['download_type']) =>
-      api.createDownload(id, fmt, dlTargetPhotoId || undefined),
-    onSuccess: (task) => {
+    mutationFn: async (fmt: DownloadTask['download_type']) => {
+      if (dlTargetPhotoId) {
+        const task = await api.createDownload(id, fmt, dlTargetPhotoId);
+        return { count: 1, taskId: task.task_id };
+      }
+      if (dlScope === 'selected' && album && album.episodes.length > 1) {
+        if (selectedPhotoIds.length === 0) {
+          throw new Error('请至少选择一个需要下载的章节');
+        }
+        const tasks = await api.createBatchDownload(
+          selectedPhotoIds.map((pid) => ({ album_id: id, photo_id: pid, download_type: fmt })),
+          fmt
+        );
+        return { count: tasks.length, taskId: tasks[0]?.task_id || '' };
+      }
+      const task = await api.createDownload(id, fmt);
+      return { count: 1, taskId: task.task_id };
+    },
+    onSuccess: (res) => {
       setDlSheetOpen(false);
       setDlTargetPhotoId(null);
       setDlTargetLabel('');
-      showToast(`已创建下载任务 #${task.task_id}`, 'success');
+      setDlScope('all');
+      showToast(
+        res.count > 1 ? `已批量入队 ${res.count} 个章节任务` : `已创建下载任务 #${res.taskId}`,
+        'success'
+      );
       queryClient.invalidateQueries({ queryKey: ['downloads'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -402,11 +459,29 @@ export function AlbumDetailPage() {
                     onClick={() => {
                       setDlTargetPhotoId(null);
                       setDlTargetLabel('');
+                      setDlScope('all');
+                      setSelectedPhotoIds(album.episodes.map((e) => e.photo_id));
                       setDlSheetOpen(true);
                     }}
                     className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
                   >
                     <Download className="w-4 h-4" /> 下载
+                  </button>
+                </LiquidGlass>
+
+                <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
+                  <button
+                    type="button"
+                    onClick={() => trackMutation.mutate()}
+                    disabled={trackMutation.isPending}
+                    className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
+                  >
+                    {isTracked ? (
+                      <BellRing className="w-4 h-4 text-[#C7E4E5]" />
+                    ) : (
+                      <Bell className="w-4 h-4" />
+                    )}
+                    {isTracked ? '追漫中' : '追漫'}
                   </button>
                 </LiquidGlass>
 
@@ -646,27 +721,108 @@ export function AlbumDetailPage() {
           setDlSheetOpen(false);
           setDlTargetPhotoId(null);
           setDlTargetLabel('');
+          setDlScope('all');
         }}
-        title={dlTargetLabel ? `下载单话：${dlTargetLabel}` : '选择整本下载格式'}
+        title={dlTargetLabel ? `下载单话：${dlTargetLabel}` : '选择下载范围与格式'}
       >
-        <InsetGroup>
-          {(
-            [
-              { fmt: 'folder', label: '图片文件夹', desc: '保留原始解密分章图片，可直接进本地书库阅读' },
-              { fmt: 'zip', label: 'ZIP 压缩包', desc: '打包为单个归档文件，同样支持本地书库阅读' },
-              { fmt: 'pdf', label: 'PDF 文档', desc: '合并为单一 PDF 便于归档或电子书阅读器' },
-              { fmt: 'long_img', label: '长图 PNG', desc: '拼接为竖向长图' },
-            ] as const
-          ).map((item, idx, arr) => (
-            <InsetRow
-              key={item.fmt}
-              label={item.label}
-              sublabel={item.desc}
-              isLast={idx === arr.length - 1}
-              onClick={() => dlMutation.mutate(item.fmt)}
-            />
-          ))}
-        </InsetGroup>
+        <div className="space-y-4">
+          {!dlTargetPhotoId && album.episodes.length > 1 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-full p-1" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
+                  {(
+                    [
+                      { id: 'all', label: `整本 (${album.episodes.length}话)` },
+                      { id: 'selected', label: `选话下载 (${selectedPhotoIds.length})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDlScope(opt.id)}
+                      className="px-3 py-1 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: dlScope === opt.id ? 'var(--liquid-solid-elevated)' : 'transparent',
+                        color: dlScope === opt.id ? 'var(--liquid-ink)' : 'var(--liquid-muted)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {dlScope === 'selected' && (
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPhotoIds(album.episodes.map((e) => e.photo_id))}
+                      className="font-medium cursor-pointer"
+                      style={{ color: 'var(--liquid-accent)' }}
+                    >
+                      全选
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPhotoIds([])}
+                      className="cursor-pointer"
+                      style={{ color: 'var(--liquid-muted)' }}
+                    >
+                      清空
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {dlScope === 'selected' && (
+                <div className="max-h-44 overflow-y-auto grid grid-cols-2 gap-1.5 pr-1">
+                  {album.episodes.map((ep) => {
+                    const checked = selectedPhotoIds.includes(ep.photo_id);
+                    return (
+                      <button
+                        key={ep.photo_id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedPhotoIds((prev) =>
+                            prev.includes(ep.photo_id)
+                              ? prev.filter((x) => x !== ep.photo_id)
+                              : [...prev, ep.photo_id]
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-[12px] text-left text-[12px] truncate flex items-center gap-1.5 cursor-pointer"
+                        style={{
+                          backgroundColor: checked ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
+                          color: checked ? 'var(--liquid-accent)' : 'var(--liquid-ink)',
+                          border: checked ? '1px solid var(--liquid-focus)' : '1px solid transparent',
+                        }}
+                      >
+                        <Check className={`w-3.5 h-3.5 shrink-0 ${checked ? 'opacity-100' : 'opacity-20'}`} />
+                        <span className="truncate">第 {ep.index} 话 {ep.name || ''}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <InsetGroup>
+            {(
+              [
+                { fmt: 'folder', label: '图片文件夹', desc: '保留原始解密分章图片，可直接进本地书库阅读' },
+                { fmt: 'zip', label: 'ZIP 压缩包', desc: '打包为单个归档文件，同样支持本地书库阅读' },
+                { fmt: 'pdf', label: 'PDF 文档', desc: '合并为单一 PDF 便于归档或电子书阅读器' },
+                { fmt: 'long_img', label: '长图 PNG', desc: '拼接为竖向长图' },
+              ] as const
+            ).map((item, idx, arr) => (
+              <InsetRow
+                key={item.fmt}
+                label={item.label}
+                sublabel={item.desc}
+                isLast={idx === arr.length - 1}
+                onClick={() => dlMutation.mutate(item.fmt)}
+              />
+            ))}
+          </InsetGroup>
+        </div>
       </BottomSheet>
 
       {/* 加入本地书单 Sheet */}

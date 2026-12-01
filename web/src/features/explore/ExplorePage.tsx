@@ -2,11 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
+import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CommentCard } from '../../components/liquid/CommentCard';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { PillSelect, PaginationBar, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { resolveCategories, resolveSubCategories } from '../../utils/categories';
+import { filterBlockedAlbums } from '../../utils/filter';
 
 type ExploreTab = 'ranking' | 'filter' | 'week' | 'forum';
 type RankType = 'day' | 'week' | 'month' | 'all' | 'likes' | 'latest';
@@ -96,7 +98,12 @@ export function ExplorePage() {
           ? weekListQuery.error
           : forumQuery.error;
 
-  const albums = tab === 'week' ? weekListQuery.data?.albums || [] : activeData?.albums || [];
+  const blockedTags = useAppStore((s) => s.blockedTags);
+  const rawAlbums = tab === 'week' ? weekListQuery.data?.albums || [] : activeData?.albums || [];
+  const { visible: albums, hiddenCount } = useMemo(
+    () => filterBlockedAlbums(rawAlbums, blockedTags),
+    [rawAlbums, blockedTags]
+  );
   const pageSize = activeData?.page_size || 40;
 
   const handleSelectCategory = (nextCat: string) => {
@@ -329,6 +336,11 @@ export function ExplorePage() {
         </>
       ) : (
         <>
+          {hiddenCount > 0 && (
+            <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+              已按屏蔽词隐藏 {hiddenCount} 部作品
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
             {albums.map((a, idx) => (
               <ComicCard

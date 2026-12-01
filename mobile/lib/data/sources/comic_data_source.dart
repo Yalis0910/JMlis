@@ -20,7 +20,8 @@ abstract class ComicDataSource {
   bool get supportsWebOnlyFilters;
   bool get supportsServerDownload;
 
-  Future<List<({String title, List<ComicSummary> albums})>> getPromoteSections();
+  Future<List<PromoteSection>> getPromoteSections();
+  Future<PagedComicsResult> getPromoteList(String promoteId, {int page = 1});
   Future<List<ComicSummary>> getLatest({int page = 1});
   Future<CategoryMetaResult> getCategoriesMeta();
   Future<WeekMetaResult> getWeekMeta();

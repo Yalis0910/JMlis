@@ -184,6 +184,18 @@ export interface LocalShelfItem {
   updated_at: number;
 }
 
+export interface TrackedComic {
+  album_id: string;
+  title: string;
+  cover_url: string;
+  known_chapter_count: number;
+  latest_photo_id: string;
+  has_update: number | boolean;
+  last_checked_at: number;
+  updated_at: number;
+  remote_chapter_count?: number;
+}
+
 export interface UserStatus {
   is_logged_in: boolean;
   username: string;
@@ -262,8 +274,23 @@ export const api = {
   clearCache: () => request('/system/cache/clear', { method: 'POST' }),
   getDomains: () => request<{ api_domains: string[]; html_domains: string[] }>('/system/domains'),
 
-  getPromote: (page = 1) => request<{ sections: { id: string; title: string; slug: string; type: string; albums: AlbumSummary[] }[] }>(`/discovery/promote?page=${page}`),
-  getLatest: (page = 1) => request<{ albums: AlbumSummary[]; page: number }>(`/discovery/latest?page=${page}`),
+  getPromote: (page = 1) =>
+    request<{
+      sections: {
+        id: string;
+        title: string;
+        slug: string;
+        type: string;
+        filter_val?: string;
+        albums: AlbumSummary[];
+      }[];
+    }>(`/discovery/promote?page=${page}`),
+  getPromoteList: (promoteId: string, page = 1) =>
+    request<PageResult & { page?: number }>(`/discovery/promote/${encodeURIComponent(promoteId)}?page=${page}`),
+  getLatest: (page = 1) =>
+    request<{ albums: AlbumSummary[]; page: number; page_size?: number; has_next?: boolean }>(
+      `/discovery/latest?page=${page}`
+    ),
   getCategoriesMeta: () => request<CategoriesMeta>('/discovery/categories'),
   getWeekMeta: () => request<{ categories: { id: string; title: string; time?: string }[]; types: { id: string; title: string }[] }>('/discovery/week'),
   getWeekFilter: (categoryId: string, typeId = 'manga') => request<{ albums: AlbumSummary[]; total: number }>(`/discovery/week/filter?category_id=${encodeURIComponent(categoryId)}&type_id=${encodeURIComponent(typeId)}`),
@@ -314,6 +341,11 @@ export const api = {
   listDownloads: () => request<DownloadTask[]>('/download/tasks'),
   createDownload: (albumId: string, downloadType: DownloadTask['download_type'] = 'folder', photoId?: string) =>
     request<DownloadTask>('/download/tasks', { method: 'POST', body: JSON.stringify({ album_id: albumId, download_type: downloadType, photo_id: photoId }) }),
+  createBatchDownload: (
+    items: Array<{ album_id: string; photo_id?: string; download_type?: DownloadTask['download_type'] }>,
+    downloadType: DownloadTask['download_type'] = 'folder'
+  ) =>
+    request<DownloadTask[]>('/download/batch', { method: 'POST', body: JSON.stringify({ items, download_type: downloadType }) }),
   cancelDownload: (taskId: string) => request(`/download/tasks/${taskId}/cancel`, { method: 'POST' }),
   retryDownload: (taskId: string) => request<DownloadTask>(`/download/tasks/${taskId}/retry`, { method: 'POST' }),
   deleteDownload: (taskId: string) => request(`/download/tasks/${taskId}`, { method: 'DELETE' }),
@@ -325,8 +357,23 @@ export const api = {
     request<LocalComic & { chapters: { chapter_id: string; index: number; name: string; page_count: number }[] }>(`/library/${albumId}`),
   getLibraryChapter: (albumId: string, chapterId: string) =>
     request<{ album_id: string; chapter_id: string; pages: { index: number; filename: string; url: string }[] }>(`/library/${albumId}/chapters/${chapterId}`),
-  getLibraryExportUrl: (albumId: string, inline = false) =>
-    withPanelToken(`/api/v2/library/${encodeURIComponent(albumId)}/export${inline ? '?inline=true' : ''}`),
+  getLibraryExportUrl: (albumId: string, inline = false, format: 'zip' | 'cbz' = 'zip') => {
+    const qs = new URLSearchParams();
+    if (inline) qs.set('inline', 'true');
+    if (format !== 'zip') qs.set('format', format);
+    const q = qs.toString();
+    return withPanelToken(`/api/v2/library/${encodeURIComponent(albumId)}/export${q ? `?${q}` : ''}`);
+  },
+  scrapeLibraryItem: (albumId: string, jmAlbumId?: string) =>
+    request<LocalComic>(`/library/${encodeURIComponent(albumId)}/scrape`, {
+      method: 'POST',
+      body: JSON.stringify({ jm_album_id: jmAlbumId || undefined }),
+    }),
+  updateLibraryMeta: (albumId: string, payload: { title?: string; author?: string; tags?: string[] }) =>
+    request<LocalComic>(`/library/${encodeURIComponent(albumId)}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   deleteLibraryItem: (albumId: string, removeFiles = false) =>
     request(`/library/${albumId}?remove_files=${removeFiles}`, { method: 'DELETE' }),
 
@@ -353,4 +400,31 @@ export const api = {
     request<LocalShelfItem>(`/sync/shelves/${encodeURIComponent(shelfId)}/items`, { method: 'POST', body: JSON.stringify(item) }),
   removeShelfItem: (shelfId: string, albumId: string) =>
     request(`/sync/shelves/${encodeURIComponent(shelfId)}/items/${encodeURIComponent(albumId)}`, { method: 'DELETE' }),
+
+  listTracked: () => request<TrackedComic[]>('/sync/tracked'),
+  trackComic: (payload: { album_id: string; title?: string; cover_url?: string; known_chapter_count?: number; latest_photo_id?: string }) =>
+    request<TrackedComic>('/sync/tracked', { method: 'POST', body: JSON.stringify(payload) }),
+  untrackComic: (albumId: string) =>
+    request(`/sync/tracked/${encodeURIComponent(albumId)}`, { method: 'DELETE' }),
+  checkTrackedUpdates: (albumId?: string) =>
+    request<{ checked: number; updates: number; items: TrackedComic[]; errors: Array<{ album_id: string; error: string }> }>(
+      albumId ? `/sync/tracked/check?album_id=${encodeURIComponent(albumId)}` : '/sync/tracked/check',
+      { method: 'POST' }
+    ),
+  ackTrackedUpdate: (albumId: string, knownChapterCount?: number, latestPhotoId?: string) => {
+    const qs = new URLSearchParams();
+    if (knownChapterCount != null) qs.set('known_chapter_count', String(knownChapterCount));
+    if (latestPhotoId) qs.set('latest_photo_id', latestPhotoId);
+    const q = qs.toString();
+    return request<TrackedComic>(`/sync/tracked/${encodeURIComponent(albumId)}/ack${q ? `?${q}` : ''}`, { method: 'POST' });
+  },
+
+  getNetworkInfo: () =>
+    request<{ port: number; urls: string[]; pin_enabled: boolean; pairing_uri: string }>('/system/network-info'),
+  exportBackup: () => request<Record<string, unknown>>('/sync/backup'),
+  restoreBackup: (payload: Record<string, unknown>) =>
+    request<{ imported_history: number; imported_bookmarks: number; imported_shelves: number; imported_tracked: number }>(
+      '/sync/restore',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 };

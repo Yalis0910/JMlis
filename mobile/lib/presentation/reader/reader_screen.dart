@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -13,18 +12,69 @@ import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/liquid_glass.dart';
 
-class _AsyncSemaphore {
+class _QueuedWaiter {
+  final String key;
+  int priority;
+  int distance;
+  final int seq;
+  final Completer<void> completer = Completer<void>();
+
+  _QueuedWaiter({
+    required this.key,
+    required this.priority,
+    required this.distance,
+    required this.seq,
+  });
+}
+
+class _PriorityFetchGate {
   final int maxConcurrent;
   int _active = 0;
-  final Queue<Completer<void>> _waiters = Queue();
+  int _seqCounter = 0;
+  final List<_QueuedWaiter> _waiters = [];
 
-  _AsyncSemaphore(this.maxConcurrent);
+  _PriorityFetchGate(this.maxConcurrent);
 
-  Future<T> run<T>(Future<T> Function() task) async {
+  void boost(String key, {int priority = 0, int distance = 0}) {
+    for (final w in _waiters) {
+      if (w.key == key) {
+        if (priority < w.priority || (priority == w.priority && distance < w.distance)) {
+          w.priority = priority;
+          w.distance = distance;
+        }
+      }
+    }
+  }
+
+  _QueuedWaiter _popBestWaiter() {
+    var bestIdx = 0;
+    for (var i = 1; i < _waiters.length; i++) {
+      final a = _waiters[i];
+      final b = _waiters[bestIdx];
+      if (a.priority < b.priority ||
+          (a.priority == b.priority &&
+              (a.distance < b.distance || (a.distance == b.distance && a.seq < b.seq)))) {
+        bestIdx = i;
+      }
+    }
+    return _waiters.removeAt(bestIdx);
+  }
+
+  Future<T> run<T>({
+    required String key,
+    required int priority,
+    int distance = 0,
+    required Future<T> Function() task,
+  }) async {
     if (_active >= maxConcurrent) {
-      final c = Completer<void>();
-      _waiters.add(c);
-      await c.future;
+      final w = _QueuedWaiter(
+        key: key,
+        priority: priority,
+        distance: distance,
+        seq: _seqCounter++,
+      );
+      _waiters.add(w);
+      await w.completer.future;
     }
     _active++;
     try {
@@ -32,10 +82,25 @@ class _AsyncSemaphore {
     } finally {
       _active--;
       if (_waiters.isNotEmpty) {
-        _waiters.removeFirst().complete();
+        _popBestWaiter().completer.complete();
       }
     }
   }
+}
+
+class _CachedPageBytes {
+  final Uint8List bytes;
+  final String pid;
+  final int listIndex;
+
+  const _CachedPageBytes(this.bytes, this.pid, this.listIndex);
+}
+
+class _InFlightPageLoad {
+  final Future<Uint8List> future;
+  bool isForeground;
+
+  _InFlightPageLoad(this.future, {required this.isForeground});
 }
 
 class ReaderScreen extends ConsumerStatefulWidget {
@@ -63,20 +128,21 @@ class ReaderScreen extends ConsumerStatefulWidget {
 }
 
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
-  static const int _maxMemCachePages = 12;
+  static const int _maxMemCacheBytes = 140 * 1024 * 1024;
 
   final ScrollController _scrollCtrl = ScrollController();
   late PageController _pageCtrl;
   final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(0);
-  final _AsyncSemaphore _fetchSemaphore = _AsyncSemaphore(2);
+  final _PriorityFetchGate _fetchGate = _PriorityFetchGate(5);
   CancelToken _chapterCancelToken = CancelToken();
 
   late String _photoId;
   List<ComicEpisode> _episodes = const [];
   List<ChapterImageItem> _images = const [];
   final Map<String, List<ChapterImageItem>> _chapterImagesCache = {};
-  final LinkedHashMap<String, Uint8List> _memCache = LinkedHashMap();
-  final Map<String, Future<Uint8List>> _inFlight = {};
+  final Map<String, _CachedPageBytes> _memCache = {};
+  int _memCacheBytes = 0;
+  final Map<String, _InFlightPageLoad> _inFlight = {};
   final Map<int, double> _pageAspectRatios = {};
 
   bool _loading = true;
@@ -121,6 +187,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _chapterCancelToken.cancel('reader disposed');
     }
     _memCache.clear();
+    _memCacheBytes = 0;
     _inFlight.clear();
     _pageAspectRatios.clear();
     final imgCache = PaintingBinding.instance.imageCache;
@@ -285,55 +352,149 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   String _pageKey(String pid, int index) => '$pid|$index';
 
-  void _putMemCache(String key, Uint8List bytes) {
-    _memCache.remove(key);
-    _memCache[key] = bytes;
-    while (_memCache.length > _maxMemCachePages) {
-      _memCache.remove(_memCache.keys.first);
+  Uint8List? _peekMemCache(String pid, int itemIndex) => _memCache[_pageKey(pid, itemIndex)]?.bytes;
+
+  int _evictionScore(_CachedPageBytes entry, int curPage, int preloadCount) {
+    if (entry.pid != _photoId) {
+      if (_nextEpisode?.photoId == entry.pid && curPage >= _images.length - 3) {
+        return 10000 + entry.listIndex;
+      }
+      return 1000000;
+    }
+    if (entry.listIndex < curPage - 2) {
+      return 500000 + (curPage - entry.listIndex);
+    }
+    if (entry.listIndex > curPage + preloadCount) {
+      return 100000 + (entry.listIndex - curPage);
+    }
+    return (entry.listIndex - curPage).abs();
+  }
+
+  void _evictMemCacheIfNeeded() {
+    final preloadCount = ref.read(hybridControllerProvider).settings.preloadCount;
+    final maxCount = math.max(26, preloadCount + 8);
+    if (_memCache.length <= maxCount && _memCacheBytes <= _maxMemCacheBytes) {
+      return;
+    }
+    while ((_memCache.length > maxCount || _memCacheBytes > _maxMemCacheBytes) && _memCache.length > 1) {
+      String? victimKey;
+      var bestScore = -1;
+      for (final e in _memCache.entries) {
+        final score = _evictionScore(e.value, _currentPage, preloadCount);
+        if (score > bestScore) {
+          bestScore = score;
+          victimKey = e.key;
+        }
+      }
+      if (victimKey == null) break;
+      final removed = _memCache.remove(victimKey);
+      if (removed != null) {
+        _memCacheBytes -= removed.bytes.lengthInBytes;
+      }
     }
   }
 
-  Future<Uint8List> _loadPageBytesFor(String pid, ChapterImageItem item) {
+  void _putMemCache(String key, Uint8List bytes, String pid, int listIndex) {
+    final prev = _memCache.remove(key);
+    if (prev != null) {
+      _memCacheBytes -= prev.bytes.lengthInBytes;
+    }
+    _memCache[key] = _CachedPageBytes(bytes, pid, listIndex);
+    _memCacheBytes += bytes.lengthInBytes;
+    _evictMemCacheIfNeeded();
+  }
+
+  bool _isPageRelevant(String pid, int orderIdx) {
+    if (pid == _photoId) {
+      final preloadCount = ref.read(hybridControllerProvider).settings.preloadCount;
+      return orderIdx >= _currentPage - 1 && orderIdx <= _currentPage + preloadCount + 1;
+    }
+    return _nextEpisode?.photoId == pid && _currentPage >= _images.length - 3;
+  }
+
+  Future<Uint8List> _loadPageBytesFor(
+    String pid,
+    ChapterImageItem item, {
+    int? listIndex,
+    bool foreground = true,
+    int distance = 0,
+  }) {
+    final orderIdx = listIndex ?? math.max(0, item.index - 1);
     final key = _pageKey(pid, item.index);
     final memHit = _memCache[key];
     if (memHit != null) {
-      _putMemCache(key, memHit);
-      return Future.value(memHit);
+      return Future.value(memHit.bytes);
     }
     final existing = _inFlight[key];
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (foreground && !existing.isForeground) {
+        existing.isForeground = true;
+        _fetchGate.boost(key, priority: 0, distance: 0);
+      }
+      return existing.future;
+    }
 
     final token = _chapterCancelToken;
-    final future = _fetchSemaphore.run(() async {
-      if (!mounted || token.isCancelled || pid != _photoId) {
+    late final _InFlightPageLoad inflight;
+    final future = () async {
+      if (!mounted || token.isCancelled) {
         return Uint8List(0);
       }
-      final memReHit = _memCache[key];
-      if (memReHit != null) return memReHit;
-
       final ctrl = ref.read(hybridControllerProvider.notifier);
+      // Local disk cache check runs outside network concurrency gate.
       final cachedFile = await ctrl.getCachedPageFile(pid, item.index);
       if (cachedFile != null) {
         final bytes = await cachedFile.readAsBytes();
-        if (mounted && pid == _photoId) _putMemCache(key, bytes);
+        if (mounted &&
+            !token.isCancelled &&
+            bytes.isNotEmpty &&
+            (pid == _photoId || _nextEpisode?.photoId == pid)) {
+          _putMemCache(key, bytes, pid, orderIdx);
+        }
         return bytes;
       }
-      if (token.isCancelled || pid != _photoId) {
-        return Uint8List(0);
-      }
-      final bytes = await ctrl.activeSource.fetchChapterImageBytes(
-        item,
-        cancelToken: token,
-        fastDecode: true,
-      );
-      if (mounted && pid == _photoId && bytes.isNotEmpty) {
-        _putMemCache(key, bytes);
-      }
-      return bytes;
-    });
 
-    _inFlight[key] = future;
-    future.whenComplete(() => _inFlight.remove(key));
+      return _fetchGate.run(
+        key: key,
+        priority: inflight.isForeground ? 0 : 1,
+        distance: distance,
+        task: () async {
+          if (!mounted || token.isCancelled) {
+            return Uint8List(0);
+          }
+          final memReHit = _memCache[key];
+          if (memReHit != null) return memReHit.bytes;
+
+          if (!inflight.isForeground && !_isPageRelevant(pid, orderIdx)) {
+            if (identical(_inFlight[key], inflight)) {
+              _inFlight.remove(key);
+            }
+            return Uint8List(0);
+          }
+
+          final bytes = await ctrl.activeSource.fetchChapterImageBytes(
+            item,
+            cancelToken: token,
+            fastDecode: true,
+          );
+          if (mounted &&
+              !token.isCancelled &&
+              bytes.isNotEmpty &&
+              (pid == _photoId || _nextEpisode?.photoId == pid)) {
+            _putMemCache(key, bytes, pid, orderIdx);
+          }
+          return bytes;
+        },
+      );
+    }();
+
+    inflight = _InFlightPageLoad(future, isForeground: foreground);
+    _inFlight[key] = inflight;
+    future.whenComplete(() {
+      if (identical(_inFlight[key], inflight)) {
+        _inFlight.remove(key);
+      }
+    });
     return future;
   }
 
@@ -342,16 +503,35 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final preloadCount = ref.read(hybridControllerProvider).settings.preloadCount;
     final pid = _photoId;
     final end = math.min(_images.length - 1, anchorPage + preloadCount);
-    for (int i = anchorPage; i <= end; i++) {
-      _loadPageBytesFor(pid, _images[i]).catchError((_) => Uint8List(0));
+    _loadPageBytesFor(pid, _images[anchorPage], listIndex: anchorPage, foreground: true)
+        .catchError((_) => Uint8List(0));
+    if (_mode == MobileReaderMode.doublePage && anchorPage + 1 < _images.length) {
+      _loadPageBytesFor(pid, _images[anchorPage + 1], listIndex: anchorPage + 1, foreground: true)
+          .catchError((_) => Uint8List(0));
+    }
+    for (int i = anchorPage + 1; i <= end; i++) {
+      _loadPageBytesFor(
+        pid,
+        _images[i],
+        listIndex: i,
+        foreground: false,
+        distance: i - anchorPage,
+      ).catchError((_) => Uint8List(0));
     }
 
-    // Near end of chapter: prefetch next chapter's metadata and first 2 pages
+    // Near end of chapter: prefetch next chapter's metadata and first 3 pages
     final nextEp = _nextEpisode;
-    if (nextEp != null && anchorPage >= _images.length - 2) {
+    if (nextEp != null && anchorPage >= _images.length - 3) {
       _fetchChapterImageList(nextEp.photoId).then((nextImgs) {
-        for (int i = 0; i < math.min(2, nextImgs.length); i++) {
-          _loadPageBytesFor(nextEp.photoId, nextImgs[i]).catchError((_) => Uint8List(0));
+        if (!mounted || _photoId != pid) return;
+        for (int i = 0; i < math.min(3, nextImgs.length); i++) {
+          _loadPageBytesFor(
+            nextEp.photoId,
+            nextImgs[i],
+            listIndex: i,
+            foreground: false,
+            distance: preloadCount + i + 1,
+          ).catchError((_) => Uint8List(0));
         }
       }).catchError((_) {});
     }
@@ -652,7 +832,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 _ReaderPageImage(
                                   key: ValueKey('thumb_${_photoId}_${item.index}'),
                                   fit: BoxFit.cover,
-                                  loader: () => _loadPageBytesFor(_photoId, item),
+                                  initialBytes: _peekMemCache(_photoId, item.index),
+                                  loader: () => _loadPageBytesFor(_photoId, item, listIndex: idx, foreground: true),
                                 ),
                                 Positioned(
                                   right: 4,
@@ -993,7 +1174,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               onPointerSignal: (_) => _suppressVerticalScrollSync = false,
                               child: ListView.builder(
                                 controller: _scrollCtrl,
-                                cacheExtent: 600,
+                                cacheExtent: 900,
                                 physics: const BouncingScrollPhysics(),
                                 itemCount: _images.length + (nextEp != null ? 1 : 0),
                                 itemBuilder: (ctx, idx) {
@@ -1028,9 +1209,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     key: ValueKey('${_photoId}_${item.index}'),
                                     fit: BoxFit.fitWidth,
                                     cacheWidth: verticalCacheWidth,
+                                    initialBytes: _peekMemCache(_photoId, item.index),
                                     knownAspectRatio: _pageAspectRatios[item.index],
                                     onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
-                                    loader: () => _loadPageBytesFor(_photoId, item),
+                                    loader: () => _loadPageBytesFor(_photoId, item, listIndex: idx, foreground: true),
                                   );
                                 },
                               ),
@@ -1061,7 +1243,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                                   key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
                                                   fit: BoxFit.contain,
                                                   cacheWidth: pagedCacheWidth,
-                                                  loader: () => _loadPageBytesFor(_photoId, _images[pIdx]),
+                                                  initialBytes: _peekMemCache(_photoId, _images[pIdx].index),
+                                                  loader: () => _loadPageBytesFor(
+                                                    _photoId,
+                                                    _images[pIdx],
+                                                    listIndex: pIdx,
+                                                    foreground: true,
+                                                  ),
                                                 ),
                                               ),
                                           ],
@@ -1086,7 +1274,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                           key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
                                           fit: BoxFit.contain,
                                           cacheWidth: pagedCacheWidth,
-                                          loader: () => _loadPageBytesFor(_photoId, item),
+                                          initialBytes: _peekMemCache(_photoId, item.index),
+                                          loader: () => _loadPageBytesFor(
+                                            _photoId,
+                                            item,
+                                            listIndex: idx,
+                                            foreground: true,
+                                          ),
                                         ),
                                       ),
                                     );
@@ -1488,6 +1682,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
 class _ReaderPageImage extends StatefulWidget {
   final Future<Uint8List> Function() loader;
+  final Uint8List? initialBytes;
   final BoxFit fit;
   final int? cacheWidth;
   final double? knownAspectRatio;
@@ -1496,6 +1691,7 @@ class _ReaderPageImage extends StatefulWidget {
   const _ReaderPageImage({
     super.key,
     required this.loader,
+    this.initialBytes,
     this.fit = BoxFit.fitWidth,
     this.cacheWidth,
     this.knownAspectRatio,
@@ -1507,26 +1703,68 @@ class _ReaderPageImage extends StatefulWidget {
 }
 
 class _ReaderPageImageState extends State<_ReaderPageImage> {
-  late Future<Uint8List> _future;
+  Uint8List? _resolvedBytes;
+  Future<Uint8List>? _future;
   bool _reportedAspect = false;
 
   @override
   void initState() {
     super.initState();
-    _future = widget.loader();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ReaderPageImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.loader != widget.loader && oldWidget.key != widget.key) {
-      _reportedAspect = false;
+    final init = widget.initialBytes;
+    if (init != null && init.isNotEmpty) {
+      _resolvedBytes = init;
+    } else {
       _future = widget.loader();
     }
   }
 
   @override
+  void didUpdateWidget(covariant _ReaderPageImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.key != widget.key) {
+      _reportedAspect = false;
+      final init = widget.initialBytes;
+      if (init != null && init.isNotEmpty) {
+        _resolvedBytes = init;
+        _future = null;
+      } else {
+        _resolvedBytes = null;
+        _future = widget.loader();
+      }
+    } else if (_resolvedBytes == null &&
+        widget.initialBytes != null &&
+        widget.initialBytes!.isNotEmpty) {
+      _resolvedBytes = widget.initialBytes;
+      _future = null;
+    }
+  }
+
+  Widget _buildImage(Uint8List bytes) {
+    if (!_reportedAspect && widget.onAspectRatio != null && widget.knownAspectRatio == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _reportedAspect) return;
+        final sz = context.size;
+        if (sz != null && sz.width > 0 && sz.height > 0) {
+          _reportedAspect = true;
+          widget.onAspectRatio?.call(sz.width / sz.height);
+        }
+      });
+    }
+    return Image.memory(
+      bytes,
+      fit: widget.fit,
+      width: widget.fit == BoxFit.fitWidth ? double.infinity : null,
+      cacheWidth: widget.cacheWidth,
+      gaplessPlayback: true,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final direct = _resolvedBytes;
+    if (direct != null && direct.isNotEmpty) {
+      return _buildImage(direct);
+    }
     return FutureBuilder<Uint8List>(
       future: _future,
       builder: (ctx, snap) {
@@ -1548,29 +1786,16 @@ class _ReaderPageImageState extends State<_ReaderPageImage> {
             height: 260,
             child: Center(
               child: CupertinoButton(
-                onPressed: () => setState(() => _future = widget.loader()),
+                onPressed: () => setState(() {
+                  _resolvedBytes = null;
+                  _future = widget.loader();
+                }),
                 child: const Text('加载失败，点击重试'),
               ),
             ),
           );
         }
-        if (!_reportedAspect && widget.onAspectRatio != null && widget.knownAspectRatio == null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || _reportedAspect) return;
-            final sz = context.size;
-            if (sz != null && sz.width > 0 && sz.height > 0) {
-              _reportedAspect = true;
-              widget.onAspectRatio?.call(sz.width / sz.height);
-            }
-          });
-        }
-        return Image.memory(
-          snap.data!,
-          fit: widget.fit,
-          width: widget.fit == BoxFit.fitWidth ? double.infinity : null,
-          cacheWidth: widget.cacheWidth,
-          gaplessPlayback: true,
-        );
+        return _buildImage(snap.data!);
       },
     );
   }

@@ -337,6 +337,29 @@ class PagedComicsResult {
   });
 }
 
+class PromoteSection {
+  final String id;
+  final String title;
+  final String slug;
+  final String type;
+  final String filterVal;
+  final List<ComicSummary> albums;
+
+  const PromoteSection({
+    this.id = '',
+    required this.title,
+    this.slug = '',
+    this.type = '',
+    this.filterVal = '',
+    this.albums = const [],
+  });
+
+  bool get supportsMore =>
+      (type == 'promote' && id.isNotEmpty) ||
+      (type == 'category_id' && (slug.isNotEmpty || filterVal.isNotEmpty)) ||
+      (type == 'not_in_category_id' && (slug.isNotEmpty || title.isNotEmpty));
+}
+
 class DailyDayStatus {
   final int day;
   final String label;

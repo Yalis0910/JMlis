@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import csv
 import html
 import io
@@ -116,8 +117,10 @@ def _format_page_albums(page_obj) -> Dict[str, Any]:
             "tags": info.get("tags", []) or [],
             "cover_url": _cover_proxy_url(aid_str),
         }
-        if isinstance(info.get("category"), dict):
-            item["category"] = info["category"].get("title", "")
+        cat_val = info.get("category")
+        cat_title = str((cat_val.get("title") if isinstance(cat_val, dict) else cat_val) or "").strip()
+        if cat_title:
+            item["category"] = cat_title
         for key in ("update_date", "views", "likes", "page_count"):
             if info.get(key) not in (None, ""):
                 item[key] = info[key]
@@ -145,7 +148,7 @@ def _normalize_raw_album_list(items: Any) -> List[Dict[str, Any]]:
         if isinstance(author_val, list):
             author_val = ", ".join(str(x) for x in author_val)
         cat = it.get("category")
-        cat_title = cat.get("title", "") if isinstance(cat, dict) else str(cat or "")
+        cat_title = str((cat.get("title") if isinstance(cat, dict) else cat) or "").strip()
         out.append(
             {
                 "album_id": aid,
@@ -174,7 +177,51 @@ class JMProtocolAdapter:
         self._profile: Dict[str, Any] = {}
         self._paged_cache: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
         self._paged_cache_ttl: float = 60.0
+        self._meta_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+        self._meta_cache_max: int = 256
         self._restore_session()
+
+    def _ensure_meta_cache(self) -> "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]":
+        cache = getattr(self, "_meta_cache", None)
+        if cache is None:
+            cache = OrderedDict()
+            self._meta_cache = cache
+        return cache
+
+    def _meta_get(self, key: Tuple[Any, ...]) -> Optional[Dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            cache = self._ensure_meta_cache()
+            hit = cache.get(key)
+            if not hit:
+                return None
+            exp, data = hit
+            if now >= exp:
+                cache.pop(key, None)
+                return None
+            cache.move_to_end(key)
+            return data
+
+    def _meta_set(self, key: Tuple[Any, ...], data: Dict[str, Any], ttl: float) -> Dict[str, Any]:
+        exp = time.monotonic() + ttl
+        max_items = getattr(self, "_meta_cache_max", 256)
+        with self._lock:
+            cache = self._ensure_meta_cache()
+            cache[key] = (exp, data)
+            cache.move_to_end(key)
+            while len(cache) > max_items:
+                cache.popitem(last=False)
+        return data
+
+    def _meta_invalidate(self, key: Optional[Tuple[Any, ...]] = None) -> None:
+        with self._lock:
+            cache = getattr(self, "_meta_cache", None)
+            if cache is None:
+                return
+            if key is None:
+                cache.clear()
+            else:
+                cache.pop(key, None)
 
     def _build_option(self, impl: Optional[str] = None, cookies: Optional[Dict[str, str]] = None) -> JmOption:
         option = config_manager.load_jm_option()
@@ -187,6 +234,8 @@ class JMProtocolAdapter:
     def reset_clients(self) -> None:
         with self._lock:
             self._anon_clients.clear()
+            self._paged_cache.clear()
+            self._meta_cache.clear()
 
     def get_client(self, impl: Optional[str] = None, prefer_auth: bool = True):
         with self._lock:
@@ -247,6 +296,8 @@ class JMProtocolAdapter:
             self._password_enc = encrypt_secret(password)
             self._login_time = time.time()
             self._profile = profile
+            self._paged_cache.clear()
+            self._meta_cache.clear()
             self._save_session()
             return self.get_user_status()
 
@@ -258,6 +309,8 @@ class JMProtocolAdapter:
             self._password_enc = ""
             self._login_time = 0.0
             self._profile = {}
+            self._paged_cache.clear()
+            self._meta_cache.clear()
             if config_manager.session_path.exists():
                 config_manager.session_path.unlink(missing_ok=True)
 
@@ -337,6 +390,10 @@ class JMProtocolAdapter:
     # ---------- 发现 / 首页 / 每周必看 / 排行 / 分类 ----------
 
     def get_promote(self, page: int = 1) -> Dict[str, Any]:
+        cache_key = ("promote", page)
+        cached = self._meta_get(cache_key)
+        if cached is not None:
+            return cached
         client = self.get_api_client()
         resp = client.req_api("/promote", params={"page": page})
         raw = resp.res_data
@@ -351,16 +408,57 @@ class JMProtocolAdapter:
                         "title": str(sec.get("title", "")),
                         "slug": str(sec.get("slug", "")),
                         "type": str(sec.get("type", "")),
+                        "filter_val": str(sec.get("filter_val") or ""),
                         "albums": _normalize_raw_album_list(sec.get("content")),
                     }
                 )
-        return {"sections": sections}
+        return self._meta_set(cache_key, {"sections": sections}, ttl=120.0)
+
+    def get_promote_list(self, promote_id: str, page: int = 1) -> Dict[str, Any]:
+        client = self.get_api_client()
+        resp = client.req_api("/promote_list", params={"id": promote_id, "page": page})
+        data = resp.res_data if isinstance(resp.res_data, dict) else {}
+        albums = _normalize_raw_album_list(data.get("list"))
+        raw_total = int(data.get("total") or 0)
+        page_size = 27
+        if not albums:
+            page_count = max(1, page)
+        elif len(albums) < page_size:
+            page_count = page
+        elif raw_total > page_size:
+            # 上游 /promote_list 的 total 包含首屏约 27~30 条，分页列表实际为 total - 27 条
+            page_count = max(page + 1, math.ceil((raw_total - page_size) / page_size))
+        elif raw_total > 0:
+            page_count = max(page, math.ceil(raw_total / page_size))
+        else:
+            page_count = page + 1
+        total = max(raw_total, (page - 1) * page_size + len(albums))
+        return {
+            "albums": albums,
+            "total": total,
+            "page": page,
+            "page_count": page_count,
+            "page_size": page_size,
+        }
 
     def get_latest(self, page: int = 1) -> Dict[str, Any]:
+        cache_key = ("latest", page)
+        cached = self._meta_get(cache_key)
+        if cached is not None:
+            return cached
         client = self.get_api_client()
         resp = client.req_api("/latest", params={"page": page})
         albums = _normalize_raw_album_list(resp.res_data)
-        return {"albums": albums, "page": page}
+        return self._meta_set(
+            cache_key,
+            {
+                "albums": albums,
+                "page": page,
+                "page_size": len(albums) or 80,
+                "has_next": len(albums) >= 40,
+            },
+            ttl=120.0,
+        )
 
     def get_week_categories(self) -> Dict[str, Any]:
         client = self.get_api_client()
@@ -403,6 +501,10 @@ class JMProtocolAdapter:
         }
 
     def get_categories_meta(self) -> Dict[str, Any]:
+        cache_key = ("categories_meta",)
+        cached = self._meta_get(cache_key)
+        if cached is not None:
+            return cached
         client = self.get_api_client()
         resp = client.req_api("/categories")
         data = resp.res_data if isinstance(resp.res_data, dict) else {}
@@ -444,11 +546,15 @@ class JMProtocolAdapter:
             if c.get("type") == "search":
                 continue
             raw_cats.append(c)
-        return {
-            "categories": raw_cats,
-            "blocks": data.get("blocks", []),
-            "sub_categories": sub_categories,
-        }
+        return self._meta_set(
+            ("categories_meta",),
+            {
+                "categories": raw_cats,
+                "blocks": data.get("blocks", []),
+                "sub_categories": sub_categories,
+            },
+            ttl=1800.0,
+        )
 
     def _fetch_virtual_paged(
         self,
@@ -680,6 +786,11 @@ class JMProtocolAdapter:
     # ---------- 漫画详情 / 章节 / 评论 ----------
 
     def get_album_detail(self, album_id: str) -> Dict[str, Any]:
+        impl = config_manager.get_settings().client_impl or "api"
+        cache_key = ("album", str(album_id), self._username or "", impl)
+        cached = self._meta_get(cache_key)
+        if cached is not None:
+            return cached
         client = self.get_client()
         album = client.get_album_detail(album_id)
         episodes = [
@@ -691,28 +802,37 @@ class JMProtocolAdapter:
             for pid, pindex, pname in album.episode_list
         ]
         related = _normalize_raw_album_list(getattr(album, "related_list", None))
-        return {
-            "album_id": str(album.album_id),
-            "title": album.name,
-            "authors": album.authors,
-            "tags": album.tags,
-            "actors": album.actors,
-            "works": album.works,
-            "description": clean_html_text(album.description),
-            "page_count": album.page_count,
-            "views": album.views,
-            "likes": album.likes,
-            "comment_count": album.comment_count,
-            "pub_date": album.pub_date,
-            "update_date": album.update_date,
-            "episodes": episodes,
-            "related": related,
-            "cover_url": _cover_proxy_url(str(album.album_id)),
-            "is_favorite": bool(getattr(album, "is_favorite", False)),
-            "liked": bool(getattr(album, "liked", False)),
-        }
+        return self._meta_set(
+            cache_key,
+            {
+                "album_id": str(album.album_id),
+                "title": album.name,
+                "authors": album.authors,
+                "tags": album.tags,
+                "actors": album.actors,
+                "works": album.works,
+                "description": clean_html_text(album.description),
+                "page_count": album.page_count,
+                "views": album.views,
+                "likes": album.likes,
+                "comment_count": album.comment_count,
+                "pub_date": album.pub_date,
+                "update_date": album.update_date,
+                "episodes": episodes,
+                "related": related,
+                "cover_url": _cover_proxy_url(str(album.album_id)),
+                "is_favorite": bool(getattr(album, "is_favorite", False)),
+                "liked": bool(getattr(album, "liked", False)),
+            },
+            ttl=180.0,
+        )
 
     def get_photo_detail(self, photo_id: str) -> Dict[str, Any]:
+        impl = config_manager.get_settings().client_impl or "api"
+        cache_key = ("photo", str(photo_id), impl)
+        cached = self._meta_get(cache_key)
+        if cached is not None:
+            return cached
         client = self.get_client()
         photo = client.get_photo_detail(photo_id, fetch_album=False, fetch_scramble_id=True)
         scramble_id = getattr(photo, "scramble_id", None) or ""
@@ -733,15 +853,19 @@ class JMProtocolAdapter:
                 }
             )
 
-        return {
-            "photo_id": str(photo.photo_id),
-            "album_id": str(photo.album_id),
-            "name": photo.name,
-            "sort": photo.sort,
-            "scramble_id": str(scramble_id),
-            "image_count": len(photo),
-            "images": images,
-        }
+        return self._meta_set(
+            cache_key,
+            {
+                "photo_id": str(photo.photo_id),
+                "album_id": str(photo.album_id),
+                "name": photo.name,
+                "sort": photo.sort,
+                "scramble_id": str(scramble_id),
+                "image_count": len(photo),
+                "images": images,
+            },
+            ttl=300.0,
+        )
 
     def get_comments(self, album_id: str, page: int = 1) -> Dict[str, Any]:
         client = self.get_api_client()
@@ -847,6 +971,8 @@ class JMProtocolAdapter:
             status="true" if spoiler else "false",
             comment_id=comment_id,
         )
+        impl = config_manager.get_settings().client_impl or "api"
+        self._meta_invalidate(("album", str(album_id), self._username or "", impl))
         return resp.json()
 
     # ---------- 收藏管理 ----------
@@ -979,7 +1105,23 @@ class JMProtocolAdapter:
         ]
         return formatted
 
+    def _invalidate_album_cache(self, album_id: str) -> None:
+        aid = str(album_id)
+        with self._lock:
+            cache = getattr(self, "_meta_cache", None)
+            if not cache:
+                return
+            keys = [k for k in cache if len(k) >= 2 and k[0] == "album" and k[1] == aid]
+            for k in keys:
+                cache.pop(k, None)
+
     def add_favorite(self, album_id: str, folder_id: str = "0") -> None:
+        try:
+            self._add_favorite_inner(album_id, folder_id)
+        finally:
+            self._invalidate_album_cache(album_id)
+
+    def _add_favorite_inner(self, album_id: str, folder_id: str = "0") -> None:
         if self._user_impl == "api":
             client = self._require_auth_client()
             if hasattr(client, "req_api"):
@@ -1034,6 +1176,7 @@ class JMProtocolAdapter:
                 client.remove_favorite_album(album_id=album_id)
 
         self._run_with_auth_retry(_do)
+        self._invalidate_album_cache(album_id)
 
     def get_daily_info(self) -> Dict[str, Any]:
         client = self._require_auth_client()

@@ -99,15 +99,32 @@ class LanServerSource implements ComicDataSource {
   }
 
   @override
-  Future<List<({String title, List<ComicSummary> albums})>> getPromoteSections() async {
+  Future<List<PromoteSection>> getPromoteSections() async {
     final resp = await _dio.get('/api/v2/discovery/promote');
     final sections = (resp.data['data']['sections'] as List?) ?? const [];
-    return sections.map((s) {
+    return sections.whereType<Map>().map((raw) {
+      final s = Map<String, dynamic>.from(raw);
       final albums = ((s['albums'] as List?) ?? const [])
           .map((a) => _parseSummary(Map<String, dynamic>.from(a)))
           .toList();
-      return (title: '${s['title'] ?? '推荐'}', albums: albums);
+      return PromoteSection(
+        id: '${s['id'] ?? ''}'.trim(),
+        title: '${s['title'] ?? '推荐'}',
+        slug: '${s['slug'] ?? ''}'.trim(),
+        type: '${s['type'] ?? ''}'.trim(),
+        filterVal: '${s['filter_val'] ?? ''}'.trim(),
+        albums: albums,
+      );
     }).toList();
+  }
+
+  @override
+  Future<PagedComicsResult> getPromoteList(String promoteId, {int page = 1}) async {
+    final resp = await _dio.get(
+      '/api/v2/discovery/promote/${Uri.encodeComponent(promoteId)}',
+      queryParameters: {'page': page},
+    );
+    return _parsePagedComics(Map<String, dynamic>.from(resp.data['data'] ?? const {}));
   }
 
   @override

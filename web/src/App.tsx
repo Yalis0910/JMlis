@@ -6,6 +6,7 @@ import { useAppStore } from './stores/useAppStore';
 import { LiquidLayout } from './components/liquid/LiquidLayout';
 import { PinLockScreen } from './components/liquid/PinLockScreen';
 import { HomePage } from './features/home/HomePage';
+import { SectionListPage } from './features/home/SectionListPage';
 import { ExplorePage } from './features/explore/ExplorePage';
 import { SearchPage } from './features/search/SearchPage';
 import { AlbumDetailPage } from './features/album/AlbumDetailPage';
@@ -81,6 +82,7 @@ function AppShell() {
     <Routes>
       <Route element={<LiquidLayout />}>
         <Route path="/" element={<HomePage />} />
+        <Route path="/section" element={<SectionListPage />} />
         <Route path="/explore" element={<ExplorePage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/album/:id" element={<AlbumDetailPage />} />

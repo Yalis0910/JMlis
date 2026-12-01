@@ -4,6 +4,7 @@ import { persist } from 'zustand/middleware';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ReaderMode = 'vertical' | 'single-ltr' | 'single-rtl' | 'double';
 export type CoverPrivacyMode = 'show' | 'blur' | 'hide';
+export type ReaderBackdropMode = 'obsidian' | 'black' | 'paper';
 
 interface ToastState {
   id: number;
@@ -35,6 +36,15 @@ interface AppStore {
   setReaderBrightness: (v: number) => void;
   pageGap: number;
   setPageGap: (px: number) => void;
+  readerBg: ReaderBackdropMode;
+  setReaderBg: (bg: ReaderBackdropMode) => void;
+  autoScrollSpeed: number;
+  setAutoScrollSpeed: (pxPerSec: number) => void;
+  downloadNotifications: boolean;
+  setDownloadNotifications: (v: boolean) => void;
+  blockedTags: string[];
+  addBlockedTag: (tag: string) => void;
+  removeBlockedTag: (tag: string) => void;
 
   recentSearches: string[];
   addRecentSearch: (q: string) => void;
@@ -81,6 +91,21 @@ export const useAppStore = create<AppStore>()(
         set({ readerBrightness: Math.max(40, Math.min(100, readerBrightness)) }),
       pageGap: 8,
       setPageGap: (pageGap) => set({ pageGap }),
+      readerBg: 'obsidian',
+      setReaderBg: (readerBg) => set({ readerBg }),
+      autoScrollSpeed: 40,
+      setAutoScrollSpeed: (autoScrollSpeed) =>
+        set({ autoScrollSpeed: Math.max(10, Math.min(180, autoScrollSpeed)) }),
+      downloadNotifications: false,
+      setDownloadNotifications: (downloadNotifications) => set({ downloadNotifications }),
+      blockedTags: [],
+      addBlockedTag: (tag) => {
+        const clean = tag.trim();
+        if (!clean) return;
+        const exists = get().blockedTags.some((t) => t.toLowerCase() === clean.toLowerCase());
+        if (!exists) set({ blockedTags: [...get().blockedTags, clean] });
+      },
+      removeBlockedTag: (tag) => set({ blockedTags: get().blockedTags.filter((t) => t !== tag) }),
 
       recentSearches: [],
       addRecentSearch: (q) => {
@@ -126,6 +151,10 @@ export const useAppStore = create<AppStore>()(
         doublePageCoverOffset: state.doublePageCoverOffset,
         readerBrightness: state.readerBrightness,
         pageGap: state.pageGap,
+        readerBg: state.readerBg,
+        autoScrollSpeed: state.autoScrollSpeed,
+        downloadNotifications: state.downloadNotifications,
+        blockedTags: state.blockedTags,
         recentSearches: state.recentSearches,
         quickTags: state.quickTags,
       }),

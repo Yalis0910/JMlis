@@ -609,3 +609,219 @@ def test_jm_adapter_api_favorite_with_fid_and_move():
         {"aid": "1493425", "fid": "3865348"},
         {"aid": "1493425", "fid": "3865348"},
     ]
+
+
+def test_discovery_promote_list_and_latest_pagination(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+
+    sample_list = [
+        {"id": str(100000 + i), "name": f"Series {i}", "author": "Auth", "category": {"title": "韩漫"}}
+        for i in range(27)
+    ]
+
+    class FakePromoteClient:
+        def req_api(self, path, params=None):
+            if path == "/promote_list":
+                assert params["id"] == "26"
+                if params["page"] == 1:
+                    return SimpleNamespace(res_data={"total": "130", "list": sample_list})
+                if params["page"] == 4:
+                    return SimpleNamespace(res_data={"total": "130", "list": sample_list[:22]})
+                return SimpleNamespace(res_data={"total": "130", "list": []})
+            if path == "/latest":
+                return SimpleNamespace(res_data=sample_list + sample_list[:20])
+            raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(jm_adapter, "get_api_client", lambda: FakePromoteClient())
+
+    with TestClient(main_mod.app) as client:
+        r1 = client.get("/api/v2/discovery/promote/26?page=1")
+        assert r1.status_code == 200
+        d1 = r1.json()["data"]
+        assert len(d1["albums"]) == 27
+        assert d1["total"] == 130
+        assert d1["page_count"] == 4
+        assert d1["page_size"] == 27
+
+        r4 = client.get("/api/v2/discovery/promote/26?page=4")
+        assert r4.status_code == 200
+        d4 = r4.json()["data"]
+        assert len(d4["albums"]) == 22
+        assert d4["page_count"] == 4
+
+        rl = client.get("/api/v2/discovery/latest?page=2")
+        assert rl.status_code == 200
+        dl = rl.json()["data"]
+        assert dl["page"] == 2
+        assert len(dl["albums"]) == 47
+        assert dl["has_next"] is True
+
+
+def test_album_category_normalization():
+    from types import SimpleNamespace
+    from app.services.jm_adapter import _format_page_albums, _normalize_raw_album_list
+
+    normalized = _normalize_raw_album_list(
+        [
+            {"id": "1", "name": "A", "category": {"id": "1", "title": "同人"}},
+            {"id": "2", "name": "B", "category": {"id": None, "title": None}},
+            {"id": "3", "name": "C", "category": " 韓漫 "},
+        ]
+    )
+    assert [x["category"] for x in normalized] == ["同人", "", "韓漫"]
+
+    fake_page = SimpleNamespace(
+        content=[
+            ("10", {"name": "X", "category": {"id": "2", "title": "單本"}}),
+            ("11", {"name": "Y", "category": {"id": None, "title": None}}),
+        ],
+        total=2,
+        page_count=1,
+        page_size=20,
+    )
+    formatted = _format_page_albums(fake_page)
+    assert formatted["albums"][0]["category"] == "單本"
+    assert formatted["albums"][1].get("category", "") == ""
+
+
+def test_tracked_scrape_cbz_backup_and_network_info(tmp_path: Path, monkeypatch):
+    import json
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    dl_dir = Path(config_manager.get_settings().download_dir)
+    folder_comic = dl_dir / "Raw Local 888999"
+    folder_comic.mkdir(parents=True, exist_ok=True)
+    (folder_comic / "001.png").write_bytes(_make_png_bytes((20, 200, 120)))
+
+    chapter_count_box = {"count": 1}
+
+    def fake_album_detail(album_id: str):
+        eps = [
+            {"photo_id": str(1000 + i), "index": i + 1, "name": f"Ep {i + 1}"}
+            for i in range(chapter_count_box["count"])
+        ]
+        return {
+            "album_id": str(album_id),
+            "title": "Scraped Comic Title",
+            "authors": ["AuthorX"],
+            "tags": ["全彩", "汉化"],
+            "actors": [],
+            "works": [],
+            "description": "desc",
+            "page_count": 20,
+            "views": "100",
+            "likes": "10",
+            "comment_count": 0,
+            "pub_date": "",
+            "update_date": "",
+            "episodes": eps,
+            "related": [],
+            "cover_url": f"/api/v2/media/cover/{album_id}",
+            "is_favorite": False,
+        }
+
+    monkeypatch.setattr(jm_adapter, "get_album_detail", fake_album_detail)
+
+    with TestClient(main_mod.app) as client:
+        # 1. 本地刮削 + 手动编辑 + CBZ 导出
+        r_scrape = client.post("/api/v2/library/888999/scrape", json={})
+        assert r_scrape.status_code == 200
+        assert r_scrape.json()["data"]["title"] == "Scraped Comic Title"
+        assert (folder_comic / ".jmlis-meta.json").is_file()
+
+        r_meta = client.patch(
+            "/api/v2/library/888999/meta",
+            json={"title": "Edited Title", "author": "AuthorY", "tags": ["自定义"]},
+        )
+        assert r_meta.status_code == 200
+        assert r_meta.json()["data"]["title"] == "Edited Title"
+
+        r_cbz = client.get("/api/v2/library/888999/export?format=cbz")
+        assert r_cbz.status_code == 200
+        assert ".cbz" in r_cbz.headers.get("content-disposition", "")
+
+        # 2. 追漫更新检测与 ack
+        r_track = client.post(
+            "/api/v2/sync/tracked",
+            json={"album_id": "888999", "title": "Tracked", "known_chapter_count": 1, "latest_photo_id": "1000"},
+        )
+        assert r_track.status_code == 200
+        chapter_count_box["count"] = 2
+        r_chk = client.post("/api/v2/sync/tracked/check")
+        assert r_chk.status_code == 200
+        assert r_chk.json()["data"]["updates"] == 1
+        r_ack = client.post("/api/v2/sync/tracked/888999/ack?known_chapter_count=2&latest_photo_id=1001")
+        assert r_ack.status_code == 200
+        assert r_ack.json()["data"]["has_update"] == 0
+
+        # 3. 网络配对信息 & 备份恢复往返
+        r_net = client.get("/api/v2/system/network-info")
+        assert r_net.status_code == 200
+        assert r_net.json()["data"]["pairing_uri"].startswith("jmlis://connect?")
+
+        client.put(
+            "/api/v2/sync/bookmarks",
+            json={
+                "album_id": "888999",
+                "photo_id": "1000",
+                "page_index": 3,
+                "note": "名场面",
+            },
+        )
+        r_bak = client.get("/api/v2/sync/backup")
+        assert r_bak.status_code == 200
+        bak = r_bak.json()["data"]
+        assert len(bak["bookmarks"]) >= 1
+        assert bak["bookmarks"][0]["note"] == "名场面"
+
+        r_res = client.post("/api/v2/sync/restore", json=bak)
+        assert r_res.status_code == 200
+        assert r_res.json()["data"]["imported_bookmarks"] >= 1
+
+
+def test_download_dedup_and_batch(tmp_path: Path, monkeypatch):
+    import asyncio
+    from app.core.config import config_manager
+    from app.db.database import db
+    from app.services.download_service import DownloadManager
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    config_manager.update_settings({"max_concurrent_downloads": 1})
+
+    async def _run():
+        await db.init()
+        mgr = DownloadManager()
+        mgr._loop = asyncio.get_running_loop()
+        gate = __import__("threading").Event()
+
+        def fake_worker(task_id, album_id, download_type, photo_id):
+            gate.wait(timeout=2.0)
+
+        monkeypatch.setattr(mgr, "_worker_run", fake_worker)
+
+        t1 = await mgr.start_download("200001", "folder")
+        t1_dup = await mgr.start_download("200001", "folder")
+        assert t1["task_id"] == t1_dup["task_id"]
+        assert t1_dup.get("_deduplicated") is True
+
+        batch = await mgr.start_batch_download(
+            [
+                {"album_id": "200002", "photo_id": "2000021"},
+                {"album_id": "200002", "photo_id": "2000022"},
+            ],
+            default_download_type="zip",
+        )
+        assert len(batch) == 2
+        assert batch[0]["download_type"] == "zip"
+        gate.set()
+        await asyncio.sleep(0.15)
+
+    asyncio.run(_run())

@@ -134,7 +134,11 @@ export function generateOpticalDisplacementMap({
 
   const key = `${w}x${h}_r${effRadius}_b${effBezel}_s${effScale}`;
   const existing = mapCache.get(key);
-  if (existing) return existing;
+  if (existing) {
+    mapCache.delete(key);
+    mapCache.set(key, existing);
+    return existing;
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -146,12 +150,23 @@ export function generateOpticalDisplacementMap({
   const data = img.data;
   const halfW = w / 2;
   const halfH = h / 2;
+  const flatXLimit = Math.max(0, halfW - effBezel);
+  const flatYLimit = Math.max(0, halfH - effBezel);
 
   for (let py = 0; py < h; py++) {
     const y = py + 0.5 - halfH;
+    const inFlatY = Math.abs(y) < flatYLimit;
     for (let px = 0; px < w; px++) {
       const x = px + 0.5 - halfW;
       const idx = (py * w + px) * 4;
+
+      if (inFlatY && Math.abs(x) < flatXLimit) {
+        data[idx] = 128;
+        data[idx + 1] = 128;
+        data[idx + 2] = 128;
+        data[idx + 3] = 255;
+        continue;
+      }
 
       const { distFromEdge, nx, ny } = roundedRectInteriorNormal(x, y, halfW, halfH, effRadius);
 
@@ -179,7 +194,7 @@ export function generateOpticalDisplacementMap({
     height: h,
   };
 
-  if (mapCache.size > 60) {
+  if (mapCache.size >= 120) {
     const firstKey = mapCache.keys().next().value;
     if (firstKey) mapCache.delete(firstKey);
   }

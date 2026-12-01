@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, RotateCcw, Trash2, XCircle } from 'lucide-react';
+import { Bell, BellOff, Download, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { api, type DownloadTask } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { CoverImage } from '../../components/liquid/CoverImage';
@@ -26,7 +26,7 @@ const FORMAT_OPTIONS: { value: DownloadTask['download_type']; label: string }[] 
 export function DownloadsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { showToast } = useAppStore();
+  const { showToast, downloadNotifications, setDownloadNotifications } = useAppStore();
   const [albumId, setAlbumId] = useState('');
   const [photoId, setPhotoId] = useState('');
   const [fmt, setFmt] = useState<DownloadTask['download_type']>('folder');
@@ -37,15 +37,48 @@ export function DownloadsPage() {
   });
 
   const createMutation = useMutation({
-    mutationFn: () => api.createDownload(albumId.trim(), fmt, photoId.trim() || undefined),
-    onSuccess: (t) => {
+    mutationFn: async () => {
+      const ids = albumId
+        .split(/[\s,，;；]+/)
+        .map((s) => s.trim().replace(/^jm/i, ''))
+        .filter(Boolean);
+      if (ids.length > 1) {
+        const created = await api.createBatchDownload(
+          ids.map((aid) => ({ album_id: aid, download_type: fmt })),
+          fmt
+        );
+        return { batch: true, count: created.length, taskId: created[0]?.task_id || '' };
+      }
+      const single = await api.createDownload(ids[0] || albumId.trim(), fmt, photoId.trim() || undefined);
+      return { batch: false, count: 1, taskId: single.task_id };
+    },
+    onSuccess: (res) => {
       setAlbumId('');
       setPhotoId('');
-      showToast(`已创建任务 #${t.task_id}`, 'success');
+      showToast(res.batch ? `已批量入队 ${res.count} 个任务` : `已创建任务 #${res.taskId}`, 'success');
       queryClient.invalidateQueries({ queryKey: ['downloads'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
   });
+
+  const toggleNotifications = async () => {
+    if (downloadNotifications) {
+      setDownloadNotifications(false);
+      showToast('已关闭下载完成桌面通知');
+      return;
+    }
+    if (typeof Notification === 'undefined') {
+      showToast('当前浏览器不支持桌面通知', 'error');
+      return;
+    }
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if (perm === 'granted') {
+      setDownloadNotifications(true);
+      showToast('已开启下载完成桌面通知', 'success');
+    } else {
+      showToast('未授予浏览器通知权限', 'error');
+    }
+  };
 
   const retryMutation = useMutation({
     mutationFn: (taskId: string) => api.retryDownload(taskId),
@@ -75,18 +108,33 @@ export function DownloadsPage() {
             下载队列
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => clearMutation.mutate()}
-          className="min-h-[40px] px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile liquid-focus-ring"
-          style={{
-            backgroundColor: 'var(--liquid-solid)',
-            border: '1px solid var(--liquid-separator)',
-            color: 'var(--liquid-accent)',
-          }}
-        >
-          清除已完成
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleNotifications}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile liquid-focus-ring"
+            style={{
+              backgroundColor: downloadNotifications ? 'var(--liquid-focus-soft)' : 'var(--liquid-solid)',
+              border: '1px solid var(--liquid-separator)',
+              color: 'var(--liquid-accent)',
+            }}
+          >
+            {downloadNotifications ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+            {downloadNotifications ? '通知已开' : '完成通知'}
+          </button>
+          <button
+            type="button"
+            onClick={() => clearMutation.mutate()}
+            className="min-h-[40px] px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile liquid-focus-ring"
+            style={{
+              backgroundColor: 'var(--liquid-solid)',
+              border: '1px solid var(--liquid-separator)',
+              color: 'var(--liquid-accent)',
+            }}
+          >
+            清除已完成
+          </button>
+        </div>
       </div>
 
       {/* 快速创建下载任务 */}
@@ -102,7 +150,7 @@ export function DownloadsPage() {
             type="text"
             value={albumId}
             onChange={(e) => setAlbumId(e.target.value)}
-            placeholder="输入漫画 JM ID..."
+            placeholder="输入 JM ID（支持逗号/空格批量多个）..."
             className="flex-1 min-w-[160px] min-h-[42px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
             style={{
               backgroundColor: 'var(--liquid-solid)',
