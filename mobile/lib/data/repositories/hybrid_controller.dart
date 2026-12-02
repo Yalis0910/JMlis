@@ -91,10 +91,29 @@ class HybridSettings {
       );
 }
 
+class LanProbeResult {
+  final bool lanReachable;
+  final bool pinAuthFailed;
+  final int latencyMs;
+  final String matchedUrl;
+  final String message;
+
+  const LanProbeResult({
+    required this.lanReachable,
+    this.pinAuthFailed = false,
+    this.latencyMs = 0,
+    this.matchedUrl = '',
+    required this.message,
+  });
+}
+
 class HybridState {
   final HybridSettings settings;
   final ActiveMode activeMode;
   final bool probing;
+  final int? lanLatencyMs;
+  final String? connectedServerUrl;
+  final bool pinAuthRequired;
   final bool checkingUpdate;
   final AppReleaseInfo? latestRelease;
   final List<HistoryRecord> history;
@@ -109,6 +128,9 @@ class HybridState {
     required this.settings,
     required this.activeMode,
     this.probing = false,
+    this.lanLatencyMs,
+    this.connectedServerUrl,
+    this.pinAuthRequired = false,
     this.checkingUpdate = false,
     this.latestRelease,
     this.history = const [],
@@ -124,6 +146,10 @@ class HybridState {
     HybridSettings? settings,
     ActiveMode? activeMode,
     bool? probing,
+    int? lanLatencyMs,
+    String? connectedServerUrl,
+    bool clearLanTelemetry = false,
+    bool? pinAuthRequired,
     bool? checkingUpdate,
     AppReleaseInfo? latestRelease,
     bool clearLatestRelease = false,
@@ -139,6 +165,9 @@ class HybridState {
         settings: settings ?? this.settings,
         activeMode: activeMode ?? this.activeMode,
         probing: probing ?? this.probing,
+        lanLatencyMs: clearLanTelemetry ? null : (lanLatencyMs ?? this.lanLatencyMs),
+        connectedServerUrl: clearLanTelemetry ? null : (connectedServerUrl ?? this.connectedServerUrl),
+        pinAuthRequired: pinAuthRequired ?? this.pinAuthRequired,
         checkingUpdate: checkingUpdate ?? this.checkingUpdate,
         latestRelease: clearLatestRelease ? null : (latestRelease ?? this.latestRelease),
         history: history ?? this.history,
@@ -340,42 +369,177 @@ class HybridController extends StateNotifier<HybridState> {
     }
   }
 
-  Future<({bool lanReachable, int latencyMs, String message})> probeAndSwitch() async {
-    final pref = state.settings.preference;
-    if (pref == ConnectionPreference.directOnly) {
-      state = state.copyWith(activeMode: ActiveMode.directJm, probing: false);
-      await refreshAccount();
-      return (lanReachable: false, latencyMs: 0, message: '已切换为仅直连模式');
+  Future<LanProbeResult> _probeSingleServer(String serverUrl, String panelToken) async {
+    final cleanBase = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (cleanBase.isEmpty) {
+      return const LanProbeResult(lanReachable: false, message: '请先填写局域网服务端地址');
     }
-
-    state = state.copyWith(probing: true);
-    final cleanBase = state.settings.serverUrl.replaceAll(RegExp(r'/$'), '');
     final sw = Stopwatch()..start();
     try {
-      final dio = Dio(BaseOptions(connectTimeout: const Duration(milliseconds: 1200), receiveTimeout: const Duration(milliseconds: 1200)));
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(milliseconds: 1200),
+          receiveTimeout: const Duration(milliseconds: 1500),
+        ),
+      );
       final res = await dio.get('$cleanBase/api/v2/system/health');
-      sw.stop();
       if (res.statusCode == 200) {
-        state = state.copyWith(activeMode: ActiveMode.lanServer, probing: false);
-        await Future.wait([_syncWithLan(), refreshAccount()]);
-        return (
+        final body = res.data;
+        final data = body is Map ? body['data'] : null;
+        final pinEnabled = data is Map && data['pin_enabled'] == true;
+        if (pinEnabled) {
+          final cleanToken = panelToken.trim();
+          if (cleanToken.isEmpty) {
+            sw.stop();
+            return LanProbeResult(
+              lanReachable: false,
+              pinAuthFailed: true,
+              latencyMs: sw.elapsedMilliseconds,
+              matchedUrl: cleanBase,
+              message: '服务端已开启 PIN 锁，请扫码配对、填写 Token 或输入 PIN 解锁',
+            );
+          }
+          final authRes = await dio.get(
+            '$cleanBase/api/v2/system/settings',
+            options: Options(
+              headers: {'X-Panel-Token': cleanToken},
+              validateStatus: (status) => status != null && status < 500,
+            ),
+          );
+          sw.stop();
+          if (authRes.statusCode == 401) {
+            return LanProbeResult(
+              lanReachable: false,
+              pinAuthFailed: true,
+              latencyMs: sw.elapsedMilliseconds,
+              matchedUrl: cleanBase,
+              message: 'PIN Token 无效或已过期，请重新扫码配对或输入 PIN 解锁',
+            );
+          }
+          if (authRes.statusCode != 200) {
+            return LanProbeResult(
+              lanReachable: false,
+              latencyMs: sw.elapsedMilliseconds,
+              matchedUrl: cleanBase,
+              message: '服务端鉴权校验失败 (HTTP ${authRes.statusCode})',
+            );
+          }
+        } else {
+          sw.stop();
+        }
+        return LanProbeResult(
           lanReachable: true,
           latencyMs: sw.elapsedMilliseconds,
+          matchedUrl: cleanBase,
           message: '局域网服务端连接成功 (${sw.elapsedMilliseconds}ms)',
         );
       }
+      sw.stop();
     } catch (_) {
       sw.stop();
     }
+    return LanProbeResult(
+      lanReachable: false,
+      latencyMs: sw.elapsedMilliseconds,
+      message: '未检测到局域网服务端，已自动切至直连模式',
+    );
+  }
 
-    if (pref == ConnectionPreference.lanOnly) {
-      state = state.copyWith(activeMode: ActiveMode.lanServer, probing: false);
-      return (lanReachable: false, latencyMs: sw.elapsedMilliseconds, message: '局域网探测失败，当前强制保持局域网模式');
+  Future<LanProbeResult> probeCandidates(List<String> candidateUrls, String panelToken) async {
+    state = state.copyWith(probing: true);
+    LanProbeResult? pinError;
+    LanProbeResult? lastResult;
+    try {
+      for (final url in candidateUrls) {
+        final res = await _probeSingleServer(url, panelToken);
+        lastResult = res;
+        if (res.lanReachable) {
+          return res;
+        }
+        if (res.pinAuthFailed && pinError == null) {
+          pinError = res;
+        }
+      }
+    } finally {
+      state = state.copyWith(probing: false);
+    }
+    return pinError ??
+        lastResult ??
+        const LanProbeResult(lanReachable: false, message: '未检测到局域网服务端');
+  }
+
+  Future<String> unlockLanPin(String serverUrl, String pin) async {
+    final cleanBase = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(milliseconds: 2000),
+        receiveTimeout: const Duration(milliseconds: 3000),
+      ),
+    );
+    final res = await dio.post(
+      '$cleanBase/api/v2/system/unlock',
+      data: {'pin': pin.trim()},
+      options: Options(validateStatus: (status) => status != null && status < 500),
+    );
+    if (res.statusCode == 200 && res.data is Map && res.data['code'] == 0) {
+      final token = '${res.data['data']?['token'] ?? ''}'.trim();
+      return token;
+    }
+    final detail = res.data is Map ? '${res.data['detail'] ?? res.data['message'] ?? ''}' : '';
+    throw Exception(detail.isNotEmpty ? detail : 'PIN 码验证失败');
+  }
+
+  Future<LanProbeResult> probeAndSwitch() async {
+    final pref = state.settings.preference;
+    if (pref == ConnectionPreference.directOnly) {
+      state = state.copyWith(
+        activeMode: ActiveMode.directJm,
+        probing: false,
+        clearLanTelemetry: true,
+        pinAuthRequired: false,
+      );
+      await refreshAccount();
+      return const LanProbeResult(lanReachable: false, message: '已切换为仅直连模式');
     }
 
-    state = state.copyWith(activeMode: ActiveMode.directJm, probing: false);
+    state = state.copyWith(probing: true);
+    final probe = await _probeSingleServer(state.settings.serverUrl, state.settings.panelToken);
+    if (probe.lanReachable) {
+      state = state.copyWith(
+        activeMode: ActiveMode.lanServer,
+        probing: false,
+        lanLatencyMs: probe.latencyMs,
+        connectedServerUrl: probe.matchedUrl,
+        pinAuthRequired: false,
+      );
+      await Future.wait([_syncWithLan(), refreshAccount()]);
+      return probe;
+    }
+
+    if (pref == ConnectionPreference.lanOnly) {
+      state = state.copyWith(
+        activeMode: ActiveMode.lanServer,
+        probing: false,
+        clearLanTelemetry: true,
+        pinAuthRequired: probe.pinAuthFailed,
+      );
+      return LanProbeResult(
+        lanReachable: false,
+        pinAuthFailed: probe.pinAuthFailed,
+        latencyMs: probe.latencyMs,
+        matchedUrl: probe.matchedUrl,
+        message: probe.pinAuthFailed ? probe.message : '局域网探测失败，当前强制保持局域网模式',
+      );
+    }
+
+    state = state.copyWith(
+      activeMode: ActiveMode.directJm,
+      probing: false,
+      clearLanTelemetry: true,
+      pinAuthRequired: probe.pinAuthFailed,
+    );
     await refreshAccount();
-    return (lanReachable: false, latencyMs: sw.elapsedMilliseconds, message: '未检测到局域网服务端，已自动切至直连模式');
+    return probe;
   }
 
   Future<void> refreshAccount() async {

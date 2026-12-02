@@ -270,7 +270,11 @@ export const api = {
       target?: string;
       message: string;
     }>('/system/proxy/test', { method: 'POST', body: JSON.stringify(payload) }),
-  configurePin: (enabled: boolean, pin?: string) => request('/system/pin', { method: 'POST', body: JSON.stringify({ enabled, pin }) }),
+  configurePin: (enabled: boolean, pin?: string) =>
+    request<{ pin_enabled: boolean; token?: string }>('/system/pin', {
+      method: 'POST',
+      body: JSON.stringify({ enabled, pin }),
+    }),
   clearCache: () => request('/system/cache/clear', { method: 'POST' }),
   getDomains: () => request<{ api_domains: string[]; html_domains: string[] }>('/system/domains'),
 

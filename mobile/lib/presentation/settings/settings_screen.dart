@@ -82,14 +82,226 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _showProbeOutcomeDialog({
+    required LanProbeResult probe,
+    required String targetUrl,
+    ConnectionPreference? nextPreference,
+    bool isPairing = false,
+  }) async {
+    if (!mounted) return;
+    if (probe.pinAuthFailed) {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('需要 PIN 锁验证'),
+          content: Text(probe.message),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('取消'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              child: const Text('输入 PIN 解锁'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _promptPinUnlock(targetUrl, nextPreference: nextPreference);
+              },
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    final title = probe.lanReachable
+        ? (isPairing ? '配对成功' : '连接成功')
+        : (isPairing ? '已导入配置' : '探测结果');
+    final detail = probe.lanReachable && probe.matchedUrl.isNotEmpty
+        ? '${probe.message}\n当前生效地址：${probe.matchedUrl}'
+        : probe.message;
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(title),
+        content: Text(detail),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('好'),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _promptPinUnlock(
+    String serverUrl, {
+    ConnectionPreference? nextPreference,
+  }) async {
+    final pinCtrl = TextEditingController();
+    final pin = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('输入局域网 PIN 码'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '服务端（$serverUrl）已开启 PIN 锁，请输入 PIN 解锁并获取访问 Token。',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 10),
+              CupertinoTextField(
+                controller: pinCtrl,
+                placeholder: '请输入 PIN 码',
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('取消'),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('解锁并连接'),
+            onPressed: () => Navigator.pop(ctx, pinCtrl.text.trim()),
+          ),
+        ],
+      ),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 400), pinCtrl.dispose);
+    if (pin == null || pin.isEmpty || !mounted) return;
+
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    try {
+      final token = await ctrl.unlockLanPin(serverUrl, pin);
+      if (!mounted) return;
+      final current = ref.read(hybridControllerProvider).settings;
+      _urlCtrl.text = serverUrl;
+      _tokenCtrl.text = token;
+      final resolvedPref = nextPreference ??
+          (current.preference == ConnectionPreference.directOnly
+              ? ConnectionPreference.auto
+              : current.preference);
+      await ctrl.updateSettings(
+        current.copyWith(
+          serverUrl: serverUrl,
+          panelToken: token,
+          preference: resolvedPref,
+        ),
+      );
+      final probe = await ctrl.probeAndSwitch();
+      await _showProbeOutcomeDialog(probe: probe, targetUrl: serverUrl);
+    } catch (e) {
+      if (!mounted) return;
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('解锁失败'),
+          content: Text('$e'.replaceFirst('Exception: ', '')),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('好'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
   Future<void> _applyPairingConfig(PairingConfig config) async {
-    _urlCtrl.text = config.serverUrl;
-    _tokenCtrl.text = config.panelToken;
     final ctrl = ref.read(hybridControllerProvider.notifier);
     final current = ref.read(hybridControllerProvider).settings;
+    final prevUrl = _urlCtrl.text.trim().isNotEmpty ? _urlCtrl.text.trim() : current.serverUrl.trim();
     final nextPreference = current.preference == ConnectionPreference.directOnly
         ? ConnectionPreference.auto
         : current.preference;
+
+    final probe = await ctrl.probeCandidates(config.candidateUrls, config.panelToken);
+    if (!mounted) return;
+
+    if (probe.lanReachable) {
+      final targetUrl = probe.matchedUrl.isNotEmpty ? probe.matchedUrl : config.serverUrl;
+      _urlCtrl.text = targetUrl;
+      _tokenCtrl.text = config.panelToken;
+      final settingsChanged = current.serverUrl != targetUrl ||
+          current.panelToken != config.panelToken ||
+          current.preference != nextPreference;
+      await ctrl.updateSettings(
+        current.copyWith(
+          serverUrl: targetUrl,
+          panelToken: config.panelToken,
+          preference: nextPreference,
+        ),
+      );
+      final finalProbe = settingsChanged ? probe : await ctrl.probeAndSwitch();
+      await _showProbeOutcomeDialog(
+        probe: finalProbe,
+        targetUrl: targetUrl,
+        nextPreference: nextPreference,
+        isPairing: true,
+      );
+      return;
+    }
+
+    if (probe.pinAuthFailed) {
+      final targetUrl = probe.matchedUrl.isNotEmpty ? probe.matchedUrl : config.serverUrl;
+      await _showProbeOutcomeDialog(
+        probe: probe,
+        targetUrl: targetUrl,
+        nextPreference: nextPreference,
+        isPairing: true,
+      );
+      return;
+    }
+
+    // 全部候选地址均不可达时，若用户原本已配置其他地址，默认保留原地址以免覆盖可用配置
+    final normalizedPrevUrl = prevUrl.replaceAll(RegExp(r'/+$'), '');
+    if (normalizedPrevUrl.isNotEmpty && !config.candidateUrls.contains(normalizedPrevUrl)) {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('配对连接失败'),
+          content: Text(
+            '无法连接到配对地址（${config.candidateUrls.join('、')}），已保留当前地址：\n$prevUrl\n\n请确认手机与电脑处于同一局域网，或电脑防火墙已放行对应端口。',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('仍替换为导入地址'),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                _urlCtrl.text = config.serverUrl;
+                _tokenCtrl.text = config.panelToken;
+                await ctrl.updateSettings(
+                  current.copyWith(
+                    serverUrl: config.serverUrl,
+                    panelToken: config.panelToken,
+                    preference: nextPreference,
+                  ),
+                );
+              },
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              child: const Text('保留原地址'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    _urlCtrl.text = config.serverUrl;
+    _tokenCtrl.text = config.panelToken;
     await ctrl.updateSettings(
       current.copyWith(
         serverUrl: config.serverUrl,
@@ -97,17 +309,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         preference: nextPreference,
       ),
     );
-    final probe = await ctrl.probeAndSwitch();
-    if (!mounted) return;
-    await showCupertinoDialog<void>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(probe.lanReachable ? '配对成功' : '已导入配置'),
-        content: Text(probe.message),
-        actions: [
-          CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
-        ],
-      ),
+    await _showProbeOutcomeDialog(
+      probe: probe,
+      targetUrl: config.serverUrl,
+      nextPreference: nextPreference,
+      isPairing: true,
     );
   }
 
@@ -226,13 +432,90 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Widget _buildLanStatusBadge(
+    BuildContext context,
+    HybridState state, {
+    bool compact = false,
+  }) {
+    final isDark = LiquidTokens.isDark(context);
+    final isConnected = state.activeMode == ActiveMode.lanServer && state.connectedServerUrl != null;
+    final isPinBlocked = state.pinAuthRequired;
+    final isLanUnreachable = state.activeMode == ActiveMode.lanServer && state.connectedServerUrl == null;
+
+    final Color dotColor;
+    final String label;
+    if (state.probing) {
+      dotColor = LiquidTokens.accent(context);
+      label = '探测中...';
+    } else if (isConnected) {
+      dotColor = isDark ? LiquidTokens.successDark : LiquidTokens.successLight;
+      final ms = state.lanLatencyMs;
+      label = compact
+          ? (ms != null ? '局域网 ${ms}ms' : '已连局域网')
+          : (ms != null ? '已连接局域网 · ${ms}ms' : '已连接局域网');
+    } else if (isPinBlocked) {
+      dotColor = isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight;
+      label = '需 PIN 解锁';
+    } else if (isLanUnreachable) {
+      dotColor = isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight;
+      label = '局域网未连通';
+    } else {
+      dotColor = LiquidTokens.accent(context);
+      label = compact ? '直连' : '手机直连中';
+    }
+
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 10, vertical: compact ? 4 : 5),
+      decoration: BoxDecoration(
+        color: dotColor.withValues(alpha: isConnected ? 0.16 : 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: dotColor.withValues(alpha: 0.35), width: 0.8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (state.probing)
+            const CupertinoActivityIndicator(radius: 5.5)
+          else
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+            ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: compact ? 11.5 : 12,
+              fontWeight: FontWeight.w600,
+              color: isConnected || isPinBlocked || isLanUnreachable
+                  ? dotColor
+                  : LiquidTokens.muted(context),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(hybridControllerProvider.select((s) => s.settings));
     final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
     final probing = ref.watch(hybridControllerProvider.select((s) => s.probing));
+    final lanLatencyMs = ref.watch(hybridControllerProvider.select((s) => s.lanLatencyMs));
+    final connectedServerUrl = ref.watch(hybridControllerProvider.select((s) => s.connectedServerUrl));
+    final pinAuthRequired = ref.watch(hybridControllerProvider.select((s) => s.pinAuthRequired));
     final acc = ref.watch(hybridControllerProvider.select((s) => s.account));
-    final state = HybridState(settings: settings, activeMode: activeMode, probing: probing, account: acc);
+    final state = HybridState(
+      settings: settings,
+      activeMode: activeMode,
+      probing: probing,
+      lanLatencyMs: lanLatencyMs,
+      connectedServerUrl: connectedServerUrl,
+      pinAuthRequired: pinAuthRequired,
+      account: acc,
+    );
     final ctrl = ref.read(hybridControllerProvider.notifier);
 
     ref.listen<HybridSettings>(
@@ -263,6 +546,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: const Text('我的与设置'),
+            trailing: LiquidSpringControl(
+              onTap: () => ctrl.probeAndSwitch(),
+              child: _buildLanStatusBadge(context, state, compact: true),
+            ),
             backgroundColor: LiquidTokens.tintedGlassFill(context),
             border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
           ),
@@ -483,22 +770,79 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ],
                           onChanged: (pref) => ctrl.updateSettings(state.settings.copyWith(preference: pref)),
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          state.activeMode == ActiveMode.lanServer
-                              ? '当前状态：已连接局域网服务端（支持进度同步、发表评论与服务器缓存）'
-                              : '当前状态：手机直连禁漫（外出自动直连，支持登录、收藏与签到）',
-                          style: TextStyle(fontSize: 12, height: 1.45, color: LiquidTokens.muted(context)),
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.elevated(context),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  _buildLanStatusBadge(context, state),
+                                  if (state.connectedServerUrl != null) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        state.connectedServerUrl!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.right,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: LiquidTokens.muted(context),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                state.activeMode == ActiveMode.lanServer
+                                    ? (state.connectedServerUrl != null
+                                        ? '已连接局域网服务端（支持进度同步、发表评论与服务器缓存）'
+                                        : (state.pinAuthRequired
+                                            ? '局域网服务端已开启 PIN 锁，请扫码配对或验证 PIN Token'
+                                            : '当前强制局域网模式，但未探测到服务端连通'))
+                                    : (state.pinAuthRequired
+                                        ? '检测到局域网服务端已开启 PIN 锁，完成解锁后即可切入局域网模式'
+                                        : '当前为手机直连禁漫模式（外出自动直连，支持登录、收藏与签到）'),
+                                style: TextStyle(fontSize: 12, height: 1.45, color: LiquidTokens.muted(context)),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 20),
                   Padding(
-                    padding: const EdgeInsets.only(left: 12, bottom: 8),
-                    child: Text(
-                      '局域网服务端地址',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+                    padding: const EdgeInsets.only(left: 12, right: 8, bottom: 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          '局域网服务端地址',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+                        ),
+                        const Spacer(),
+                        if (state.activeMode == ActiveMode.lanServer && state.connectedServerUrl != null)
+                          Text(
+                            '● 已连通${state.lanLatencyMs != null ? " (${state.lanLatencyMs}ms)" : ""}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.isDark(context)
+                                  ? LiquidTokens.successDark
+                                  : LiquidTokens.successLight,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                   LiquidSolidCard(
@@ -526,26 +870,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ),
                           ),
                           onTap: () async {
+                            final nextUrl = _urlCtrl.text.trim();
+                            final nextToken = _tokenCtrl.text.trim();
+                            final nextPref = state.settings.preference == ConnectionPreference.directOnly
+                                ? ConnectionPreference.auto
+                                : state.settings.preference;
                             await ctrl.updateSettings(
                               state.settings.copyWith(
-                                serverUrl: _urlCtrl.text.trim(),
-                                panelToken: _tokenCtrl.text.trim(),
+                                serverUrl: nextUrl,
+                                panelToken: nextToken,
+                                preference: nextPref,
                               ),
                             );
                             final probe = await ctrl.probeAndSwitch();
-                            if (!mounted) return;
-                            showCupertinoDialog(
-                              context: this.context,
-                              builder: (ctx) => CupertinoAlertDialog(
-                                title: Text(probe.lanReachable ? '连接成功' : '探测结果'),
-                                content: Text(probe.message),
-                                actions: [
-                                  CupertinoDialogAction(
-                                    child: const Text('好'),
-                                    onPressed: () => Navigator.pop(ctx),
-                                  ),
-                                ],
-                              ),
+                            await _showProbeOutcomeDialog(
+                              probe: probe,
+                              targetUrl: nextUrl,
+                              nextPreference: nextPref,
                             );
                           },
                         ),

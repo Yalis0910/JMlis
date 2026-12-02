@@ -5,11 +5,17 @@ void main() {
   group('parsePairingPayload', () {
     test('parses jmlis://connect URI with url and token', () {
       final cfg = parsePairingPayload(
-        'jmlis://connect?url=http%3A%2F%2F192.168.1.10%3A8800&token=abc123token',
+        'jmlis://connect?url=http%3A%2F%2F192.168.1.10%3A8800&token=abc123token&alt=http%3A%2F%2F192.168.1.11%3A8800%2Chttp%3A%2F%2F172.27.240.1%3A8800',
       );
       expect(cfg, isNotNull);
       expect(cfg!.serverUrl, 'http://192.168.1.10:8800');
       expect(cfg.panelToken, 'abc123token');
+      expect(cfg.fallbackUrls, ['http://192.168.1.11:8800', 'http://172.27.240.1:8800']);
+      expect(cfg.candidateUrls, [
+        'http://192.168.1.10:8800',
+        'http://192.168.1.11:8800',
+        'http://172.27.240.1:8800',
+      ]);
     });
 
     test('parses jmlis://connect URI without token and trims trailing slash', () {
