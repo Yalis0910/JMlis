@@ -3,21 +3,42 @@
 class PairingConfig {
   final String serverUrl;
   final String panelToken;
+  final List<String> fallbackUrls;
 
   const PairingConfig({
     required this.serverUrl,
     this.panelToken = '',
+    this.fallbackUrls = const [],
   });
 
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is PairingConfig &&
-          other.serverUrl == serverUrl &&
-          other.panelToken == panelToken;
+  List<String> get candidateUrls {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final raw in [serverUrl, ...fallbackUrls]) {
+      if (raw.isNotEmpty && seen.add(raw)) {
+        result.add(raw);
+      }
+    }
+    return result;
+  }
 
   @override
-  int get hashCode => Object.hash(serverUrl, panelToken);
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! PairingConfig ||
+        other.serverUrl != serverUrl ||
+        other.panelToken != panelToken ||
+        other.fallbackUrls.length != fallbackUrls.length) {
+      return false;
+    }
+    for (var i = 0; i < fallbackUrls.length; i++) {
+      if (other.fallbackUrls[i] != fallbackUrls[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(serverUrl, panelToken, Object.hashAll(fallbackUrls));
 }
 
 String? _normalizeServerUrl(String raw) {
@@ -53,7 +74,18 @@ PairingConfig? parsePairingPayload(String raw) {
     final url = _normalizeServerUrl(uri.queryParameters['url'] ?? '');
     if (url == null) return null;
     final token = (uri.queryParameters['token'] ?? '').trim();
-    return PairingConfig(serverUrl: url, panelToken: token);
+    final fallbacks = <String>[];
+    final seen = <String>{url};
+    final rawAlts = uri.queryParametersAll['alt'] ?? const <String>[];
+    for (final chunk in rawAlts) {
+      for (final part in chunk.split(',')) {
+        final normalized = _normalizeServerUrl(part);
+        if (normalized != null && seen.add(normalized)) {
+          fallbacks.add(normalized);
+        }
+      }
+    }
+    return PairingConfig(serverUrl: url, panelToken: token, fallbackUrls: fallbacks);
   }
 
   final directUrl = _normalizeServerUrl(trimmed);

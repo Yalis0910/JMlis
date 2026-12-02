@@ -176,16 +176,18 @@ async def update_option(option_patch: Dict[str, Any] = Body(...)):
 @router.post("/pin", dependencies=_protected)
 async def configure_pin(body: PinSetupBody):
     settings = config_manager.get_settings()
+    token = ""
     if body.enabled:
         if not body.pin or len(body.pin) < 4:
             raise HTTPException(status_code=400, detail="PIN 码至少 4 位")
         settings.pin_enabled = True
         settings.pin_hash = hash_pin(body.pin)
+        token = issue_panel_token()
     else:
         settings.pin_enabled = False
         settings.pin_hash = ""
     config_manager.save_settings(settings)
-    return ok({"pin_enabled": settings.pin_enabled}, "局域网 PIN 保护已更新")
+    return ok({"pin_enabled": settings.pin_enabled, "token": token}, "局域网 PIN 保护已更新")
 
 
 @router.post("/cache/clear", dependencies=_protected)
@@ -200,30 +202,66 @@ async def get_domains():
     return ok(data)
 
 
+_NET_192 = ipaddress.ip_network("192.168.0.0/16")
+_NET_10 = ipaddress.ip_network("10.0.0.0/8")
+_NET_172 = ipaddress.ip_network("172.16.0.0/12")
+_NET_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_NET_TUN = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _lan_ip_sort_key(ip: str, primary_ip: Optional[str] = None) -> tuple:
+    addr = ipaddress.ip_address(ip)
+    is_tun = addr in _NET_TUN
+    is_cgnat = addr in _NET_CGNAT
+    if ip == primary_ip and not is_tun and not is_cgnat:
+        subnet_rank = 0
+    elif addr in _NET_192:
+        subnet_rank = 1
+    elif addr in _NET_10:
+        subnet_rank = 2
+    elif addr in _NET_172:
+        # WSL2 / Hyper-V / Docker 虚拟网卡通常位于 172.16.0.0/12，非默认路由时顺延
+        subnet_rank = 3
+    elif is_cgnat:
+        subnet_rank = 4
+    elif is_tun:
+        subnet_rank = 5
+    else:
+        subnet_rank = 6
+    return (not addr.is_private, is_tun, is_cgnat, subnet_rank, ip)
+
+
 def _detect_lan_ipv4_list() -> List[str]:
     ips: List[str] = []
     seen: set[str] = set()
+    primary_ip: Optional[str] = None
 
-    def _add(ip: str) -> None:
+    def _add(ip: str) -> Optional[str]:
         clean = ip.strip()
-        if not clean or clean in seen:
-            return
+        if not clean:
+            return None
         try:
             addr = ipaddress.ip_address(clean)
         except ValueError:
-            return
+            return None
         if addr.version != 4 or addr.is_loopback or addr.is_link_local or addr.is_unspecified:
-            return
-        seen.add(clean)
-        ips.append(clean)
+            return None
+        if clean not in seen:
+            seen.add(clean)
+            ips.append(clean)
+        return clean
 
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.settimeout(0.3)
-            s.connect(("10.255.255.255", 1))
-            _add(s.getsockname()[0])
-    except OSError:
-        pass
+    for target in ("10.255.255.255", "223.5.5.5"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(0.3)
+                s.connect((target, 1))
+                cand = _add(s.getsockname()[0])
+                if cand and not primary_ip:
+                    primary_ip = cand
+                    break
+        except OSError:
+            continue
 
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -231,23 +269,29 @@ def _detect_lan_ipv4_list() -> List[str]:
     except OSError:
         pass
 
-    ips.sort(key=lambda x: (not ipaddress.ip_address(x).is_private, x))
+    ips.sort(key=lambda x: _lan_ip_sort_key(x, primary_ip))
     return ips
 
 
 @router.get("/network-info", dependencies=_protected)
 async def get_network_info(
     x_panel_token: Optional[str] = Header(default=None, alias="X-Panel-Token"),
+    authorization: Optional[str] = Header(default=None),
     token: Optional[str] = Query(default=None),
 ):
     settings = config_manager.get_settings()
     port = int(settings.port or 8800)
     ips = _detect_lan_ipv4_list()
     urls = [f"http://{ip}:{port}" for ip in ips] or [f"http://127.0.0.1:{port}"]
-    active_token = (x_panel_token or token or "").strip() if settings.pin_enabled else ""
+    bearer = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+    active_token = (x_panel_token or token or bearer or "").strip() if settings.pin_enabled else ""
     params: Dict[str, str] = {"url": urls[0]}
     if active_token:
         params["token"] = active_token
+    if len(urls) > 1:
+        params["alt"] = ",".join(urls[1:])
     pairing_uri = f"jmlis://connect?{urlencode(params)}"
     return ok(
         {

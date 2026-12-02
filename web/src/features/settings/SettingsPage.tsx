@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Download, Eye, EyeOff, Plus, QrCode, ShieldBan, Upload, X } from 'lucide-react';
-import { api } from '../../api/client';
+import { api, getPanelToken, setPanelToken } from '../../api/client';
 import { useAppStore, type CoverPrivacyMode, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
 import { InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 
@@ -74,6 +74,7 @@ export function SettingsPage() {
   const [blockInput, setBlockInput] = useState('');
   const [qrSvg, setQrSvg] = useState('');
   const [showQr, setShowQr] = useState(false);
+  const [selectedNetUrl, setSelectedNetUrl] = useState('');
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   const [proxyEnabled, setProxyEnabled] = useState(false);
@@ -119,10 +120,36 @@ export function SettingsPage() {
   }, [settingsData]);
 
   useEffect(() => {
-    if (!showQr || !netInfo?.pairing_uri) return;
+    if (!netInfo?.urls?.length) return;
+    if (!selectedNetUrl || !netInfo.urls.includes(selectedNetUrl)) {
+      setSelectedNetUrl(netInfo.urls[0]);
+    }
+  }, [netInfo?.urls, selectedNetUrl]);
+
+  const activeNetUrl =
+    selectedNetUrl && netInfo?.urls?.includes(selectedNetUrl)
+      ? selectedNetUrl
+      : netInfo?.urls?.[0] || '';
+
+  const activePairingUri = React.useMemo(() => {
+    if (!netInfo) return '';
+    if (!activeNetUrl || activeNetUrl === netInfo.urls?.[0]) {
+      return netInfo.pairing_uri;
+    }
+    const params = new URLSearchParams();
+    params.set('url', activeNetUrl);
+    const tok = netInfo.pin_enabled ? getPanelToken() : '';
+    if (tok) params.set('token', tok);
+    const alts = (netInfo.urls || []).filter((u) => u !== activeNetUrl);
+    if (alts.length > 0) params.set('alt', alts.join(','));
+    return `jmlis://connect?${params.toString()}`;
+  }, [netInfo, activeNetUrl]);
+
+  useEffect(() => {
+    if (!showQr || !activePairingUri) return;
     let cancelled = false;
     import('qrcode')
-      .then((mod) => mod.default.toDataURL(netInfo.pairing_uri, { margin: 1, width: 180 }))
+      .then((mod) => mod.default.toDataURL(activePairingUri, { margin: 1, width: 180 }))
       .then((dataUrl) => {
         if (!cancelled) setQrSvg(dataUrl);
       })
@@ -132,7 +159,7 @@ export function SettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, [showQr, netInfo?.pairing_uri]);
+  }, [showQr, activePairingUri]);
 
   const handleExportBackup = async () => {
     try {
@@ -268,11 +295,14 @@ export function SettingsPage() {
 
   const pinMutation = useMutation({
     mutationFn: ({ enabled, pin }: { enabled: boolean; pin?: string }) => api.configurePin(enabled, pin),
-    onSuccess: (_, vars) => {
+    onSuccess: (res, vars) => {
+      setPanelToken(vars.enabled ? res?.token || '' : '');
       setPinEnabled(vars.enabled);
       setNewPin('');
       showToast(vars.enabled ? '局域网 PIN 保护已开启' : '已关闭 PIN 保护', 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
+      queryClient.invalidateQueries({ queryKey: ['health'] });
+      queryClient.invalidateQueries({ queryKey: ['networkInfo'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
   });
@@ -768,17 +798,17 @@ export function SettingsPage() {
       {netInfo && (
         <InsetGroup
           title="手机 App 局域网配对"
-          footer="同一 Wi-Fi 下在手机 App 设置页填入下方地址，或复制配对串一键导入。"
+          footer="同一 Wi-Fi 下在手机 App 设置页填入下方地址，或扫码 / 复制配对串一键导入。"
         >
           <InsetRow
             label="本机局域网服务地址"
-            sublabel={netInfo.urls.join(' · ')}
+            sublabel={activeNetUrl || netInfo.urls.join(' · ')}
             right={
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard?.writeText(netInfo.urls[0] || '');
-                  showToast('已复制首选局域网地址', 'success');
+                  navigator.clipboard?.writeText(activeNetUrl || netInfo.urls[0] || '');
+                  showToast('已复制局域网地址', 'success');
                 }}
                 className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer"
                 style={{ color: 'var(--liquid-accent)' }}
@@ -787,11 +817,39 @@ export function SettingsPage() {
               </button>
             }
           />
+          {netInfo.urls.length > 1 && (
+            <div className="px-5 py-2.5 flex flex-wrap items-center gap-1.5">
+              <span className="text-[12px] mr-1" style={{ color: 'var(--liquid-muted)' }}>
+                切换网卡地址：
+              </span>
+              {netInfo.urls.map((u) => {
+                const active = u === activeNetUrl;
+                return (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => setSelectedNetUrl(u)}
+                    className="px-2.5 py-1 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-fill-soft)',
+                      color: active ? '#fff' : 'var(--liquid-ink)',
+                    }}
+                  >
+                    {u}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <InsetRow
             label="复制手机 App 配对配置串"
-            sublabel="包含服务端地址与当前 PIN Token（如启用）"
+            sublabel={
+              netInfo.pin_enabled
+                ? '已包含当前选定地址与 PIN 解锁 Token'
+                : '包含当前选定服务端地址与备用地址'
+            }
             onClick={() => {
-              navigator.clipboard?.writeText(netInfo.pairing_uri);
+              navigator.clipboard?.writeText(activePairingUri);
               showToast('已复制 jmlis:// 配对串，可粘贴到手机 App 设置页导入', 'success');
             }}
             right={<Copy className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
@@ -808,7 +866,7 @@ export function SettingsPage() {
                 <img src={qrSvg} alt="局域网配对二维码" className="w-44 h-44 block" />
               </div>
               <span className="text-[11.5px] break-all text-center" style={{ color: 'var(--liquid-muted)' }}>
-                {netInfo.pairing_uri}
+                {activePairingUri}
               </span>
             </div>
           )}

@@ -154,9 +154,16 @@ def test_api_v2_end_to_end(tmp_path: Path, monkeypatch):
         # 5. 开启 PIN 锁保护验证（含媒体接口与系统配置接口）
         r_pin = client.post("/api/v2/system/pin", json={"enabled": True, "pin": "1234"})
         assert r_pin.status_code == 200
+        pin_token = r_pin.json()["data"]["token"]
+        assert pin_token
         assert client.get("/api/v2/library").status_code == 401
         assert client.get("/api/v2/media/cover/123456").status_code == 401
         assert client.get("/api/v2/system/settings").status_code == 401
+        assert client.get("/api/v2/system/network-info", headers={"X-Panel-Token": pin_token}).status_code == 200
+        assert (
+            f"token={pin_token}"
+            in client.get("/api/v2/system/network-info", headers={"X-Panel-Token": pin_token}).json()["data"]["pairing_uri"]
+        )
 
         r_unlock = client.post("/api/v2/system/unlock", json={"pin": "1234"})
         assert r_unlock.status_code == 200
@@ -763,6 +770,12 @@ def test_tracked_scrape_cbz_backup_and_network_info(tmp_path: Path, monkeypatch)
         assert r_ack.json()["data"]["has_update"] == 0
 
         # 3. 网络配对信息 & 备份恢复往返
+        from app.api.v2.system import _lan_ip_sort_key
+
+        ordered_ips = sorted(["172.27.240.1", "198.18.0.1", "192.168.14.248"], key=lambda ip: _lan_ip_sort_key(ip, "192.168.14.248"))
+        assert ordered_ips[0] == "192.168.14.248"
+        assert ordered_ips.index("172.27.240.1") < ordered_ips.index("198.18.0.1")
+
         r_net = client.get("/api/v2/system/network-info")
         assert r_net.status_code == 200
         assert r_net.json()["data"]["pairing_uri"].startswith("jmlis://connect?")
