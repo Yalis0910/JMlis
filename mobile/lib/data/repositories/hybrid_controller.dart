@@ -210,6 +210,7 @@ class HybridController extends StateNotifier<HybridState> {
 
   final DirectJmSource _directSource = DirectJmSource();
   LanServerSource? _lanSource;
+  String? _cachedOfflineRootPath;
   bool _startupUpdateChecked = false;
   bool _offlineWorkerRunning = false;
   final Map<String, CancelToken> _offlineCancelTokens = {};
@@ -691,8 +692,14 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<Directory> _offlineRootDir() async {
+    final cached = _cachedOfflineRootPath;
+    if (cached != null && cached.isNotEmpty) {
+      return Directory(cached);
+    }
     final dir = await getApplicationDocumentsDirectory();
-    return Directory('${dir.path}/offline');
+    final path = '${dir.path}/offline';
+    _cachedOfflineRootPath = path;
+    return Directory(path);
   }
 
   Future<File?> getCachedPageFile(String photoId, int index) async {
@@ -970,14 +977,23 @@ class HybridController extends StateNotifier<HybridState> {
         .where((e) => e is File && isSupportedOfflineImageName(e.path))
         .cast<File>()
         .toList();
-    final indices = <int>{};
+    final pathByIndex = <int, String>{};
     for (final f in files) {
       final idx = parseOfflinePageIndexFromPath(f.path);
-      if (idx != null) indices.add(idx);
+      if (idx != null) {
+        pathByIndex.putIfAbsent(idx, () => f.path);
+      }
     }
-    final sorted = indices.toList()..sort();
+    final sorted = pathByIndex.keys.toList()..sort();
     return sorted
-        .map((i) => ChapterImageItem(index: i, url: 'offline://$photoId/$i', scrambleId: 0))
+        .map(
+          (i) => ChapterImageItem(
+            index: i,
+            url: 'offline://$photoId/$i',
+            scrambleId: 0,
+            localPath: pathByIndex[i],
+          ),
+        )
         .toList();
   }
 

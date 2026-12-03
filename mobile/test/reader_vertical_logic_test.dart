@@ -1,0 +1,115 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jmlis/data/models/comic_models.dart';
+import 'package:jmlis/presentation/reader/reader_screen.dart';
+
+class _PendingImageProvider extends ImageProvider<_PendingImageProvider> {
+  const _PendingImageProvider();
+
+  @override
+  Future<_PendingImageProvider> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<_PendingImageProvider>(this);
+
+  @override
+  ImageStreamCompleter loadImage(_PendingImageProvider key, ImageDecoderCallback decode) {
+    return OneFrameImageStreamCompleter(Completer<ImageInfo>().future);
+  }
+}
+
+void main() {
+  test('ChapterImageItem preserves optional localPath for offline chapters', () {
+    const item = ChapterImageItem(
+      index: 12,
+      url: 'offline://imp_abc_c1/12',
+      scrambleId: 0,
+      localPath: '/data/user/0/com.jmlis.app/app_flutter/offline/imp_abc_c1/12.webp',
+    );
+    expect(item.index, 12);
+    expect(item.localPath, '/data/user/0/com.jmlis.app/app_flutter/offline/imp_abc_c1/12.webp');
+  });
+
+  group('resolveVerticalCurrentPage', () {
+    test('returns first visible page at scroll top and avoids ratio-based jumps', () {
+      final page = resolveVerticalCurrentPage(
+        visibleExtents: const [
+          VerticalPageExtent(index: 0, top: 0, bottom: 520),
+          VerticalPageExtent(index: 1, top: 520, bottom: 1040),
+        ],
+        viewportHeight: 800,
+        scrollOffset: 0,
+        maxScrollExtent: 150000,
+        itemCount: 300,
+      );
+      expect(page, 0);
+    });
+
+    test('tracks page under upper reading anchor monotonically despite variable heights', () {
+      // Suppose items 0..99 were tall strips and items 100..102 are currently in viewport.
+      // Ratio-based offset/maxExtent would have jumped wildly; viewport tracking picks item 101.
+      final page = resolveVerticalCurrentPage(
+        visibleExtents: const [
+          VerticalPageExtent(index: 99, top: -600, bottom: -50),
+          VerticalPageExtent(index: 100, top: -50, bottom: 210),
+          VerticalPageExtent(index: 101, top: 210, bottom: 730),
+          VerticalPageExtent(index: 102, top: 730, bottom: 1250),
+        ],
+        viewportHeight: 800,
+        scrollOffset: 12000, // Deliberately far from 101/299 ratio
+        maxScrollExtent: 120000,
+        itemCount: 300,
+      );
+      expect(page, 101);
+    });
+
+    test('selects last visible comic page when scrolled to bottom even with footer below', () {
+      final page = resolveVerticalCurrentPage(
+        visibleExtents: const [
+          VerticalPageExtent(index: 298, top: -300, bottom: 180),
+          VerticalPageExtent(index: 299, top: 180, bottom: 650),
+        ],
+        viewportHeight: 800,
+        scrollOffset: 150000,
+        maxScrollExtent: 150000,
+        itemCount: 300,
+      );
+      expect(page, 299);
+    });
+  });
+
+  testWidgets('ReaderPageImage maintains non-zero placeholder height while loading and decoding', (tester) async {
+    final completer = Completer<ImageProvider?>();
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            width: 360,
+            child: ReaderPageImage(
+              key: const ValueKey('test_page_1'),
+              fit: BoxFit.fitWidth,
+              fallbackAspectRatio: 0.72,
+              loader: (_) => completer.future,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 1. While loader Future is pending: 360 / 0.72 = 500.0
+    final loadingSize = tester.getSize(find.byType(ReaderPageImage));
+    expect(loadingSize.width, 360);
+    expect(loadingSize.height, closeTo(500.0, 0.5));
+
+    // 2. Once loader returns an ImageProvider that has not yet decoded frame 0:
+    // Must still preserve 500.0 height instead of collapsing to 0px.
+    completer.complete(const _PendingImageProvider());
+    await tester.pump();
+    final decodingSize = tester.getSize(find.byType(ReaderPageImage));
+    expect(decodingSize.width, 360);
+    expect(decodingSize.height, closeTo(500.0, 0.5));
+  });
+}
