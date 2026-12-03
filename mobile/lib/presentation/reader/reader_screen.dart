@@ -789,15 +789,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       Uint8List? remoteBytes;
       if (localPath == null) {
         remoteBytes = _memCache[pageKey]?.bytes;
-        if (remoteBytes == null) {
-          remoteBytes = await _fetchRemoteBytes(
-            pid,
-            item,
-            orderIdx: orderIdx,
-            foreground: foreground,
-            distance: distance,
-          );
-        }
+        remoteBytes ??= await _fetchRemoteBytes(
+          pid,
+          item,
+          orderIdx: orderIdx,
+          foreground: foreground,
+          distance: distance,
+        );
         if (!mounted || token.isCancelled || remoteBytes.isEmpty) {
           return null;
         }
@@ -2303,7 +2301,7 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
   }
 
   @override
-  void didUpdateWidget(covariant _ReaderPageImage oldWidget) {
+  void didUpdateWidget(covariant ReaderPageImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.key != widget.key) {
       _reportedAspect = false;
