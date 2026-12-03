@@ -78,11 +78,13 @@ class ChapterImageItem {
   final int index;
   final String url;
   final int scrambleId;
+  final String? localPath;
 
   const ChapterImageItem({
     required this.index,
     required this.url,
     this.scrambleId = 0,
+    this.localPath,
   });
 }
 

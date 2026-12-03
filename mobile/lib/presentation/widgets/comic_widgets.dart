@@ -94,15 +94,17 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
   @override
   void didUpdateWidget(covariant ModernCoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.coverUrl != widget.coverUrl) {
+    if (oldWidget.coverUrl != widget.coverUrl || oldWidget.localPath != widget.localPath) {
       _urlIndex = 0;
       _tempReveal = false;
     }
   }
 
+  static bool _isHttpUrl(String u) => u.startsWith('http://') || u.startsWith('https://');
+
   List<String> get _candidates => [
-        if (widget.coverUrl.isNotEmpty) widget.coverUrl,
-        ...widget.fallbacks.where((u) => u.isNotEmpty),
+        if (_isHttpUrl(widget.coverUrl)) widget.coverUrl,
+        ...widget.fallbacks.where(_isHttpUrl),
       ];
 
   @override
@@ -202,6 +204,17 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
                 height: widget.height,
                 fit: widget.fit,
                 cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
+                gaplessPlayback: true,
+                frameBuilder: (ctx, imgChild, frame, wasSynchronouslyLoaded) {
+                  if (wasSynchronouslyLoaded || frame != null) return imgChild;
+                  return Container(
+                    width: widget.width,
+                    height: widget.height,
+                    color: LiquidTokens.elevated(ctx),
+                    alignment: Alignment.center,
+                    child: const CupertinoActivityIndicator(radius: 10),
+                  );
+                },
                 errorBuilder: (ctx, _, __) => _urlIndex < urls.length ? buildNetworkChild() : fallbackBox(ctx),
               )
             : buildNetworkChild();

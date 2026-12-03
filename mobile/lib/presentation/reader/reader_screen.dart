@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -11,6 +12,92 @@ import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/liquid_glass.dart';
+
+class VerticalPageExtent {
+  final int index;
+  final double top;
+  final double bottom;
+
+  const VerticalPageExtent({
+    required this.index,
+    required this.top,
+    required this.bottom,
+  });
+
+  double get height => bottom - top;
+}
+
+/// Resolves the active vertical page index from currently mounted viewport item bounds
+/// instead of extrapolating against dynamic `maxScrollExtent`.
+int resolveVerticalCurrentPage({
+  required List<VerticalPageExtent> visibleExtents,
+  required double viewportHeight,
+  required double scrollOffset,
+  required double maxScrollExtent,
+  required int itemCount,
+  int fallbackPage = 0,
+}) {
+  if (itemCount <= 0) return 0;
+  if (visibleExtents.isEmpty) {
+    return fallbackPage.clamp(0, itemCount - 1);
+  }
+  final sorted = List<VerticalPageExtent>.from(visibleExtents)
+    ..sort((a, b) => a.index.compareTo(b.index));
+
+  if (scrollOffset <= 1.0) {
+    return sorted.first.index.clamp(0, itemCount - 1);
+  }
+  if (maxScrollExtent > 0 && scrollOffset >= maxScrollExtent - 2.0) {
+    for (var i = sorted.length - 1; i >= 0; i--) {
+      final item = sorted[i];
+      if (item.bottom > 0 && item.top < viewportHeight) {
+        return item.index.clamp(0, itemCount - 1);
+      }
+    }
+  }
+
+  final anchorY = viewportHeight * 0.35;
+  for (final item in sorted) {
+    if (item.top <= anchorY && item.bottom >= anchorY) {
+      return item.index.clamp(0, itemCount - 1);
+    }
+  }
+
+  VerticalPageExtent? best;
+  var bestOverlap = -1.0;
+  var bestDist = double.infinity;
+  for (final item in sorted) {
+    final overlapTop = math.max(0.0, item.top);
+    final overlapBottom = math.min(viewportHeight, item.bottom);
+    final overlap = overlapBottom - overlapTop;
+    if (overlap > 0) {
+      final mid = (item.top + item.bottom) * 0.5;
+      final dist = (mid - anchorY).abs();
+      if (overlap > bestOverlap + 1.0 ||
+          ((overlap - bestOverlap).abs() <= 1.0 && dist < bestDist)) {
+        best = item;
+        bestOverlap = overlap;
+        bestDist = dist;
+      }
+    }
+  }
+  if (best != null) {
+    return best.index.clamp(0, itemCount - 1);
+  }
+
+  var nearest = sorted.first;
+  var nearestDist = double.infinity;
+  for (final item in sorted) {
+    final dist = item.bottom < 0
+        ? -item.bottom
+        : (item.top > viewportHeight ? item.top - viewportHeight : 0.0);
+    if (dist < nearestDist) {
+      nearestDist = dist;
+      nearest = item;
+    }
+  }
+  return nearest.index.clamp(0, itemCount - 1);
+}
 
 class _QueuedWaiter {
   final String key;
@@ -96,11 +183,28 @@ class _CachedPageBytes {
   const _CachedPageBytes(this.bytes, this.pid, this.listIndex);
 }
 
-class _InFlightPageLoad {
+class _InFlightBytesLoad {
   final Future<Uint8List> future;
   bool isForeground;
 
-  _InFlightPageLoad(this.future, {required this.isForeground});
+  _InFlightBytesLoad(this.future, {required this.isForeground});
+}
+
+class _InFlightDecodeLoad {
+  final Future<ImageProvider?> future;
+  bool isForeground;
+  final List<bool Function()> activeChecks = [];
+
+  _InFlightDecodeLoad(this.future, {required this.isForeground});
+
+  bool get hasActiveConsumer => activeChecks.any((check) => check());
+}
+
+class _WarmImageEntry {
+  final ImageProvider provider;
+  final Object cacheKey;
+
+  const _WarmImageEntry(this.provider, this.cacheKey);
 }
 
 class ReaderScreen extends ConsumerStatefulWidget {
@@ -129,11 +233,15 @@ class ReaderScreen extends ConsumerStatefulWidget {
 
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   static const int _maxMemCacheBytes = 140 * 1024 * 1024;
+  static const int _maxPreDecodeAhead = 4;
+  static const double _defaultVerticalAspectRatio = 0.72;
 
   final ScrollController _scrollCtrl = ScrollController();
+  final GlobalKey _verticalListKey = GlobalKey();
   late PageController _pageCtrl;
   final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(0);
   final _PriorityFetchGate _fetchGate = _PriorityFetchGate(5);
+  final _PriorityFetchGate _decodeGate = _PriorityFetchGate(4);
   CancelToken _chapterCancelToken = CancelToken();
 
   late String _photoId;
@@ -142,8 +250,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final Map<String, List<ChapterImageItem>> _chapterImagesCache = {};
   final Map<String, _CachedPageBytes> _memCache = {};
   int _memCacheBytes = 0;
-  final Map<String, _InFlightPageLoad> _inFlight = {};
+  final Map<String, String> _localPathCache = {};
+  final Map<String, _InFlightBytesLoad> _inFlightBytes = {};
+  final Map<String, _InFlightDecodeLoad> _inFlightDecodes = {};
+  final Map<String, _WarmImageEntry> _warmProviders = {};
+  final Set<ImageProvider> _trackedImageProviders = {};
   final Map<int, double> _pageAspectRatios = {};
+  final Map<int, BuildContext> _verticalItemContexts = {};
+
+  double _lastStageWidth = 390.0;
+  int _lastVerticalCacheWidth = 1080;
+  int _lastPagedCacheWidth = 1350;
 
   bool _loading = true;
   String? _loadError;
@@ -170,11 +287,33 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _pageCtrl = PageController(initialPage: widget.initialPage);
     _scrollCtrl.addListener(_onVerticalScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncLayoutMetrics();
       _loadChapter();
       if (_episodes.isEmpty) {
         _loadEpisodes();
       }
     });
+  }
+
+  void _syncLayoutMetrics() {
+    if (!mounted) return;
+    final mq = MediaQuery.maybeOf(context);
+    if (mq == null) return;
+    _lastStageWidth = mq.size.width > 0 ? mq.size.width : _lastStageWidth;
+    final dpr = mq.devicePixelRatio > 0 ? mq.devicePixelRatio : 2.5;
+    _lastVerticalCacheWidth = (_lastStageWidth * dpr).round().clamp(480, 1600);
+    _lastPagedCacheWidth = (_lastStageWidth * dpr * 1.25).round().clamp(720, 2048);
+  }
+
+  int _activeCacheWidth() =>
+      _mode == MobileReaderMode.vertical ? _lastVerticalCacheWidth : _lastPagedCacheWidth;
+
+  void _evictTrackedReaderImages() {
+    for (final provider in _trackedImageProviders) {
+      provider.evict().catchError((_) => false);
+    }
+    _trackedImageProviders.clear();
+    _warmProviders.clear();
   }
 
   @override
@@ -188,13 +327,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
     _memCache.clear();
     _memCacheBytes = 0;
-    _inFlight.clear();
+    _localPathCache.clear();
+    _inFlightBytes.clear();
+    _inFlightDecodes.clear();
     _pageAspectRatios.clear();
-    final imgCache = PaintingBinding.instance.imageCache;
-    imgCache.clearLiveImages();
-    if (imgCache.currentSizeBytes > 32 * 1024 * 1024) {
-      imgCache.clear();
-    }
+    _verticalItemContexts.clear();
+    _evictTrackedReaderImages();
     _scrollCtrl.removeListener(_onVerticalScroll);
     _scrollCtrl.dispose();
     _pageCtrl.dispose();
@@ -250,6 +388,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     } catch (_) {}
   }
 
+  List<VerticalPageExtent> _collectVerticalExtents(RenderBox listBox) {
+    final extents = <VerticalPageExtent>[];
+    for (final entry in _verticalItemContexts.entries) {
+      final ctx = entry.value;
+      if (!ctx.mounted) continue;
+      final ro = ctx.findRenderObject();
+      if (ro is! RenderBox || !ro.attached || !ro.hasSize) continue;
+      final top = ro.localToGlobal(Offset.zero, ancestor: listBox).dy;
+      extents.add(
+        VerticalPageExtent(
+          index: entry.key,
+          top: top,
+          bottom: top + ro.size.height,
+        ),
+      );
+    }
+    return extents;
+  }
+
   void _onVerticalScroll() {
     if (_suppressVerticalScrollSync ||
         _mode != MobileReaderMode.vertical ||
@@ -257,12 +414,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         !_scrollCtrl.hasClients) {
       return;
     }
-    final maxExtent = _scrollCtrl.position.maxScrollExtent;
-    if (maxExtent <= 0) return;
-    final ratio = (_scrollCtrl.offset / maxExtent).clamp(0.0, 1.0);
-    final est = (ratio * (_images.length - 1)).round();
-    if (est != _currentPage) {
-      _onPageChanged(est);
+    final listBox = _verticalListKey.currentContext?.findRenderObject() as RenderBox?;
+    if (listBox == null || !listBox.hasSize) return;
+    final visible = _collectVerticalExtents(listBox);
+    if (visible.isEmpty) return;
+    final nextPage = resolveVerticalCurrentPage(
+      visibleExtents: visible,
+      viewportHeight: listBox.size.height,
+      scrollOffset: _scrollCtrl.offset,
+      maxScrollExtent: _scrollCtrl.position.maxScrollExtent,
+      itemCount: _images.length,
+      fallbackPage: _currentPage,
+    );
+    if (nextPage != _currentPage) {
+      _onPageChanged(nextPage);
     }
   }
 
@@ -338,13 +503,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           if (_mode == MobileReaderMode.vertical) {
             _suppressVerticalScrollSync = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && _scrollCtrl.hasClients && _images.length > 1) {
-                final maxExtent = _scrollCtrl.position.maxScrollExtent;
-                if (maxExtent > 0) {
-                  final target = (maxExtent * safePage) / (_images.length - 1);
-                  _scrollCtrl.jumpTo(target);
-                }
-              }
+              _jumpToVerticalPage(safePage);
             });
           } else {
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -367,7 +526,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   String _pageKey(String pid, int index) => '$pid|$index';
 
-  Uint8List? _peekMemCache(String pid, int itemIndex) => _memCache[_pageKey(pid, itemIndex)]?.bytes;
+  String _decodeKey(String pid, int index, int? cacheWidth) => '$pid|$index|${cacheWidth ?? 0}';
+
+  ImageProvider? _peekWarmProvider(String pid, int itemIndex, {int? cacheWidth}) {
+    final key = _decodeKey(pid, itemIndex, cacheWidth);
+    final entry = _warmProviders[key];
+    if (entry == null) return null;
+    if (PaintingBinding.instance.imageCache.containsKey(entry.cacheKey)) {
+      return entry.provider;
+    }
+    _warmProviders.remove(key);
+    return null;
+  }
 
   int _evictionScore(_CachedPageBytes entry, int curPage, int preloadCount) {
     if (entry.pid != _photoId) {
@@ -427,20 +597,45 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     return _nextEpisode?.photoId == pid && _currentPage >= _images.length - 3;
   }
 
-  Future<Uint8List> _loadPageBytesFor(
+  Future<String?> _resolveLocalFilePath(String pid, ChapterImageItem item, String pageKey) async {
+    final cachedPath = _localPathCache[pageKey];
+    if (cachedPath != null) {
+      if (cachedPath.isEmpty) return null;
+      if (await File(cachedPath).exists()) return cachedPath;
+      _localPathCache.remove(pageKey);
+    }
+
+    final directPath = item.localPath;
+    if (directPath != null && directPath.isNotEmpty) {
+      if (await File(directPath).exists()) {
+        _localPathCache[pageKey] = directPath;
+        return directPath;
+      }
+    }
+
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final cachedFile = await ctrl.getCachedPageFile(pid, item.index);
+    if (cachedFile != null) {
+      _localPathCache[pageKey] = cachedFile.path;
+      return cachedFile.path;
+    }
+    _localPathCache[pageKey] = '';
+    return null;
+  }
+
+  Future<Uint8List> _fetchRemoteBytes(
     String pid,
     ChapterImageItem item, {
-    int? listIndex,
-    bool foreground = true,
-    int distance = 0,
+    required int orderIdx,
+    required bool foreground,
+    required int distance,
   }) {
-    final orderIdx = listIndex ?? math.max(0, item.index - 1);
     final key = _pageKey(pid, item.index);
     final memHit = _memCache[key];
     if (memHit != null) {
       return Future.value(memHit.bytes);
     }
-    final existing = _inFlight[key];
+    final existing = _inFlightBytes[key];
     if (existing != null) {
       if (foreground && !existing.isForeground) {
         existing.isForeground = true;
@@ -450,16 +645,28 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
 
     final token = _chapterCancelToken;
-    late final _InFlightPageLoad inflight;
-    final future = () async {
-      if (!mounted || token.isCancelled) {
-        return Uint8List(0);
-      }
-      final ctrl = ref.read(hybridControllerProvider.notifier);
-      // Local disk cache check runs outside network concurrency gate.
-      final cachedFile = await ctrl.getCachedPageFile(pid, item.index);
-      if (cachedFile != null) {
-        final bytes = await cachedFile.readAsBytes();
+    late final _InFlightBytesLoad inflight;
+    final future = _fetchGate.run(
+      key: key,
+      priority: foreground ? 0 : 1,
+      distance: distance,
+      task: () async {
+        if (!mounted || token.isCancelled) {
+          return Uint8List(0);
+        }
+        final memReHit = _memCache[key];
+        if (memReHit != null) return memReHit.bytes;
+
+        if (!inflight.isForeground && !_isPageRelevant(pid, orderIdx)) {
+          return Uint8List(0);
+        }
+
+        final ctrl = ref.read(hybridControllerProvider.notifier);
+        final bytes = await ctrl.activeSource.fetchChapterImageBytes(
+          item,
+          cancelToken: token,
+          fastDecode: true,
+        );
         if (mounted &&
             !token.isCancelled &&
             bytes.isNotEmpty &&
@@ -467,47 +674,177 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           _putMemCache(key, bytes, pid, orderIdx);
         }
         return bytes;
+      },
+    );
+
+    inflight = _InFlightBytesLoad(future, isForeground: foreground);
+    _inFlightBytes[key] = inflight;
+    future.whenComplete(() {
+      if (identical(_inFlightBytes[key], inflight)) {
+        _inFlightBytes.remove(key);
+      }
+    });
+    return future;
+  }
+
+  Future<void> _preDecodeAndRecordAspect(
+    ImageProvider sizedProvider,
+    ChapterImageItem item,
+    String decodeKey,
+  ) async {
+    final cacheKey = await sizedProvider.obtainKey(ImageConfiguration.empty);
+    if (!mounted || _chapterCancelToken.isCancelled) return;
+    _trackedImageProviders.add(sizedProvider);
+
+    final completer = Completer<ImageInfo?>();
+    final stream = sizedProvider.resolve(ImageConfiguration.empty);
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (ImageInfo info, bool sync) {
+        if (!completer.isCompleted) {
+          completer.complete(info);
+        } else {
+          info.dispose();
+        }
+      },
+      onError: (Object error, StackTrace? stack) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stack);
+        }
+      },
+    );
+    stream.addListener(listener);
+    try {
+      final info = await completer.future.timeout(const Duration(seconds: 15));
+      if (info != null) {
+        try {
+          if (mounted && info.image.width > 0 && info.image.height > 0) {
+            final ratio = info.image.width / info.image.height;
+            if (ratio.isFinite && ratio > 0) {
+              _pageAspectRatios[item.index] = ratio;
+            }
+          }
+        } finally {
+          info.dispose();
+        }
+      }
+      if (mounted && !_chapterCancelToken.isCancelled) {
+        _warmProviders[decodeKey] = _WarmImageEntry(sizedProvider, cacheKey);
+      }
+    } finally {
+      stream.removeListener(listener);
+    }
+  }
+
+  Future<ImageProvider?> _loadPageImageProvider(
+    String pid,
+    ChapterImageItem item, {
+    int? listIndex,
+    int? cacheWidth,
+    bool foreground = true,
+    int distance = 0,
+    bool Function()? isActive,
+  }) async {
+    final orderIdx = listIndex ?? math.max(0, item.index - 1);
+    final pageKey = _pageKey(pid, item.index);
+    final decodeKey = _decodeKey(pid, item.index, cacheWidth);
+    final token = _chapterCancelToken;
+
+    final warm = _peekWarmProvider(pid, item.index, cacheWidth: cacheWidth);
+    if (warm != null) {
+      return warm;
+    }
+
+    final existingDecode = _inFlightDecodes[decodeKey];
+    if (existingDecode != null) {
+      if (isActive != null) {
+        existingDecode.activeChecks.add(isActive);
+      }
+      if (foreground && !existingDecode.isForeground) {
+        existingDecode.isForeground = true;
+        _decodeGate.boost(decodeKey, priority: 0, distance: 0);
+        _fetchGate.boost(pageKey, priority: 0, distance: 0);
+      }
+      final res = await existingDecode.future;
+      if (res == null && (isActive?.call() ?? false) && mounted && !token.isCancelled) {
+        return _loadPageImageProvider(
+          pid,
+          item,
+          listIndex: listIndex,
+          cacheWidth: cacheWidth,
+          foreground: foreground,
+          distance: distance,
+          isActive: isActive,
+        );
+      }
+      return res;
+    }
+
+    late final _InFlightDecodeLoad inflight;
+    final future = () async {
+      if (!mounted || token.isCancelled) return null;
+
+      // For online pages, start fetching compressed bytes first so decode gate isn't blocked on I/O.
+      String? localPath = await _resolveLocalFilePath(pid, item, pageKey);
+      Uint8List? remoteBytes;
+      if (localPath == null) {
+        remoteBytes = _memCache[pageKey]?.bytes;
+        if (remoteBytes == null) {
+          remoteBytes = await _fetchRemoteBytes(
+            pid,
+            item,
+            orderIdx: orderIdx,
+            foreground: foreground,
+            distance: distance,
+          );
+        }
+        if (!mounted || token.isCancelled || remoteBytes.isEmpty) {
+          return null;
+        }
       }
 
-      return _fetchGate.run(
-        key: key,
+      return _decodeGate.run<ImageProvider?>(
+        key: decodeKey,
         priority: inflight.isForeground ? 0 : 1,
         distance: distance,
         task: () async {
-          if (!mounted || token.isCancelled) {
-            return Uint8List(0);
-          }
-          final memReHit = _memCache[key];
-          if (memReHit != null) return memReHit.bytes;
+          if (!mounted || token.isCancelled) return null;
 
-          if (!inflight.isForeground && !_isPageRelevant(pid, orderIdx)) {
-            if (identical(_inFlight[key], inflight)) {
-              _inFlight.remove(key);
-            }
-            return Uint8List(0);
+          final warmAgain = _peekWarmProvider(pid, item.index, cacheWidth: cacheWidth);
+          if (warmAgain != null) return warmAgain;
+
+          final stillWanted = inflight.activeChecks.isNotEmpty
+              ? (inflight.hasActiveConsumer || _isPageRelevant(pid, orderIdx))
+              : _isPageRelevant(pid, orderIdx);
+          if (!stillWanted) {
+            return null;
           }
 
-          final bytes = await ctrl.activeSource.fetchChapterImageBytes(
-            item,
-            cancelToken: token,
-            fastDecode: true,
-          );
-          if (mounted &&
-              !token.isCancelled &&
-              bytes.isNotEmpty &&
-              (pid == _photoId || _nextEpisode?.photoId == pid)) {
-            _putMemCache(key, bytes, pid, orderIdx);
+          final ImageProvider baseProvider;
+          if (localPath != null) {
+            baseProvider = FileImage(File(localPath));
+          } else {
+            final bytes = remoteBytes ?? _memCache[pageKey]?.bytes;
+            if (bytes == null || bytes.isEmpty) return null;
+            baseProvider = MemoryImage(bytes);
           }
-          return bytes;
+
+          final sizedProvider = ResizeImage.resizeIfNeeded(cacheWidth, null, baseProvider);
+          await _preDecodeAndRecordAspect(sizedProvider, item, decodeKey);
+          if (!mounted || token.isCancelled) return null;
+          return sizedProvider;
         },
       );
     }();
 
-    inflight = _InFlightPageLoad(future, isForeground: foreground);
-    _inFlight[key] = inflight;
+    inflight = _InFlightDecodeLoad(future, isForeground: foreground);
+    if (isActive != null) {
+      inflight.activeChecks.add(isActive);
+    }
+    _inFlightDecodes[decodeKey] = inflight;
     future.whenComplete(() {
-      if (identical(_inFlight[key], inflight)) {
-        _inFlight.remove(key);
+      if (identical(_inFlightDecodes[decodeKey], inflight)) {
+        _inFlightDecodes.remove(decodeKey);
       }
     });
     return future;
@@ -517,21 +854,57 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (_images.isEmpty) return;
     final preloadCount = ref.read(hybridControllerProvider).settings.preloadCount;
     final pid = _photoId;
-    final end = math.min(_images.length - 1, anchorPage + preloadCount);
-    _loadPageBytesFor(pid, _images[anchorPage], listIndex: anchorPage, foreground: true)
-        .catchError((_) => Uint8List(0));
+    final cacheWidth = _activeCacheWidth();
+    final decodeAhead = math.min(preloadCount, _maxPreDecodeAhead);
+    final decodeEnd = math.min(_images.length - 1, anchorPage + decodeAhead);
+    final byteEnd = math.min(_images.length - 1, anchorPage + preloadCount);
+
+    _loadPageImageProvider(
+      pid,
+      _images[anchorPage],
+      listIndex: anchorPage,
+      cacheWidth: cacheWidth,
+      foreground: true,
+    ).catchError((_) => null);
+
     if (_mode == MobileReaderMode.doublePage && anchorPage + 1 < _images.length) {
-      _loadPageBytesFor(pid, _images[anchorPage + 1], listIndex: anchorPage + 1, foreground: true)
-          .catchError((_) => Uint8List(0));
+      _loadPageImageProvider(
+        pid,
+        _images[anchorPage + 1],
+        listIndex: anchorPage + 1,
+        cacheWidth: cacheWidth,
+        foreground: true,
+      ).catchError((_) => null);
     }
-    for (int i = anchorPage + 1; i <= end; i++) {
-      _loadPageBytesFor(
+
+    // Pre-decode only a small window ahead so ImageCache never thrashes live pages.
+    for (int i = anchorPage + 1; i <= decodeEnd; i++) {
+      _loadPageImageProvider(
         pid,
         _images[i],
         listIndex: i,
+        cacheWidth: cacheWidth,
         foreground: false,
         distance: i - anchorPage,
-      ).catchError((_) => Uint8List(0));
+      ).catchError((_) => null);
+    }
+
+    // For remote pages beyond the pre-decode window, prefetch compressed bytes up to preloadCount.
+    for (int i = decodeEnd + 1; i <= byteEnd; i++) {
+      final item = _images[i];
+      if (item.localPath != null && item.localPath!.isNotEmpty) continue;
+      final pk = _pageKey(pid, item.index);
+      if (_localPathCache[pk]?.isNotEmpty == true || _memCache.containsKey(pk)) continue;
+      _resolveLocalFilePath(pid, item, pk).then((localPath) {
+        if (localPath != null || !mounted || _photoId != pid) return;
+        _fetchRemoteBytes(
+          pid,
+          item,
+          orderIdx: i,
+          foreground: false,
+          distance: i - anchorPage,
+        ).catchError((_) => Uint8List(0));
+      }).catchError((_) {});
     }
 
     // Near end of chapter: prefetch next chapter's metadata and first 3 pages
@@ -540,13 +913,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _fetchChapterImageList(nextEp.photoId).then((nextImgs) {
         if (!mounted || _photoId != pid) return;
         for (int i = 0; i < math.min(3, nextImgs.length); i++) {
-          _loadPageBytesFor(
+          _loadPageImageProvider(
             nextEp.photoId,
             nextImgs[i],
             listIndex: i,
+            cacheWidth: cacheWidth,
             foreground: false,
             distance: preloadCount + i + 1,
-          ).catchError((_) => Uint8List(0));
+          ).catchError((_) => null);
         }
       }).catchError((_) {});
     }
@@ -627,13 +1001,112 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     return 0;
   }
 
+  double _estimateVerticalOffsetForPage(int targetPage) {
+    if (_images.length <= 1 || !_scrollCtrl.hasClients) return 0.0;
+    final maxExtent = _scrollCtrl.position.maxScrollExtent;
+    if (maxExtent <= 0) return 0.0;
+    final fallbackHeight = _lastStageWidth > 0 ? _lastStageWidth / _defaultVerticalAspectRatio : 520.0;
+    var sumBefore = 0.0;
+    var sumAll = 0.0;
+    for (var i = 0; i < _images.length; i++) {
+      final ratio = _pageAspectRatios[_images[i].index];
+      final h = (ratio != null && ratio > 0 && _lastStageWidth > 0)
+          ? (_lastStageWidth / ratio)
+          : fallbackHeight;
+      if (i < targetPage) sumBefore += h;
+      sumAll += h;
+    }
+    if (sumAll <= 0) {
+      return (maxExtent * targetPage) / (_images.length - 1);
+    }
+    return (maxExtent * (sumBefore / sumAll)).clamp(0.0, maxExtent);
+  }
+
+  void _alignVerticalToPage(int targetPage, {int remainingAttempts = 3}) {
+    if (!_suppressVerticalScrollSync ||
+        !mounted ||
+        _mode != MobileReaderMode.vertical ||
+        !_scrollCtrl.hasClients ||
+        _images.isEmpty ||
+        targetPage != _currentPage) {
+      return;
+    }
+    final listBox = _verticalListKey.currentContext?.findRenderObject() as RenderBox?;
+    if (listBox == null || !listBox.hasSize) {
+      _suppressVerticalScrollSync = false;
+      return;
+    }
+    final targetCtx = _verticalItemContexts[targetPage];
+    if (targetCtx != null && targetCtx.mounted) {
+      final ro = targetCtx.findRenderObject();
+      if (ro is RenderBox && ro.attached && ro.hasSize) {
+        final dy = ro.localToGlobal(Offset.zero, ancestor: listBox).dy;
+        final nextOffset = (_scrollCtrl.offset + dy).clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        if ((nextOffset - _scrollCtrl.offset).abs() > 2.0) {
+          _scrollCtrl.jumpTo(nextOffset);
+        }
+        _suppressVerticalScrollSync = false;
+        return;
+      }
+    }
+    if (remainingAttempts <= 0) {
+      _suppressVerticalScrollSync = false;
+      return;
+    }
+    final visible = _collectVerticalExtents(listBox);
+    if (visible.isNotEmpty) {
+      visible.sort((a, b) => a.index.compareTo(b.index));
+      final anchorItem = visible.first;
+      final fallbackHeight = _lastStageWidth > 0 ? _lastStageWidth / _defaultVerticalAspectRatio : 520.0;
+      final deltaPages = targetPage - anchorItem.index;
+      if (deltaPages != 0) {
+        final nextOffset = (_scrollCtrl.offset + deltaPages * fallbackHeight)
+            .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        if ((nextOffset - _scrollCtrl.offset).abs() > 1.0) {
+          _scrollCtrl.jumpTo(nextOffset);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _alignVerticalToPage(targetPage, remainingAttempts: remainingAttempts - 1);
+          });
+          return;
+        }
+      }
+    }
+    _suppressVerticalScrollSync = false;
+  }
+
+  void _jumpToVerticalPage(int targetPage) {
+    if (!mounted ||
+        _mode != MobileReaderMode.vertical ||
+        !_scrollCtrl.hasClients ||
+        _images.isEmpty) {
+      _suppressVerticalScrollSync = false;
+      return;
+    }
+    final listBox = _verticalListKey.currentContext?.findRenderObject() as RenderBox?;
+    final targetCtx = _verticalItemContexts[targetPage];
+    if (listBox != null && listBox.hasSize && targetCtx != null && targetCtx.mounted) {
+      final ro = targetCtx.findRenderObject();
+      if (ro is RenderBox && ro.attached && ro.hasSize) {
+        final dy = ro.localToGlobal(Offset.zero, ancestor: listBox).dy;
+        final nextOffset = (_scrollCtrl.offset + dy).clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        _scrollCtrl.jumpTo(nextOffset);
+        _suppressVerticalScrollSync = false;
+        return;
+      }
+    }
+    final estOffset = _estimateVerticalOffsetForPage(targetPage);
+    _scrollCtrl.jumpTo(estOffset);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _alignVerticalToPage(targetPage);
+    });
+  }
+
   void _jumpToPage(int idx) {
     final clamped = idx.clamp(0, _images.isEmpty ? 0 : _images.length - 1);
     _onPageChanged(clamped);
     if (_mode == MobileReaderMode.vertical && _scrollCtrl.hasClients && _images.length > 1) {
       _suppressVerticalScrollSync = true;
-      final target = (_scrollCtrl.position.maxScrollExtent * clamped) / (_images.length - 1);
-      _scrollCtrl.jumpTo(target);
+      _jumpToVerticalPage(clamped);
     } else if (_mode == MobileReaderMode.doublePage && _pageCtrl.hasClients) {
       final spreads = _computeDoubleSpreads(ref.read(hybridControllerProvider).settings);
       _pageCtrl.jumpToPage(_spreadIndexForPage(clamped, spreads));
@@ -650,8 +1123,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _chapterCancelToken.cancel('chapter switched');
     }
     _chapterCancelToken = CancelToken();
-    _inFlight.clear();
+    _inFlightBytes.clear();
+    _inFlightDecodes.clear();
+    _localPathCache.clear();
     _pageAspectRatios.clear();
+    _verticalItemContexts.clear();
+    _evictTrackedReaderImages();
     _suppressVerticalScrollSync = false;
     if (_mode != MobileReaderMode.vertical) {
       final oldCtrl = _pageCtrl;
@@ -683,6 +1160,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (_mode == next) return;
     final settings = ref.read(hybridControllerProvider).settings;
     if (next != MobileReaderMode.vertical) {
+      _verticalItemContexts.clear();
       final oldCtrl = _pageCtrl;
       final initIndex = next == MobileReaderMode.doublePage
           ? _spreadIndexForPage(_currentPage, _computeDoubleSpreads(settings))
@@ -698,10 +1176,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (next == MobileReaderMode.vertical) {
       _suppressVerticalScrollSync = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scrollCtrl.hasClients && _images.length > 1) {
-          final target = (_scrollCtrl.position.maxScrollExtent * _currentPage) / (_images.length - 1);
-          _scrollCtrl.jumpTo(target);
-        }
+        _jumpToVerticalPage(_currentPage);
       });
     } else {
       _suppressVerticalScrollSync = false;
@@ -788,100 +1263,115 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (_images.isEmpty) return;
     showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-        child: LiquidGlassSurface(
-          variant: LiquidGlassVariant.tinted,
-          borderRadius: LiquidTokens.radiusSheet,
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-          child: SafeArea(
-            top: false,
-            child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.62,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.separator(ctx),
-                        borderRadius: BorderRadius.circular(999),
+      builder: (ctx) {
+        final mq = MediaQuery.of(ctx);
+        final thumbCacheWidth = ((mq.size.width / 4) * mq.devicePixelRatio).round().clamp(140, 320);
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+          child: LiquidGlassSurface(
+            variant: LiquidGlassVariant.tinted,
+            borderRadius: LiquidTokens.radiusSheet,
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
+            child: SafeArea(
+              top: false,
+              child: SizedBox(
+                height: mq.size.height * 0.62,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: LiquidTokens.separator(ctx),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text('快速跳页 (共 ${_images.length} 页)', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: GridView.builder(
-                      physics: const BouncingScrollPhysics(),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 4,
-                        mainAxisSpacing: 10,
-                        crossAxisSpacing: 10,
-                        childAspectRatio: 0.78,
-                      ),
-                      itemCount: _images.length,
-                      itemBuilder: (_, idx) {
-                        final active = idx == _currentPage;
-                        final item = _images[idx];
-                        return GestureDetector(
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            _jumpToPage(idx);
-                          },
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.separator(ctx),
-                                width: active ? 2 : 1,
-                              ),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                _ReaderPageImage(
-                                  key: ValueKey('thumb_${_photoId}_${item.index}'),
-                                  fit: BoxFit.cover,
-                                  initialBytes: _peekMemCache(_photoId, item.index),
-                                  loader: () => _loadPageBytesFor(_photoId, item, listIndex: idx, foreground: true),
+                    const SizedBox(height: 12),
+                    Text('快速跳页 (共 ${_images.length} 页)', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: GridView.builder(
+                        physics: const BouncingScrollPhysics(),
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 4,
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          childAspectRatio: 0.78,
+                        ),
+                        itemCount: _images.length,
+                        itemBuilder: (_, idx) {
+                          final active = idx == _currentPage;
+                          final item = _images[idx];
+                          return GestureDetector(
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _jumpToPage(idx);
+                            },
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.separator(ctx),
+                                  width: active ? 2 : 1,
                                 ),
-                                Positioned(
-                                  right: 4,
-                                  bottom: 4,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: active ? LiquidTokens.scene(ctx) : CupertinoColors.black.withValues(alpha: 0.7),
-                                      borderRadius: BorderRadius.circular(999),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  ReaderPageImage(
+                                    key: ValueKey('thumb_${_photoId}_${item.index}'),
+                                    fit: BoxFit.cover,
+                                    initialProvider: _peekWarmProvider(
+                                      _photoId,
+                                      item.index,
+                                      cacheWidth: thumbCacheWidth,
                                     ),
-                                    child: Text(
-                                      '${idx + 1}',
-                                      style: const TextStyle(
-                                        color: CupertinoColors.white,
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
+                                    loader: (isActive) => _loadPageImageProvider(
+                                      _photoId,
+                                      item,
+                                      listIndex: idx,
+                                      cacheWidth: thumbCacheWidth,
+                                      foreground: true,
+                                      isActive: isActive,
+                                    ),
+                                  ),
+                                  Positioned(
+                                    right: 4,
+                                    bottom: 4,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: active ? LiquidTokens.scene(ctx) : CupertinoColors.black.withValues(alpha: 0.7),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '${idx + 1}',
+                                        style: const TextStyle(
+                                          color: CupertinoColors.white,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1129,6 +1619,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final dpr = mq.devicePixelRatio;
     final verticalCacheWidth = (stageWidth * dpr).round().clamp(480, 1600);
     final pagedCacheWidth = (stageWidth * dpr * 1.25).round().clamp(720, 2048);
+    if (stageWidth > 0) _lastStageWidth = stageWidth;
+    _lastVerticalCacheWidth = verticalCacheWidth;
+    _lastPagedCacheWidth = pagedCacheWidth;
 
     final settings = ref.watch(hybridControllerProvider.select((s) => s.settings));
     final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
@@ -1188,6 +1681,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               onPointerDown: (_) => _suppressVerticalScrollSync = false,
                               onPointerSignal: (_) => _suppressVerticalScrollSync = false,
                               child: ListView.builder(
+                                key: _verticalListKey,
                                 controller: _scrollCtrl,
                                 cacheExtent: 900,
                                 physics: const BouncingScrollPhysics(),
@@ -1220,14 +1714,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     );
                                   }
                                   final item = _images[idx];
-                                  return _ReaderPageImage(
-                                    key: ValueKey('${_photoId}_${item.index}'),
-                                    fit: BoxFit.fitWidth,
-                                    cacheWidth: verticalCacheWidth,
-                                    initialBytes: _peekMemCache(_photoId, item.index),
-                                    knownAspectRatio: _pageAspectRatios[item.index],
-                                    onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
-                                    loader: () => _loadPageBytesFor(_photoId, item, listIndex: idx, foreground: true),
+                                  return _VerticalReaderItem(
+                                    index: idx,
+                                    onMount: (i, itemCtx) => _verticalItemContexts[i] = itemCtx,
+                                    onUnmount: (i, itemCtx) {
+                                      if (identical(_verticalItemContexts[i], itemCtx)) {
+                                        _verticalItemContexts.remove(i);
+                                      }
+                                    },
+                                    child: ReaderPageImage(
+                                      key: ValueKey('${_photoId}_${item.index}'),
+                                      fit: BoxFit.fitWidth,
+                                      fallbackAspectRatio: _defaultVerticalAspectRatio,
+                                      knownAspectRatio: _pageAspectRatios[item.index],
+                                      onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
+                                      initialProvider: _peekWarmProvider(
+                                        _photoId,
+                                        item.index,
+                                        cacheWidth: verticalCacheWidth,
+                                      ),
+                                      loader: (isActive) => _loadPageImageProvider(
+                                        _photoId,
+                                        item,
+                                        listIndex: idx,
+                                        cacheWidth: verticalCacheWidth,
+                                        foreground: true,
+                                        isActive: isActive,
+                                      ),
+                                    ),
                                   );
                                 },
                               ),
@@ -1254,16 +1768,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                           children: [
                                             for (final pIdx in ordered)
                                               Expanded(
-                                                child: _ReaderPageImage(
+                                                child: ReaderPageImage(
                                                   key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
                                                   fit: BoxFit.contain,
-                                                  cacheWidth: pagedCacheWidth,
-                                                  initialBytes: _peekMemCache(_photoId, _images[pIdx].index),
-                                                  loader: () => _loadPageBytesFor(
+                                                  initialProvider: _peekWarmProvider(
+                                                    _photoId,
+                                                    _images[pIdx].index,
+                                                    cacheWidth: pagedCacheWidth,
+                                                  ),
+                                                  loader: (isActive) => _loadPageImageProvider(
                                                     _photoId,
                                                     _images[pIdx],
                                                     listIndex: pIdx,
+                                                    cacheWidth: pagedCacheWidth,
                                                     foreground: true,
+                                                    isActive: isActive,
                                                   ),
                                                 ),
                                               ),
@@ -1285,16 +1804,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                       minScale: 1.0,
                                       maxScale: 4.0,
                                       child: SizedBox.expand(
-                                        child: _ReaderPageImage(
+                                        child: ReaderPageImage(
                                           key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
                                           fit: BoxFit.contain,
-                                          cacheWidth: pagedCacheWidth,
-                                          initialBytes: _peekMemCache(_photoId, item.index),
-                                          loader: () => _loadPageBytesFor(
+                                          initialProvider: _peekWarmProvider(
+                                            _photoId,
+                                            item.index,
+                                            cacheWidth: pagedCacheWidth,
+                                          ),
+                                          loader: (isActive) => _loadPageImageProvider(
                                             _photoId,
                                             item,
                                             listIndex: idx,
+                                            cacheWidth: pagedCacheWidth,
                                             foreground: true,
+                                            isActive: isActive,
                                           ),
                                         ),
                                       ),
@@ -1695,41 +2219,86 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 }
 
-class _ReaderPageImage extends StatefulWidget {
-  final Future<Uint8List> Function() loader;
-  final Uint8List? initialBytes;
+class _VerticalReaderItem extends StatefulWidget {
+  final int index;
+  final void Function(int index, BuildContext context) onMount;
+  final void Function(int index, BuildContext context) onUnmount;
+  final Widget child;
+
+  const _VerticalReaderItem({
+    required this.index,
+    required this.onMount,
+    required this.onUnmount,
+    required this.child,
+  });
+
+  @override
+  State<_VerticalReaderItem> createState() => _VerticalReaderItemState();
+}
+
+class _VerticalReaderItemState extends State<_VerticalReaderItem> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMount(widget.index, context);
+  }
+
+  @override
+  void didUpdateWidget(covariant _VerticalReaderItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      widget.onUnmount(oldWidget.index, context);
+      widget.onMount(widget.index, context);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onUnmount(widget.index, context);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class ReaderPageImage extends StatefulWidget {
+  final Future<ImageProvider?> Function(bool Function() isActive) loader;
+  final ImageProvider? initialProvider;
   final BoxFit fit;
-  final int? cacheWidth;
+  final double? fallbackAspectRatio;
   final double? knownAspectRatio;
   final ValueChanged<double>? onAspectRatio;
 
-  const _ReaderPageImage({
+  const ReaderPageImage({
     super.key,
     required this.loader,
-    this.initialBytes,
+    this.initialProvider,
     this.fit = BoxFit.fitWidth,
-    this.cacheWidth,
+    this.fallbackAspectRatio,
     this.knownAspectRatio,
     this.onAspectRatio,
   });
 
   @override
-  State<_ReaderPageImage> createState() => _ReaderPageImageState();
+  State<ReaderPageImage> createState() => _ReaderPageImageState();
 }
 
-class _ReaderPageImageState extends State<_ReaderPageImage> {
-  Uint8List? _resolvedBytes;
-  Future<Uint8List>? _future;
+class _ReaderPageImageState extends State<ReaderPageImage> {
+  ImageProvider? _resolvedProvider;
+  Future<ImageProvider?>? _future;
   bool _reportedAspect = false;
+
+  bool _isActive() => mounted;
 
   @override
   void initState() {
     super.initState();
-    final init = widget.initialBytes;
-    if (init != null && init.isNotEmpty) {
-      _resolvedBytes = init;
+    final init = widget.initialProvider;
+    if (init != null) {
+      _resolvedProvider = init;
     } else {
-      _future = widget.loader();
+      _future = widget.loader(_isActive);
     }
   }
 
@@ -1738,77 +2307,91 @@ class _ReaderPageImageState extends State<_ReaderPageImage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.key != widget.key) {
       _reportedAspect = false;
-      final init = widget.initialBytes;
-      if (init != null && init.isNotEmpty) {
-        _resolvedBytes = init;
+      final init = widget.initialProvider;
+      if (init != null) {
+        _resolvedProvider = init;
         _future = null;
       } else {
-        _resolvedBytes = null;
-        _future = widget.loader();
+        _resolvedProvider = null;
+        _future = widget.loader(_isActive);
       }
-    } else if (_resolvedBytes == null &&
-        widget.initialBytes != null &&
-        widget.initialBytes!.isNotEmpty) {
-      _resolvedBytes = widget.initialBytes;
+    } else if (_resolvedProvider == null && widget.initialProvider != null) {
+      _resolvedProvider = widget.initialProvider;
       _future = null;
     }
   }
 
-  Widget _buildImage(Uint8List bytes) {
-    if (!_reportedAspect && widget.onAspectRatio != null && widget.knownAspectRatio == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _reportedAspect) return;
-        final sz = context.size;
-        if (sz != null && sz.width > 0 && sz.height > 0) {
-          _reportedAspect = true;
-          widget.onAspectRatio?.call(sz.width / sz.height);
-        }
-      });
+  Widget _buildPlaceholder() {
+    if (widget.fit == BoxFit.fitWidth) {
+      final ratio = widget.knownAspectRatio ?? widget.fallbackAspectRatio;
+      if (ratio != null && ratio > 0) {
+        return AspectRatio(
+          aspectRatio: ratio,
+          child: const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white)),
+        );
+      }
+      return const SizedBox(
+        height: 360,
+        child: Center(child: CupertinoActivityIndicator(color: CupertinoColors.white)),
+      );
     }
-    return Image.memory(
-      bytes,
+    return const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white));
+  }
+
+  Widget _buildErrorWidget() {
+    final btn = CupertinoButton(
+      onPressed: () => setState(() {
+        _resolvedProvider = null;
+        _future = widget.loader(_isActive);
+      }),
+      child: const Text('加载失败，点击重试'),
+    );
+    if (widget.fit == BoxFit.fitWidth) {
+      return SizedBox(height: 260, child: Center(child: btn));
+    }
+    return Center(child: btn);
+  }
+
+  Widget _buildImage(ImageProvider provider) {
+    return Image(
+      image: provider,
       fit: widget.fit,
       width: widget.fit == BoxFit.fitWidth ? double.infinity : null,
-      cacheWidth: widget.cacheWidth,
       gaplessPlayback: true,
+      frameBuilder: (ctx, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded || frame != null) {
+          if (!_reportedAspect && widget.onAspectRatio != null && widget.knownAspectRatio == null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || _reportedAspect) return;
+              final sz = context.size;
+              if (sz != null && sz.width > 0 && sz.height > 0) {
+                _reportedAspect = true;
+                widget.onAspectRatio?.call(sz.width / sz.height);
+              }
+            });
+          }
+          return child;
+        }
+        return _buildPlaceholder();
+      },
+      errorBuilder: (ctx, _, __) => _buildErrorWidget(),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final direct = _resolvedBytes;
-    if (direct != null && direct.isNotEmpty) {
+    final direct = _resolvedProvider;
+    if (direct != null) {
       return _buildImage(direct);
     }
-    return FutureBuilder<Uint8List>(
+    return FutureBuilder<ImageProvider?>(
       future: _future,
       builder: (ctx, snap) {
         if (snap.connectionState != ConnectionState.done) {
-          final ratio = widget.knownAspectRatio;
-          if (ratio != null && ratio > 0 && widget.fit == BoxFit.fitWidth) {
-            return AspectRatio(
-              aspectRatio: ratio,
-              child: const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white)),
-            );
-          }
-          return const SizedBox(
-            height: 360,
-            child: Center(child: CupertinoActivityIndicator(color: CupertinoColors.white)),
-          );
+          return _buildPlaceholder();
         }
-        if (snap.hasError || !snap.hasData || snap.data!.isEmpty) {
-          return SizedBox(
-            height: 260,
-            child: Center(
-              child: CupertinoButton(
-                onPressed: () => setState(() {
-                  _resolvedBytes = null;
-                  _future = widget.loader();
-                }),
-                child: const Text('加载失败，点击重试'),
-              ),
-            ),
-          );
+        if (snap.hasError || !snap.hasData || snap.data == null) {
+          return _buildErrorWidget();
         }
         return _buildImage(snap.data!);
       },
