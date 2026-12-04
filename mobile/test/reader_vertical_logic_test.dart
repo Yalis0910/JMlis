@@ -112,4 +112,115 @@ void main() {
     expect(decodingSize.width, 360);
     expect(decodingSize.height, closeTo(500.0, 0.5));
   });
+
+  testWidgets('ReaderPageImage retries via retryLoader and recovers from error state', (tester) async {
+    var loadCalls = 0;
+    var retryCalls = 0;
+    final retryCompleter = Completer<ImageProvider?>();
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            width: 360,
+            child: ReaderPageImage(
+              key: const ValueKey('test_retry_page'),
+              fit: BoxFit.fitWidth,
+              fallbackAspectRatio: 0.72,
+              loader: (_) {
+                loadCalls++;
+                return Future<ImageProvider?>.error(Exception('initial failure'));
+              },
+              retryLoader: (_) {
+                retryCalls++;
+                return retryCompleter.future;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    expect(loadCalls, 1);
+    expect(retryCalls, 0);
+    expect(find.text('加载失败，点击重试'), findsOneWidget);
+
+    await tester.tap(find.text('加载失败，点击重试'));
+    await tester.pump();
+    expect(retryCalls, 1);
+    expect(find.text('加载失败，点击重试'), findsNothing);
+    expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
+
+    retryCompleter.complete(const _PendingImageProvider());
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('加载失败，点击重试'), findsNothing);
+  });
+
+  group('PriorityFetchGate', () {
+    test('enforces maxConcurrent strictly without slot overshoot when waking waiters', () async {
+      final gate = PriorityFetchGate(2);
+      var active = 0;
+      var peak = 0;
+      final gates = List.generate(5, (_) => Completer<void>());
+      final order = <int>[];
+
+      final futures = <Future<void>>[];
+      for (var i = 0; i < 5; i++) {
+        final idx = i;
+        futures.add(
+          gate.run(
+            key: 'k$idx',
+            priority: idx == 4 ? 0 : 1,
+            distance: idx,
+            task: () async {
+              active++;
+              if (active > peak) peak = active;
+              order.add(idx);
+              await gates[idx].future;
+              active--;
+            },
+          ),
+        );
+      }
+
+      // Tasks 0 and 1 start immediately; 2, 3, 4 are queued (4 has higher priority 0).
+      expect(order, [0, 1]);
+      expect(peak, 2);
+
+      // Finish task 0 -> wakes task 4, while task 5 arrives synchronously before microtask flush.
+      gates[0].complete();
+      final extraCompleter = Completer<void>();
+      final extraFuture = gate.run(
+        key: 'k_extra',
+        priority: 0,
+        task: () async {
+          active++;
+          if (active > peak) peak = active;
+          order.add(99);
+          await extraCompleter.future;
+          active--;
+        },
+      );
+
+      await Future<void>.delayed(Duration.zero);
+      expect(order, [0, 1, 99]);
+      expect(peak, 2);
+
+      gates[1].complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(order, [0, 1, 99, 4]);
+      expect(peak, 2);
+
+      for (var i = 2; i < 5; i++) {
+        gates[i].complete();
+      }
+      extraCompleter.complete();
+      await Future.wait([...futures, extraFuture]);
+      expect(peak, 2);
+      expect(active, 0);
+    });
+  });
 }
