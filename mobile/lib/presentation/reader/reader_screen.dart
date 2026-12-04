@@ -114,13 +114,13 @@ class _QueuedWaiter {
   });
 }
 
-class _PriorityFetchGate {
+class PriorityFetchGate {
   final int maxConcurrent;
   int _active = 0;
   int _seqCounter = 0;
   final List<_QueuedWaiter> _waiters = [];
 
-  _PriorityFetchGate(this.maxConcurrent);
+  PriorityFetchGate(int maxConcurrent) : maxConcurrent = math.max(1, maxConcurrent);
 
   void boost(String key, {int priority = 0, int distance = 0}) {
     for (final w in _waiters) {
@@ -162,14 +162,18 @@ class _PriorityFetchGate {
       );
       _waiters.add(w);
       await w.completer.future;
+    } else {
+      // Reserve slot synchronously before awaiting so queued waiters cannot be bypassed.
+      _active++;
     }
-    _active++;
     try {
       return await task();
     } finally {
-      _active--;
       if (_waiters.isNotEmpty) {
+        // Hand the active slot directly to the next waiter without dipping _active.
         _popBestWaiter().completer.complete();
+      } else {
+        _active--;
       }
     }
   }
@@ -184,18 +188,18 @@ class _CachedPageBytes {
 }
 
 class _InFlightBytesLoad {
-  final Future<Uint8List> future;
+  late final Future<Uint8List> future;
   bool isForeground;
 
-  _InFlightBytesLoad(this.future, {required this.isForeground});
+  _InFlightBytesLoad({required this.isForeground});
 }
 
 class _InFlightDecodeLoad {
-  final Future<ImageProvider?> future;
+  late final Future<ImageProvider?> future;
   bool isForeground;
   final List<bool Function()> activeChecks = [];
 
-  _InFlightDecodeLoad(this.future, {required this.isForeground});
+  _InFlightDecodeLoad({required this.isForeground});
 
   bool get hasActiveConsumer => activeChecks.any((check) => check());
 }
@@ -240,8 +244,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final GlobalKey _verticalListKey = GlobalKey();
   late PageController _pageCtrl;
   final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(0);
-  final _PriorityFetchGate _fetchGate = _PriorityFetchGate(5);
-  final _PriorityFetchGate _decodeGate = _PriorityFetchGate(4);
+  final PriorityFetchGate _fetchGate = PriorityFetchGate(5);
+  final PriorityFetchGate _decodeGate = PriorityFetchGate(4);
   CancelToken _chapterCancelToken = CancelToken();
 
   late String _photoId;
@@ -623,6 +627,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     return null;
   }
 
+  void _invalidatePageCaches(String pid, int itemIndex, int? cacheWidth) {
+    final pageKey = _pageKey(pid, itemIndex);
+    final decodeKey = _decodeKey(pid, itemIndex, cacheWidth);
+    final warm = _warmProviders.remove(decodeKey);
+    if (warm != null) {
+      _trackedImageProviders.remove(warm.provider);
+      warm.provider.evict().catchError((_) => false);
+    }
+    final removedBytes = _memCache.remove(pageKey);
+    if (removedBytes != null) {
+      _memCacheBytes = math.max(0, _memCacheBytes - removedBytes.bytes.lengthInBytes);
+    }
+    _localPathCache.remove(pageKey);
+  }
+
   Future<Uint8List> _fetchRemoteBytes(
     String pid,
     ChapterImageItem item, {
@@ -645,7 +664,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
 
     final token = _chapterCancelToken;
-    late final _InFlightBytesLoad inflight;
+    // Construct inflight before _fetchGate.run so synchronous task execution never reads uninitialized late state.
+    final inflight = _InFlightBytesLoad(isForeground: foreground);
     final future = _fetchGate.run(
       key: key,
       priority: foreground ? 0 : 1,
@@ -677,7 +697,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       },
     );
 
-    inflight = _InFlightBytesLoad(future, isForeground: foreground);
+    inflight.future = future;
     _inFlightBytes[key] = inflight;
     future.whenComplete(() {
       if (identical(_inFlightBytes[key], inflight)) {
@@ -731,6 +751,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       if (mounted && !_chapterCancelToken.isCancelled) {
         _warmProviders[decodeKey] = _WarmImageEntry(sizedProvider, cacheKey);
       }
+    } catch (_) {
+      _trackedImageProviders.remove(sizedProvider);
+      sizedProvider.evict().catchError((_) => false);
+      rethrow;
     } finally {
       stream.removeListener(listener);
     }
@@ -744,43 +768,51 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     bool foreground = true,
     int distance = 0,
     bool Function()? isActive,
+    bool forceRefresh = false,
   }) async {
     final orderIdx = listIndex ?? math.max(0, item.index - 1);
     final pageKey = _pageKey(pid, item.index);
     final decodeKey = _decodeKey(pid, item.index, cacheWidth);
     final token = _chapterCancelToken;
 
-    final warm = _peekWarmProvider(pid, item.index, cacheWidth: cacheWidth);
-    if (warm != null) {
-      return warm;
+    if (forceRefresh) {
+      _invalidatePageCaches(pid, item.index, cacheWidth);
+    } else {
+      final warm = _peekWarmProvider(pid, item.index, cacheWidth: cacheWidth);
+      if (warm != null) {
+        return warm;
+      }
+
+      final existingDecode = _inFlightDecodes[decodeKey];
+      if (existingDecode != null) {
+        if (isActive != null) {
+          existingDecode.activeChecks.add(isActive);
+        }
+        if (foreground && !existingDecode.isForeground) {
+          existingDecode.isForeground = true;
+          _decodeGate.boost(decodeKey, priority: 0, distance: 0);
+          _fetchGate.boost(pageKey, priority: 0, distance: 0);
+        }
+        final res = await existingDecode.future;
+        if (res == null && (isActive?.call() ?? false) && mounted && !token.isCancelled) {
+          return _loadPageImageProvider(
+            pid,
+            item,
+            listIndex: listIndex,
+            cacheWidth: cacheWidth,
+            foreground: foreground,
+            distance: distance,
+            isActive: isActive,
+          );
+        }
+        return res;
+      }
     }
 
-    final existingDecode = _inFlightDecodes[decodeKey];
-    if (existingDecode != null) {
-      if (isActive != null) {
-        existingDecode.activeChecks.add(isActive);
-      }
-      if (foreground && !existingDecode.isForeground) {
-        existingDecode.isForeground = true;
-        _decodeGate.boost(decodeKey, priority: 0, distance: 0);
-        _fetchGate.boost(pageKey, priority: 0, distance: 0);
-      }
-      final res = await existingDecode.future;
-      if (res == null && (isActive?.call() ?? false) && mounted && !token.isCancelled) {
-        return _loadPageImageProvider(
-          pid,
-          item,
-          listIndex: listIndex,
-          cacheWidth: cacheWidth,
-          foreground: foreground,
-          distance: distance,
-          isActive: isActive,
-        );
-      }
-      return res;
+    final inflight = _InFlightDecodeLoad(isForeground: foreground);
+    if (isActive != null) {
+      inflight.activeChecks.add(isActive);
     }
-
-    late final _InFlightDecodeLoad inflight;
     final future = () async {
       if (!mounted || token.isCancelled) return null;
 
@@ -793,7 +825,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           pid,
           item,
           orderIdx: orderIdx,
-          foreground: foreground,
+          foreground: inflight.isForeground,
           distance: distance,
         );
         if (!mounted || token.isCancelled || remoteBytes.isEmpty) {
@@ -835,10 +867,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       );
     }();
 
-    inflight = _InFlightDecodeLoad(future, isForeground: foreground);
-    if (isActive != null) {
-      inflight.activeChecks.add(isActive);
-    }
+    inflight.future = future;
     _inFlightDecodes[decodeKey] = inflight;
     future.whenComplete(() {
       if (identical(_inFlightDecodes[decodeKey], inflight)) {
@@ -846,6 +875,44 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     });
     return future;
+  }
+
+  Widget _buildReaderPageImage({
+    required Key key,
+    required ChapterImageItem item,
+    required int listIndex,
+    required int cacheWidth,
+    required BoxFit fit,
+    double? fallbackAspectRatio,
+    double? knownAspectRatio,
+    ValueChanged<double>? onAspectRatio,
+  }) {
+    final pid = _photoId;
+    return ReaderPageImage(
+      key: key,
+      fit: fit,
+      fallbackAspectRatio: fallbackAspectRatio,
+      knownAspectRatio: knownAspectRatio,
+      onAspectRatio: onAspectRatio,
+      initialProvider: _peekWarmProvider(pid, item.index, cacheWidth: cacheWidth),
+      loader: (isActive) => _loadPageImageProvider(
+        pid,
+        item,
+        listIndex: listIndex,
+        cacheWidth: cacheWidth,
+        foreground: true,
+        isActive: isActive,
+      ),
+      retryLoader: (isActive) => _loadPageImageProvider(
+        pid,
+        item,
+        listIndex: listIndex,
+        cacheWidth: cacheWidth,
+        foreground: true,
+        isActive: isActive,
+        forceRefresh: true,
+      ),
+    );
   }
 
   void _schedulePreload(int anchorPage) {
@@ -1320,22 +1387,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               child: Stack(
                                 fit: StackFit.expand,
                                 children: [
-                                  ReaderPageImage(
+                                  _buildReaderPageImage(
                                     key: ValueKey('thumb_${_photoId}_${item.index}'),
                                     fit: BoxFit.cover,
-                                    initialProvider: _peekWarmProvider(
-                                      _photoId,
-                                      item.index,
-                                      cacheWidth: thumbCacheWidth,
-                                    ),
-                                    loader: (isActive) => _loadPageImageProvider(
-                                      _photoId,
-                                      item,
-                                      listIndex: idx,
-                                      cacheWidth: thumbCacheWidth,
-                                      foreground: true,
-                                      isActive: isActive,
-                                    ),
+                                    item: item,
+                                    listIndex: idx,
+                                    cacheWidth: thumbCacheWidth,
                                   ),
                                   Positioned(
                                     right: 4,
@@ -1720,25 +1777,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                         _verticalItemContexts.remove(i);
                                       }
                                     },
-                                    child: ReaderPageImage(
+                                    child: _buildReaderPageImage(
                                       key: ValueKey('${_photoId}_${item.index}'),
                                       fit: BoxFit.fitWidth,
                                       fallbackAspectRatio: _defaultVerticalAspectRatio,
                                       knownAspectRatio: _pageAspectRatios[item.index],
                                       onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
-                                      initialProvider: _peekWarmProvider(
-                                        _photoId,
-                                        item.index,
-                                        cacheWidth: verticalCacheWidth,
-                                      ),
-                                      loader: (isActive) => _loadPageImageProvider(
-                                        _photoId,
-                                        item,
-                                        listIndex: idx,
-                                        cacheWidth: verticalCacheWidth,
-                                        foreground: true,
-                                        isActive: isActive,
-                                      ),
+                                      item: item,
+                                      listIndex: idx,
+                                      cacheWidth: verticalCacheWidth,
                                     ),
                                   );
                                 },
@@ -1766,22 +1813,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                           children: [
                                             for (final pIdx in ordered)
                                               Expanded(
-                                                child: ReaderPageImage(
+                                                child: _buildReaderPageImage(
                                                   key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
                                                   fit: BoxFit.contain,
-                                                  initialProvider: _peekWarmProvider(
-                                                    _photoId,
-                                                    _images[pIdx].index,
-                                                    cacheWidth: pagedCacheWidth,
-                                                  ),
-                                                  loader: (isActive) => _loadPageImageProvider(
-                                                    _photoId,
-                                                    _images[pIdx],
-                                                    listIndex: pIdx,
-                                                    cacheWidth: pagedCacheWidth,
-                                                    foreground: true,
-                                                    isActive: isActive,
-                                                  ),
+                                                  item: _images[pIdx],
+                                                  listIndex: pIdx,
+                                                  cacheWidth: pagedCacheWidth,
                                                 ),
                                               ),
                                           ],
@@ -1802,22 +1839,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                       minScale: 1.0,
                                       maxScale: 4.0,
                                       child: SizedBox.expand(
-                                        child: ReaderPageImage(
+                                        child: _buildReaderPageImage(
                                           key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
                                           fit: BoxFit.contain,
-                                          initialProvider: _peekWarmProvider(
-                                            _photoId,
-                                            item.index,
-                                            cacheWidth: pagedCacheWidth,
-                                          ),
-                                          loader: (isActive) => _loadPageImageProvider(
-                                            _photoId,
-                                            item,
-                                            listIndex: idx,
-                                            cacheWidth: pagedCacheWidth,
-                                            foreground: true,
-                                            isActive: isActive,
-                                          ),
+                                          item: item,
+                                          listIndex: idx,
+                                          cacheWidth: pagedCacheWidth,
                                         ),
                                       ),
                                     );
@@ -2262,6 +2289,7 @@ class _VerticalReaderItemState extends State<_VerticalReaderItem> {
 
 class ReaderPageImage extends StatefulWidget {
   final Future<ImageProvider?> Function(bool Function() isActive) loader;
+  final Future<ImageProvider?> Function(bool Function() isActive)? retryLoader;
   final ImageProvider? initialProvider;
   final BoxFit fit;
   final double? fallbackAspectRatio;
@@ -2271,6 +2299,7 @@ class ReaderPageImage extends StatefulWidget {
   const ReaderPageImage({
     super.key,
     required this.loader,
+    this.retryLoader,
     this.initialProvider,
     this.fit = BoxFit.fitWidth,
     this.fallbackAspectRatio,
@@ -2340,7 +2369,7 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
     final btn = CupertinoButton(
       onPressed: () => setState(() {
         _resolvedProvider = null;
-        _future = widget.loader(_isActive);
+        _future = (widget.retryLoader ?? widget.loader)(_isActive);
       }),
       child: const Text('加载失败，点击重试'),
     );
