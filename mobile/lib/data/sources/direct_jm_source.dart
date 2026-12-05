@@ -686,6 +686,7 @@ class DirectJmSource implements ComicDataSource {
       views: '${d['total_views'] ?? '0'}',
       likes: '${d['likes'] ?? '0'}',
       commentCount: int.tryParse('${d['comment_total'] ?? '0'}') ?? 0,
+      pageCount: parseJsonInt(d['total_photos'] ?? d['page_count']),
       pubDate: '${d['pub_date'] ?? ''}',
       updateDate: '${d['update_date'] ?? ''}',
       coverUrl: covers.first,

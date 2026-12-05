@@ -900,6 +900,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                             [
                               '${d.views} 阅读',
                               '${d.likes} 喜欢',
+                              if (d.pageCount > 0) '${d.pageCount} 页',
                               if (d.pubDate.isNotEmpty && d.pubDate != '0') '发布 ${d.pubDate}',
                             ].join(' · '),
                             style: TextStyle(
@@ -1060,19 +1061,29 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                         color: LiquidTokens.muted(context),
                       ),
                     ),
-                    if ((d.pubDate.isNotEmpty && d.pubDate != '0') ||
-                        (d.updateDate.isNotEmpty && d.updateDate != '0')) ...[
-                      const SizedBox(height: 12),
-                      Container(height: 0.7, color: LiquidTokens.separator(context)),
-                      const SizedBox(height: 10),
-                      Text(
-                        [
+                    Builder(
+                      builder: (ctx) {
+                        final introMeta = <String>[
+                          if (d.episodes.length == 1 && d.pageCount > 0) '单章节 (${d.pageCount}P)',
+                          if (d.episodes.length > 1 && d.pageCount > 0) '共 ${d.episodes.length} 话 · ${d.pageCount}P',
                           if (d.pubDate.isNotEmpty && d.pubDate != '0') '发布时间：${d.pubDate}',
                           if (d.updateDate.isNotEmpty && d.updateDate != '0') '更新时间：${d.updateDate}',
-                        ].join('   ·   '),
-                        style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                      ),
-                    ],
+                        ];
+                        if (introMeta.isEmpty) return const SizedBox.shrink();
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SizedBox(height: 12),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            const SizedBox(height: 10),
+                            Text(
+                              introMeta.join('   ·   '),
+                              style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),
@@ -1129,7 +1140,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '共 ${d.episodes.length} 话',
+                  d.episodes.length == 1 && d.pageCount > 0
+                      ? '共 1 话 (${d.pageCount}P)'
+                      : '共 ${d.episodes.length} 话',
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
                 Row(
@@ -1243,6 +1256,15 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                       color: isCurrent ? LiquidTokens.accentStrong(ctx) : LiquidTokens.ink(ctx),
                     ),
                   ),
+                  subtitle: d.episodes.length == 1 && d.pageCount > 0
+                      ? Text(
+                          '单章节 · 共 ${d.pageCount}P',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: LiquidTokens.muted(ctx),
+                          ),
+                        )
+                      : null,
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1579,7 +1601,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                           child: Text(
                                             historyMatch != null
                                                 ? '继续阅读 (第${historyMatch.pageIndex + 1}页)'
-                                                : '开始阅读',
+                                                : (d.episodes.length == 1 && d.pageCount > 0
+                                                    ? '开始阅读 (${d.pageCount}P)'
+                                                    : '开始阅读'),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
