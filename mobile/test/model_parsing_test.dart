@@ -169,5 +169,22 @@ void main() {
     expect(task.status, OfflineTaskStatus.running);
     expect(task.progressPercent, 50);
     expect(task.toJson()['folder_id'], 'f1');
+
+    const singleChapter = ComicDetail(
+      albumId: '500001',
+      title: 'Single Chapter Comic',
+      coverUrl: 'https://example.com/c.jpg',
+      pageCount: 36,
+      episodes: [ComicEpisode(photoId: '500001', index: 1, name: 'Single Chapter Comic')],
+    );
+    expect(singleChapter.pageCount, 36);
+    expect(singleChapter.episodes.length, 1);
+
+    const defaultDetail = ComicDetail(
+      albumId: '500002',
+      title: 'Default Comic',
+      coverUrl: 'https://example.com/c2.jpg',
+    );
+    expect(defaultDetail.pageCount, 0);
   });
 }

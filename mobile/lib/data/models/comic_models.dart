@@ -43,6 +43,7 @@ class ComicDetail {
   final String views;
   final String likes;
   final int commentCount;
+  final int pageCount;
   final String pubDate;
   final String updateDate;
   final String coverUrl;
@@ -63,6 +64,7 @@ class ComicDetail {
     this.views = '0',
     this.likes = '0',
     this.commentCount = 0,
+    this.pageCount = 0,
     this.pubDate = '',
     this.updateDate = '',
     required this.coverUrl,

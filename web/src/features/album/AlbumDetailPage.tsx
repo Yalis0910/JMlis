@@ -275,6 +275,7 @@ export function AlbumDetailPage() {
 
   const firstEp = album.episodes[0];
   const cleanDesc = cleanHtmlText(album.description);
+  const isSingleChapterWithPages = album.episodes.length === 1 && album.page_count > 0;
 
   return (
     <div className="space-y-9">
@@ -329,7 +330,7 @@ export function AlbumDetailPage() {
                   </span>
                   <span>{album.views} 阅读</span>
                   <span>· {album.likes} 喜欢</span>
-                  <span>· {album.page_count || '?'} 页</span>
+                  {album.page_count > 0 && <span>· {album.page_count} 页</span>}
                   {album.pub_date && String(album.pub_date) !== '0' && <span>· 发布 {album.pub_date}</span>}
                   {album.update_date && String(album.update_date) !== '0' && <span>· 更新 {album.update_date}</span>}
                 </div>
@@ -426,7 +427,7 @@ export function AlbumDetailPage() {
                         boxShadow: '0 10px 24px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255,255,255,0.9)',
                       }}
                     >
-                      <BookOpen className="w-4 h-4" /> 开始阅读
+                      <BookOpen className="w-4 h-4" /> 开始阅读{isSingleChapterWithPages ? ` (${album.page_count}P)` : ''}
                     </button>
                   )
                 )}
@@ -514,7 +515,11 @@ export function AlbumDetailPage() {
       {/* 章节列表（Solid Reading Surface） */}
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">章节目录 ({album.episodes.length})</h2>
+          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">
+            {isSingleChapterWithPages
+              ? `章节目录 (单章节 · ${album.page_count}P)`
+              : `章节目录 (${album.episodes.length})`}
+          </h2>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -572,7 +577,13 @@ export function AlbumDetailPage() {
                       第 {ep.index} 话 {ep.name || ''}
                     </div>
                     <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
-                      {isCurrent ? '上次阅读' : `ID ${ep.photo_id}`}
+                      {isCurrent
+                        ? isSingleChapterWithPages
+                          ? `上次阅读 · ${album.page_count}P`
+                          : '上次阅读'
+                        : isSingleChapterWithPages
+                          ? `共 ${album.page_count}P · ID ${ep.photo_id}`
+                          : `ID ${ep.photo_id}`}
                     </div>
                   </div>
                   <button
@@ -599,7 +610,11 @@ export function AlbumDetailPage() {
               <InsetRow
                 key={ep.photo_id}
                 label={`第 ${ep.index} 话 ${ep.name || ''}`}
-                sublabel={`Photo ID: ${ep.photo_id}`}
+                sublabel={
+                  isSingleChapterWithPages
+                    ? `共 ${album.page_count}P · Photo ID: ${ep.photo_id}`
+                    : `Photo ID: ${ep.photo_id}`
+                }
                 isLast={idx === sortedEpisodes.length - 1}
                 onClick={() => navigate(`/read/online/${album.album_id}/${ep.photo_id}`)}
                 right={

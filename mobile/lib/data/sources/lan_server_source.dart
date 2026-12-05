@@ -293,6 +293,7 @@ class LanServerSource implements ComicDataSource {
       views: '${d['views'] ?? '0'}',
       likes: '${d['likes'] ?? '0'}',
       commentCount: parseJsonInt(d['comment_count']),
+      pageCount: parseJsonInt(d['page_count']),
       pubDate: '${d['pub_date'] ?? ''}',
       updateDate: '${d['update_date'] ?? ''}',
       coverUrl: _absUrl('${d['cover_url']}'),
