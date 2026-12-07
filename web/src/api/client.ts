@@ -380,6 +380,16 @@ export const api = {
     }),
   deleteLibraryItem: (albumId: string, removeFiles = false) =>
     request(`/library/${albumId}?remove_files=${removeFiles}`, { method: 'DELETE' }),
+  batchScrapeLibrary: (albumIds?: string[]) =>
+    request<{ scraped: number; failed: number; items: LocalComic[]; errors: Array<{ album_id: string; error: string }> }>(
+      '/library/batch-scrape',
+      { method: 'POST', body: JSON.stringify({ album_ids: albumIds }) }
+    ),
+  batchDeleteLibrary: (albumIds: string[], removeFiles = false) =>
+    request<{ deleted: number }>('/library/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ album_ids: albumIds, remove_files: removeFiles }),
+    }),
 
   listHistory: () => request<HistoryItem[]>('/sync/history'),
   saveHistory: (item: Omit<HistoryItem, 'updated_at'> & { updated_at?: number }) =>
@@ -425,6 +435,12 @@ export const api = {
 
   getNetworkInfo: () =>
     request<{ port: number; urls: string[]; pin_enabled: boolean; pairing_uri: string }>('/system/network-info'),
+  getPreferences: () => request<{ blocked_tags: string[]; updated_at: number }>('/sync/preferences'),
+  updatePreferences: (payload: { blocked_tags: string[]; updated_at?: number; merge?: boolean }) =>
+    request<{ blocked_tags: string[]; updated_at: number }>('/sync/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   exportBackup: () => request<Record<string, unknown>>('/sync/backup'),
   restoreBackup: (payload: Record<string, unknown>) =>
     request<{ imported_history: number; imported_bookmarks: number; imported_shelves: number; imported_tracked: number }>(

@@ -79,6 +79,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   List<CommentItemModel> _forumItems = const [];
   bool _loading = false;
   String? _error;
+  String? _missingAlbumId;
 
   @override
   void initState() {
@@ -187,23 +188,53 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     }
   }
 
-  Future<void> _doSearch(String q, {int page = 1}) async {
+  Future<void> _doSearch(String q, {int page = 1, bool bypassDirectJump = false}) async {
     final clean = q.trim();
     if (clean.isEmpty) {
       setState(() {
         _query = '';
         _page = 1;
+        _missingAlbumId = null;
       });
       return _loadActiveTab();
     }
+
+    final idMatch = !bypassDirectJump && page == 1 && _searchType == 'all'
+        ? RegExp(r'^(?:jm)?(\d{4,8})$', caseSensitive: false).firstMatch(clean)
+        : null;
+
     setState(() {
       _query = clean;
       _page = page;
       _loading = true;
       _error = null;
+      if (bypassDirectJump || page > 1 || idMatch == null) {
+        _missingAlbumId = null;
+      }
     });
+
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      if (idMatch != null) {
+        final targetId = idMatch.group(1)!;
+        try {
+          final detail = await src.getAlbumDetail(targetId);
+          if (!mounted) return;
+          setState(() {
+            _loading = false;
+            _missingAlbumId = null;
+          });
+          await openAlbumDetailScreen(context, targetId, initialDetail: detail);
+          return;
+        } on AlbumNotFoundException {
+          if (mounted) {
+            setState(() => _missingAlbumId = targetId);
+          }
+        } catch (_) {
+          // 网络或解析异常时继续回退到关键词搜索，不阻塞用户查看结果
+        }
+      }
+
       final res = await src.search(
         clean,
         type: _searchType,
@@ -271,6 +302,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       }
     });
     final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
+    final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final visibleItems = filterBlockedComics(_items, blockedTags);
     final webOnly = activeMode == ActiveMode.lanServer;
     final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
     final subCats = webOnly ? (_subCategoriesMap[_category] ?? const <SubCategoryOptionItem>[]) : const <SubCategoryOptionItem>[];
@@ -357,7 +390,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: LiquidSpringControl(
-                            onTap: () => openAlbumDetailScreen(ctx, targetId),
+                            onTap: () => _doSearch(targetId),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                               decoration: BoxDecoration(
@@ -384,6 +417,31 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       },
                     ),
                   ],
+                  if (_missingAlbumId != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: LiquidSolidCard(
+                        borderRadius: 16,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              CupertinoIcons.exclamationmark_circle,
+                              size: 17,
+                              color: CupertinoColors.systemOrange,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '未找到车号 JM$_missingAlbumId 对应的漫画，已为你展示关键词搜索结果。',
+                                style: TextStyle(fontSize: 12.5, color: LiquidTokens.ink(context)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                   if (_query.isNotEmpty) ...[
                     SizedBox(
                       height: 36,
@@ -398,7 +456,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             active: _searchType == t.id,
                             onTap: () {
                               setState(() => _searchType = t.id);
-                              _doSearch(_query);
+                              _doSearch(_query, bypassDirectJump: true);
                             },
                           );
                         },
@@ -417,7 +475,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               compact: true,
                               onTap: () {
                                 setState(() => _searchOrderBy = o.value);
-                                _doSearch(_query);
+                                _doSearch(_query, bypassDirectJump: true);
                               },
                             ),
                             const SizedBox(width: 7),
@@ -429,7 +487,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               compact: true,
                               onTap: () {
                                 setState(() => _timeRange = tm.value);
-                                _doSearch(_query);
+                                _doSearch(_query, bypassDirectJump: true);
                               },
                             ),
                             const SizedBox(width: 7),
@@ -765,14 +823,14 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (ctx, idx) {
-                    final a = _items[idx];
+                    final a = visibleItems[idx];
                     return ModernComicCard(
                       album: a,
                       rank: (_query.isEmpty && _tab == 'ranking') ? (_page - 1) * _pageSize + idx + 1 : null,
                       onTap: () => openAlbumDetailScreen(context, a.albumId),
                     );
                   },
-                  childCount: _items.length,
+                  childCount: visibleItems.length,
                 ),
               ),
             ),

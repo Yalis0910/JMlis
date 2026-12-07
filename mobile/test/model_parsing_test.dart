@@ -186,5 +186,38 @@ void main() {
       coverUrl: 'https://example.com/c2.jpg',
     );
     expect(defaultDetail.pageCount, 0);
+
+    final tracked = TrackedComicRecord.fromJson({
+      'album_id': '601655',
+      'title': 'Tracked Work',
+      'known_chapter_count': 3,
+      'latest_photo_id': '601655_3',
+      'has_update': 1,
+      'remote_chapter_count': 4,
+    });
+    expect(tracked.hasUpdate, isTrue);
+    expect(tracked.remoteChapterCount, 4);
+    expect(tracked.toJson()['latest_photo_id'], '601655_3');
+
+    final lanTask = OfflineDownloadTask.fromJson({
+      'task_id': '777001:local_777001__1',
+      'album_id': '777001',
+      'photo_id': 'local_777001__1',
+      'source_chapter_id': '1',
+      'from_lan_library': true,
+      'album_title': 'LAN Comic',
+      'chapter_title': '第 1 话',
+    });
+    expect(lanTask.fromLanLibrary, isTrue);
+    expect(lanTask.sourceChapterId, '1');
+    expect(lanTask.toJson()['from_lan_library'], isTrue);
+
+    final comics = [
+      const ComicSummary(albumId: '1', title: 'Normal Story', tags: ['纯爱'], coverUrl: ''),
+      const ComicSummary(albumId: '2', title: 'Hidden NTR Story', tags: ['全彩'], coverUrl: ''),
+      const ComicSummary(albumId: '3', title: 'Other', tags: ['猎奇'], coverUrl: ''),
+    ];
+    final filtered = filterBlockedComics(comics, ['ntr', '猎奇']);
+    expect(filtered.map((c) => c.albumId).toList(), ['1']);
   });
 }

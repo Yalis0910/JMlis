@@ -801,6 +801,10 @@ class JMProtocolAdapter:
             }
             for pid, pindex, pname in album.episode_list
         ]
+        if not str(getattr(album, "name", "") or "").strip() and not episodes:
+            from jmcomic import MissingAlbumPhotoException
+
+            raise MissingAlbumPhotoException(f"不存在车号 {album_id}", {"error_jmid": str(album_id)})
         related = _normalize_raw_album_list(getattr(album, "related_list", None))
         return self._meta_set(
             cache_key,

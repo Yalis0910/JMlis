@@ -14,7 +14,8 @@ enum _DetailTab { intro, chapters, comments }
 
 class AlbumDetailScreen extends ConsumerStatefulWidget {
   final String albumId;
-  const AlbumDetailScreen({super.key, required this.albumId});
+  final ComicDetail? initialDetail;
+  const AlbumDetailScreen({super.key, required this.albumId, this.initialDetail});
 
   @override
   ConsumerState<AlbumDetailScreen> createState() => _AlbumDetailScreenState();
@@ -26,6 +27,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   bool _loading = true;
   bool _commentsLoading = false;
   bool _favBusy = false;
+  bool _trackBusy = false;
   bool _isFavorite = false;
   bool _epReverse = false;
   bool _showAllChapters = false;
@@ -36,7 +38,16 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    final pre = widget.initialDetail;
+    if (pre != null) {
+      _detail = pre;
+      _isFavorite = pre.isFavorite;
+      _loading = false;
+      _commentsLoading = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadCommentsPage(1));
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    }
   }
 
   Future<void> _load() async {
@@ -774,7 +785,28 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     }
   }
 
-  Widget _buildHeroBanner(BuildContext context, ComicDetail d, bool showCovers) {
+  Future<void> _toggleTrack(ComicDetail d) async {
+    if (_trackBusy) return;
+    setState(() => _trackBusy = true);
+    try {
+      await ref.read(hybridControllerProvider.notifier).toggleTracked(d);
+    } catch (e) {
+      if (mounted) {
+        showCupertinoDialog(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('追漫操作失败'),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _trackBusy = false);
+    }
+  }
+
+  Widget _buildHeroBanner(BuildContext context, ComicDetail d, bool showCovers, bool isTracked) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(28),
       child: Stack(
@@ -814,29 +846,62 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                LiquidSpringControl(
-                  onTap: () => Navigator.of(context).pop(),
-                  child: const LiquidGlassSurface(
-                    variant: LiquidGlassVariant.clear,
-                    onDarkScene: true,
-                    borderRadius: 999,
-                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(CupertinoIcons.back, size: 16, color: CupertinoColors.white),
-                        SizedBox(width: 4),
-                        Text(
-                          '返回',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: CupertinoColors.white,
-                          ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    LiquidSpringControl(
+                      onTap: () => Navigator.of(context).pop(),
+                      child: const LiquidGlassSurface(
+                        variant: LiquidGlassVariant.clear,
+                        onDarkScene: true,
+                        borderRadius: 999,
+                        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(CupertinoIcons.back, size: 16, color: CupertinoColors.white),
+                            SizedBox(width: 4),
+                            Text(
+                              '返回',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: CupertinoColors.white,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
-                  ),
+                    LiquidSpringControl(
+                      onTap: _trackBusy ? null : () => _toggleTrack(d),
+                      child: LiquidGlassSurface(
+                        variant: LiquidGlassVariant.clear,
+                        onDarkScene: true,
+                        borderRadius: 999,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isTracked ? CupertinoIcons.bell_fill : CupertinoIcons.bell,
+                              size: 15,
+                              color: isTracked ? LiquidTokens.lightIce : CupertinoColors.white,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              isTracked ? '追漫中' : '追漫',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: isTracked ? LiquidTokens.lightIce : CupertinoColors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 Row(
@@ -1433,6 +1498,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     final d = _detail;
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
+    final isTracked = ref.watch(
+      hybridControllerProvider.select((s) => s.tracked.any((t) => t.albumId == widget.albumId)),
+    );
     final offlineTasks = ref.watch(hybridControllerProvider.select((s) => s.offlineTasks));
     final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
 
@@ -1526,7 +1594,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                _buildHeroBanner(context, d, showCovers),
+                                _buildHeroBanner(context, d, showCovers, isTracked),
                                 const SizedBox(height: 14),
                                 LiquidSegmentedPill<_DetailTab>(
                                   value: _activeTab,

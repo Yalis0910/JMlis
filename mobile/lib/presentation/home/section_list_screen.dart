@@ -168,6 +168,8 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
         _load();
       }
     });
+    final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final visibleItems = filterBlockedComics(_items, blockedTags);
     final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
     final showPagination = _page > 1 || (_pageCount != null && _pageCount! > 1) || _hasNext;
 
@@ -238,7 +240,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                 ),
               ),
             )
-          else if (_items.isEmpty)
+          else if (visibleItems.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
@@ -277,13 +279,13 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (ctx, idx) {
-                    final album = _items[idx];
+                    final album = visibleItems[idx];
                     return ModernComicCard(
                       album: album,
                       onTap: () => openAlbumDetailScreen(context, album.albumId),
                     );
                   },
-                  childCount: _items.length,
+                  childCount: visibleItems.length,
                 ),
               ),
             ),

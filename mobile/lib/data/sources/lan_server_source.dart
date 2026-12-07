@@ -280,7 +280,15 @@ class LanServerSource implements ComicDataSource {
 
   @override
   Future<ComicDetail> getAlbumDetail(String albumId) async {
-    final resp = await _dio.get('/api/v2/album/$albumId');
+    final Response<dynamic> resp;
+    try {
+      resp = await _dio.get('/api/v2/album/$albumId');
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        throw AlbumNotFoundException(albumId);
+      }
+      rethrow;
+    }
     final d = Map<String, dynamic>.from(resp.data['data']);
     return ComicDetail(
       albumId: '${d['album_id']}',
@@ -620,5 +628,123 @@ class LanServerSource implements ComicDataSource {
     );
     final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
     return '${d['task_id'] ?? ''}';
+  }
+
+  Future<List<String>> getBlockedTags() async {
+    final resp = await _dio.get('/api/v2/sync/preferences');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    return (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [];
+  }
+
+  Future<List<String>> updateBlockedTags(List<String> tags, {bool merge = false}) async {
+    final resp = await _dio.put(
+      '/api/v2/sync/preferences',
+      data: {'blocked_tags': tags, 'merge': merge},
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    return (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [];
+  }
+
+  Future<List<TrackedComicRecord>> listTracked() async {
+    final resp = await _dio.get('/api/v2/sync/tracked');
+    final list = (resp.data['data'] as List?) ?? const [];
+    return list.map((e) {
+      final m = Map<String, dynamic>.from(e);
+      m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+      return TrackedComicRecord.fromJson(m);
+    }).toList();
+  }
+
+  Future<TrackedComicRecord> trackComic(TrackedComicRecord item) async {
+    final resp = await _dio.post(
+      '/api/v2/sync/tracked',
+      data: {
+        'album_id': item.albumId,
+        'title': item.title,
+        'cover_url': item.coverUrl,
+        'known_chapter_count': item.knownChapterCount,
+        'latest_photo_id': item.latestPhotoId,
+      },
+    );
+    final m = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+    return TrackedComicRecord.fromJson(m);
+  }
+
+  Future<void> untrackComic(String albumId) async {
+    await _dio.delete('/api/v2/sync/tracked/${Uri.encodeComponent(albumId)}');
+  }
+
+  Future<({int checked, int updates, List<TrackedComicRecord> items})> checkTrackedUpdates({String? albumId}) async {
+    final resp = await _dio.post(
+      '/api/v2/sync/tracked/check',
+      queryParameters: albumId != null ? {'album_id': albumId} : null,
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = ((d['items'] as List?) ?? const []).map((e) {
+      final m = Map<String, dynamic>.from(e);
+      m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+      return TrackedComicRecord.fromJson(m);
+    }).toList();
+    return (
+      checked: parseJsonInt(d['checked']),
+      updates: parseJsonInt(d['updates']),
+      items: list,
+    );
+  }
+
+  Future<TrackedComicRecord> ackTrackedUpdate(
+    String albumId, {
+    int? knownChapterCount,
+    String? latestPhotoId,
+  }) async {
+    final resp = await _dio.post(
+      '/api/v2/sync/tracked/${Uri.encodeComponent(albumId)}/ack',
+      queryParameters: {
+        if (knownChapterCount != null) 'known_chapter_count': knownChapterCount,
+        if (latestPhotoId != null && latestPhotoId.isNotEmpty) 'latest_photo_id': latestPhotoId,
+      },
+    );
+    final m = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+    return TrackedComicRecord.fromJson(m);
+  }
+
+  Future<List<TrackedComicRecord>> mergeTracked(List<TrackedComicRecord> items) async {
+    final resp = await _dio.post(
+      '/api/v2/sync/tracked/merge',
+      data: {
+        'items': items
+            .map((e) => {
+                  'album_id': e.albumId,
+                  'title': e.title,
+                  'cover_url': e.coverUrl,
+                  'known_chapter_count': e.knownChapterCount,
+                  'latest_photo_id': e.latestPhotoId,
+                })
+            .toList(),
+      },
+    );
+    final list = (resp.data['data']['items'] as List?) ?? const [];
+    return list.map((e) {
+      final m = Map<String, dynamic>.from(e);
+      m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+      return TrackedComicRecord.fromJson(m);
+    }).toList();
+  }
+
+  Future<List<({LocalShelfModel shelf, List<LocalShelfItemModel> items})>> getShelvesSnapshot() async {
+    final resp = await _dio.get('/api/v2/sync/shelves/snapshot');
+    final list = (resp.data['data'] as List?) ?? const [];
+    return list.map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      final shelf = LocalShelfModel.fromJson(m);
+      final items = ((m['items'] as List?) ?? const []).map((it) {
+        final im = Map<String, dynamic>.from(it);
+        im['cover_url'] = _absUrl('${im['cover_url'] ?? '/api/v2/media/cover/${im['album_id']}'}');
+        return LocalShelfItemModel.fromJson(im);
+      }).toList();
+      return (shelf: shelf, items: items);
+    }).toList();
   }
 }

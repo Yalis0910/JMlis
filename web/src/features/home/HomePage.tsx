@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Clock, Flame, Search, Sparkles } from 'lucide-react';
 import { api, withPanelToken, type AlbumSummary } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
@@ -10,6 +10,7 @@ import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags } from '../../utils/categories';
 import { filterBlockedAlbums } from '../../utils/filter';
+import { lookupComicById } from '../../utils/albumJump';
 
 import { cleanSectionTitle } from './SectionListPage';
 
@@ -115,7 +116,9 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
 
 export function HomePage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [keyword, setKeyword] = useState('');
+  const [searchingId, setSearchingId] = useState(false);
   const { quickTags, blockedTags, addRecentSearch, showCovers, coverPrivacyMode } = useAppStore();
   const canShowBackdrop = coverPrivacyMode ? coverPrivacyMode === 'show' : showCovers;
 
@@ -155,12 +158,28 @@ export function HomePage() {
     return out.slice(0, 14);
   }, [categoriesMeta, quickTags]);
 
-  const onSearchSubmit = (e: React.FormEvent) => {
+  const onSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = keyword.trim();
-    if (!clean) return;
+    if (!clean || searchingId) return;
     addRecentSearch(clean);
-    navigate(`/search?q=${encodeURIComponent(clean)}`);
+    setSearchingId(true);
+    try {
+      const res = await lookupComicById(clean, queryClient);
+      if (res.matched) {
+        if (res.found) {
+          navigate(`/album/${res.albumId}`);
+          return;
+        }
+        if (res.notFound) {
+          navigate(`/search?q=${encodeURIComponent(clean)}&missing=${encodeURIComponent(res.albumId)}`);
+          return;
+        }
+      }
+      navigate(`/search?q=${encodeURIComponent(clean)}`);
+    } finally {
+      setSearchingId(false);
+    }
   };
 
   const featuredAlbum = promote?.sections?.[0]?.albums?.[0];
@@ -228,13 +247,14 @@ export function HomePage() {
                   />
                   <button
                     type="submit"
-                    className="min-h-[40px] px-5 rounded-full text-[13.5px] font-semibold cursor-pointer liquid-tactile liquid-focus-ring shrink-0"
+                    disabled={searchingId}
+                    className="min-h-[40px] px-5 rounded-full text-[13.5px] font-semibold cursor-pointer disabled:opacity-70 liquid-tactile liquid-focus-ring shrink-0"
                     style={{
                       backgroundColor: 'rgba(228, 239, 235, 0.92)',
                       color: '#202929',
                     }}
                   >
-                    搜索
+                    {searchingId ? '跳查中...' : '搜索'}
                   </button>
                 </div>
               </LiquidGlass>

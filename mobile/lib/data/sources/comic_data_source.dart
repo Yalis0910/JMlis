@@ -10,9 +10,22 @@ enum ActiveMode { lanServer, directJm }
 
 enum MobileReaderMode { vertical, singleLtr, singleRtl, doublePage }
 
+enum ReaderBackdropMode { obsidian, black, paper }
+
 enum AppThemeMode { system, light, dark }
 
 enum CoverPrivacyMode { show, blur, hide }
+
+class AlbumNotFoundException implements Exception {
+  final String albumId;
+  final String message;
+
+  const AlbumNotFoundException(this.albumId, [String? message])
+      : message = message ?? '未找到车号 JM$albumId 对应的漫画';
+
+  @override
+  String toString() => message;
+}
 
 abstract class ComicDataSource {
   ActiveMode get mode;

@@ -12,10 +12,14 @@ import '../reader/reader_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import 'liquid_glass.dart';
 
-Future<void> openAlbumDetailScreen(BuildContext context, String albumId) {
+Future<void> openAlbumDetailScreen(
+  BuildContext context,
+  String albumId, {
+  ComicDetail? initialDetail,
+}) {
   return Navigator.of(context, rootNavigator: true).push(
     CupertinoPageRoute(
-      builder: (_) => AlbumDetailScreen(albumId: albumId),
+      builder: (_) => AlbumDetailScreen(albumId: albumId, initialDetail: initialDetail),
     ),
   );
 }
