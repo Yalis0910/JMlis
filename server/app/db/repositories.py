@@ -648,3 +648,84 @@ class TrackedRepository:
             await conn.commit()
             cur2 = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
             return dict(await cur2.fetchone())
+
+
+class PreferenceRepository:
+    """持久化轻量跨端偏好设置（如屏蔽词黑名单 blocked_tags）。"""
+
+    def __init__(self, database: Database = default_db):
+        self.db = database
+
+    async def get_blocked_tags(self) -> Dict[str, Any]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = 'blocked_tags'"
+            )
+            row = await cur.fetchone()
+            if not row:
+                return {"blocked_tags": [], "updated_at": 0}
+            try:
+                tags = json.loads(row["value_json"])
+                if not isinstance(tags, list):
+                    tags = []
+            except Exception:
+                tags = []
+            return {
+                "blocked_tags": [str(t).strip() for t in tags if str(t).strip()],
+                "updated_at": int(row["updated_at"] or 0),
+            }
+
+    async def set_blocked_tags(
+        self,
+        tags: List[str],
+        updated_at: Optional[int] = None,
+        merge: bool = False,
+    ) -> Dict[str, Any]:
+        now_ms = int(updated_at or time.time() * 1000)
+        cleaned: List[str] = []
+        seen = set()
+        for raw in tags:
+            val = str(raw).strip()
+            if val and val.lower() not in seen:
+                seen.add(val.lower())
+                cleaned.append(val)
+
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = 'blocked_tags'"
+            )
+            existing = await cur.fetchone()
+            if existing:
+                existing_ts = int(existing["updated_at"] or 0)
+                if merge:
+                    try:
+                        prev_list = json.loads(existing["value_json"]) or []
+                    except Exception:
+                        prev_list = []
+                    merged: List[str] = []
+                    merged_seen = set()
+                    for item in [*prev_list, *cleaned]:
+                        v = str(item).strip()
+                        if v and v.lower() not in merged_seen:
+                            merged_seen.add(v.lower())
+                            merged.append(v)
+                    cleaned = merged
+                    now_ms = max(now_ms, existing_ts, int(time.time() * 1000))
+                elif existing_ts > now_ms:
+                    return await self.get_blocked_tags()
+
+            await conn.execute(
+                """
+                INSERT INTO sync_preferences (pref_key, value_json, updated_at)
+                VALUES ('blocked_tags', ?, ?)
+                ON CONFLICT(pref_key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (json.dumps(cleaned, ensure_ascii=False), now_ms),
+            )
+            await conn.commit()
+            return {"blocked_tags": cleaned, "updated_at": now_ms}
+

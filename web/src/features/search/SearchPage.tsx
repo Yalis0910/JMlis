@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { Search, Sparkles, X } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, Search, Sparkles, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
@@ -9,13 +9,15 @@ import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags, resolveCategories, resolveSubCategories } from '../../utils/categories';
 import { filterBlockedAlbums } from '../../utils/filter';
+import { lookupComicById } from '../../utils/albumJump';
 
 export function SearchPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const initialQ = params.get('q') || '';
   const initialType = params.get('type') || 'all';
-  const initialPage = Number(params.get('page') || 1);
+  const [lookingUpId, setLookingUpId] = useState(false);
 
   const [input, setInput] = useState(initialQ);
   const [searchType, setSearchType] = useState(initialType);
@@ -36,6 +38,7 @@ export function SearchPage() {
 
   const queryText = params.get('q') || '';
   const page = Number(params.get('page') || 1);
+  const missingId = params.get('missing') || '';
 
   const categoriesMetaQuery = useQuery({
     queryKey: ['categoriesMeta'],
@@ -81,7 +84,7 @@ export function SearchPage() {
     enabled: !!queryText.trim(),
   });
 
-  const updateParams = (overrides: Record<string, string>) => {
+  const updateParams = (overrides: Record<string, string | undefined>) => {
     const next: Record<string, string> = {
       q: overrides.q ?? queryText,
       type: overrides.type ?? searchType,
@@ -92,14 +95,33 @@ export function SearchPage() {
     };
     const nextSub = overrides.sub ?? subCategory;
     if (nextSub) next.sub = nextSub;
+    if (overrides.missing) next.missing = overrides.missing;
     setParams(next);
   };
 
-  const submitSearch = (q: string, nextType = searchType) => {
+  const submitSearch = async (q: string, nextType = searchType) => {
     const clean = q.trim();
-    if (!clean) return;
+    if (!clean || lookingUpId) return;
     addRecentSearch(clean);
-    updateParams({ q: clean, type: nextType, page: '1' });
+    if (nextType === 'all') {
+      setLookingUpId(true);
+      try {
+        const res = await lookupComicById(clean, queryClient);
+        if (res.matched) {
+          if (res.found) {
+            navigate(`/album/${res.albumId}`);
+            return;
+          }
+          if (res.notFound) {
+            updateParams({ q: clean, type: nextType, page: '1', missing: res.albumId });
+            return;
+          }
+        }
+      } finally {
+        setLookingUpId(false);
+      }
+    }
+    updateParams({ q: clean, type: nextType, page: '1', missing: undefined });
   };
 
   const directIdMatch = (input || queryText).trim().match(/^(?:jm)?(\d{4,8})$/i);
@@ -145,10 +167,11 @@ export function SearchPage() {
             )}
             <button
               type="submit"
-              className="min-h-[42px] px-6 rounded-full text-[14px] font-semibold text-white cursor-pointer liquid-tactile liquid-focus-ring"
+              disabled={lookingUpId}
+              className="min-h-[42px] px-6 rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-70 liquid-tactile liquid-focus-ring"
               style={{ backgroundColor: 'var(--liquid-scene)' }}
             >
-              搜索
+              {lookingUpId ? '跳查中...' : '搜索'}
             </button>
           </div>
         </LiquidGlass>
@@ -333,6 +356,22 @@ export function SearchPage() {
               <code className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">+标签 -排除词</code> 可精确组合检索。
             </p>
           </section>
+        </div>
+      )}
+
+      {missingId && (
+        <div
+          className="liquid-solid-card px-4 py-3.5 flex items-center gap-2.5 text-[13.5px]"
+          style={{
+            borderColor: 'var(--liquid-warning)',
+            backgroundColor: 'rgba(181, 117, 28, 0.08)',
+            color: 'var(--liquid-ink)',
+          }}
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" style={{ color: 'var(--liquid-warning)' }} />
+          <span>
+            未找到车号 <strong className="font-semibold tabular-nums">JM{missingId}</strong> 对应的漫画，已为你展示关键词搜索结果。
+          </span>
         </div>
       )}
 

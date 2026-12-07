@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cross_file/cross_file.dart';
@@ -45,9 +46,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   List<LocalLibraryItem> _lanLibrary = const [];
   bool _lanLibLoading = false;
+  final TextEditingController _lanSearchCtrl = TextEditingController();
+  String _lanQuery = '';
+  String _lanFormat = 'all'; // 'all' | 'folder' | 'zip'
+  String _lanSort = 'default'; // 'default' | 'size' | 'pages' | 'title'
+  bool _checkingTracked = false;
 
   List<ServerDownloadTask> _dlTasks = const [];
   bool _dlLoading = false;
+  Timer? _dlPollTimer;
 
   @override
   void initState() {
@@ -57,6 +64,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       _loadShelves();
       ref.read(hybridControllerProvider.notifier).refreshOfflineState();
     });
+  }
+
+  @override
+  void dispose() {
+    _dlPollTimer?.cancel();
+    _lanSearchCtrl.dispose();
+    super.dispose();
   }
 
   String _favCacheKey(ActiveMode mode) => '${mode.name}|$_folderId|$_orderBy|$_page';
@@ -386,6 +400,66 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
+  Future<void> _cacheLanItemOffline(LocalLibraryItem item) async {
+    final folders = ref.read(hybridControllerProvider).offlineFolders;
+    var folderId = '';
+    if (folders.isNotEmpty) {
+      final chosen = await showCupertinoModalPopup<String>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          title: const Text('保存到哪个离线文件夹'),
+          actions: [
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, ''),
+              child: const Text('未分类（默认）'),
+            ),
+            for (final f in folders)
+              CupertinoActionSheetAction(
+                onPressed: () => Navigator.pop(ctx, f.folderId),
+                child: Text(f.name),
+              ),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+        ),
+      );
+      if (chosen == null || !mounted) return;
+      folderId = chosen;
+    }
+
+    try {
+      final added = await ref
+          .read(hybridControllerProvider.notifier)
+          .enqueueLanLibraryOffline(item, folderId: folderId.isEmpty ? null : folderId);
+      if (!mounted) return;
+      showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text(added > 0 ? '已开始高速缓存到手机' : '已在离线队列中'),
+          content: Text(
+            added > 0
+                ? '已将「${item.title}」的 $added 个章节加入离线缓存队列（直走局域网高速传输，可在「本地书单 → 已下载漫画」查看进度）。'
+                : '该作品章节正在队列或已加入下载任务。',
+          ),
+          actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('缓存失败'),
+          content: Text('$e'.replaceFirst('Exception: ', '')),
+          actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+        ),
+      );
+    }
+  }
+
   Future<void> _openLanLocalItem(LocalLibraryItem item) async {
     if (item.format == 'pdf') {
       showCupertinoDialog(
@@ -401,23 +475,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final lan = ref.read(hybridControllerProvider.notifier).lanSource;
     final eps = await lan.getLocalEpisodes(item.albumId);
     if (!mounted || eps.isEmpty) return;
-    if (eps.length == 1) {
-      openReaderScreen(
-        context,
-        albumId: item.albumId,
-        photoId: eps.first.photoId,
-        title: item.title,
-        source: 'local',
-        coverUrl: item.coverUrl,
-        episodes: eps,
-      );
-      return;
-    }
+    final isNumericId = RegExp(r'^\d+$').hasMatch(item.albumId);
     await showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: Text(item.title),
+        message: Text('${eps.length} 话 · ${(item.sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB'),
         actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _cacheLanItemOffline(item);
+            },
+            child: const Text('缓存到手机离线（局域网高速）'),
+          ),
+          if (isNumericId)
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                openAlbumDetailScreen(context, item.albumId);
+              },
+              child: const Text('查看在线作品详情'),
+            ),
           for (final ep in eps)
             CupertinoActionSheetAction(
               onPressed: () {
@@ -432,7 +511,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   episodes: eps,
                 );
               },
-              child: Text(ep.name.isEmpty ? '第 ${ep.index} 话' : ep.name),
+              child: Text(
+                eps.length == 1
+                    ? '立即阅读 (${ep.name.isEmpty ? "第 ${ep.index} 话" : ep.name})'
+                    : (ep.name.isEmpty ? '阅读第 ${ep.index} 话' : '阅读 · ${ep.name}'),
+              ),
             ),
         ],
         cancelButton: CupertinoActionSheetAction(
@@ -444,16 +527,36 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  Future<void> _loadDownloads() async {
+  void _syncDownloadPolling(List<ServerDownloadTask> list) {
+    final hasActive = list.any((t) => t.status == 'running' || t.status == 'pending');
+    if (hasActive && _tab == 'downloads' && ref.read(hybridControllerProvider).activeMode == ActiveMode.lanServer) {
+      _dlPollTimer ??= Timer.periodic(const Duration(milliseconds: 2500), (_) {
+        if (!mounted || _tab != 'downloads') {
+          _dlPollTimer?.cancel();
+          _dlPollTimer = null;
+          return;
+        }
+        _loadDownloads(silent: true);
+      });
+    } else {
+      _dlPollTimer?.cancel();
+      _dlPollTimer = null;
+    }
+  }
+
+  Future<void> _loadDownloads({bool silent = false}) async {
     if (ref.read(hybridControllerProvider).activeMode != ActiveMode.lanServer) return;
-    setState(() => _dlLoading = true);
+    if (!silent) setState(() => _dlLoading = true);
     try {
       final lan = ref.read(hybridControllerProvider.notifier).lanSource;
       final list = await lan.listServerDownloads();
-      if (mounted) setState(() => _dlTasks = list);
+      if (mounted) {
+        setState(() => _dlTasks = list);
+        _syncDownloadPolling(list);
+      }
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _dlLoading = false);
+      if (mounted && !silent) setState(() => _dlLoading = false);
     }
   }
 
@@ -500,10 +603,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final account = ref.watch(hybridControllerProvider.select((s) => s.account));
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
+    final tracked = ref.watch(hybridControllerProvider.select((s) => s.tracked));
+    final trackedUpdates = tracked.where((t) => t.hasUpdate).length;
     final isLan = activeMode == ActiveMode.lanServer;
     final tabOptions = [
       (value: 'fav', label: '云端收藏'),
       (value: 'shelves', label: '本地书单'),
+      (value: 'tracked', label: trackedUpdates > 0 ? '追漫 ($trackedUpdates)' : '追漫'),
       (value: 'bookmarks', label: '书签'),
       (value: 'history', label: '阅读历史'),
       if (isLan) (value: 'lan_lib', label: '电脑书库'),
@@ -552,6 +658,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     active: currentTab == opt.value,
                     onTap: () {
                       setState(() => _tab = opt.value);
+                      if (opt.value != 'downloads') {
+                        _dlPollTimer?.cancel();
+                        _dlPollTimer = null;
+                      }
                       if (opt.value == 'fav' && _favResult == null) _loadFavorites();
                       if (opt.value == 'shelves') {
                         _loadShelves();
@@ -567,6 +677,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           ),
           if (currentTab == 'fav') ..._buildFavorites(context, account)
           else if (currentTab == 'shelves') ..._buildShelves(context)
+          else if (currentTab == 'tracked') ..._buildTracked(context, tracked)
           else if (currentTab == 'bookmarks') ..._buildBookmarks(context, bookmarks)
           else if (currentTab == 'history') ..._buildHistory(context, history)
           else if (currentTab == 'lan_lib') ..._buildLanLibrary(context)
@@ -868,6 +979,229 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     ];
   }
 
+  Future<void> _checkAllTrackedUpdates() async {
+    if (_checkingTracked) return;
+    setState(() => _checkingTracked = true);
+    try {
+      final res = await ref.read(hybridControllerProvider.notifier).checkTrackedUpdates();
+      if (!mounted) return;
+      showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('更新检查完成'),
+          content: Text(
+            res.updates > 0
+                ? '已检查 ${res.checked} 部漫画，发现 ${res.updates} 部有新章节！'
+                : '已检查 ${res.checked} 部漫画，暂无新章节。',
+          ),
+          actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        showCupertinoDialog(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('检查失败'),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingTracked = false);
+    }
+  }
+
+  List<Widget> _buildTracked(BuildContext context, List<TrackedComicRecord> tracked) {
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    if (tracked.isEmpty) {
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: Text(
+                '暂无追漫追踪\n在任意漫画详情页右上角点击「追漫」，即可在此集中检测新章节',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: LiquidTokens.muted(context), fontSize: 13.5, height: 1.5),
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '共追踪 ${tracked.length} 部连载作品',
+                style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
+              ),
+              LiquidSpringControl(
+                onTap: _checkingTracked ? null : _checkAllTrackedUpdates,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.scene(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_checkingTracked)
+                        const CupertinoActivityIndicator(radius: 7, color: CupertinoColors.white)
+                      else
+                        const Icon(CupertinoIcons.refresh, size: 14, color: CupertinoColors.white),
+                      const SizedBox(width: 6),
+                      Text(
+                        _checkingTracked ? '检查中...' : '检查全部更新',
+                        style: const TextStyle(
+                          color: CupertinoColors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        sliver: SliverList.builder(
+          itemCount: tracked.length,
+          itemBuilder: (ctx, idx) {
+            final t = tracked[idx];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: LiquidSpringControl(
+                onTap: () => openAlbumDetailScreen(context, t.albumId),
+                child: LiquidSolidCard(
+                  borderRadius: 20,
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      ModernCoverImage(coverUrl: t.coverUrl, width: 48, height: 64, borderRadius: 10),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    t.title.isEmpty ? 'JM${t.albumId}' : t.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                if (t.hasUpdate)
+                                  Container(
+                                    margin: const EdgeInsets.only(left: 6),
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: CupertinoColors.systemRed,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Text(
+                                      'NEW',
+                                      style: TextStyle(
+                                        color: CupertinoColors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'JM${t.albumId} · 已记录 ${t.knownChapterCount} 话',
+                              style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (t.hasUpdate)
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          onPressed: () => ctrl.ackTrackedUpdate(
+                            t.albumId,
+                            knownChapterCount: t.remoteChapterCount > 0 ? t.remoteChapterCount : null,
+                            latestPhotoId: t.latestPhotoId,
+                          ),
+                          child: Icon(
+                            CupertinoIcons.checkmark_circle,
+                            size: 20,
+                            color: LiquidTokens.accentStrong(ctx),
+                          ),
+                        ),
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        onPressed: () => ctrl.untrackComic(t.albumId),
+                        child: const Icon(CupertinoIcons.trash, size: 18, color: CupertinoColors.systemRed),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    ];
+  }
+
+  Future<void> _editBookmarkNote(BookmarkRecord b) async {
+    final ctrl = TextEditingController(text: b.note);
+    final nextNote = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('编辑书签备注'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(
+            controller: ctrl,
+            placeholder: '输入备注说明（留空清除）',
+            autofocus: true,
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 300), ctrl.dispose);
+    if (nextNote == null) return;
+    await ref.read(hybridControllerProvider.notifier).toggleBookmark(
+          albumId: b.albumId,
+          photoId: b.photoId,
+          source: b.source,
+          title: b.title,
+          chapterTitle: b.chapterTitle,
+          coverUrl: b.coverUrl,
+          pageIndex: b.pageIndex,
+          note: nextNote,
+        );
+  }
+
   List<Widget> _buildBookmarks(BuildContext context, List<BookmarkRecord> bookmarks) {
     if (bookmarks.isEmpty) {
       return [
@@ -923,11 +1257,25 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               '${b.chapterTitle.isNotEmpty ? '${b.chapterTitle} · ' : ''}第 ${b.pageIndex + 1} 页',
                               style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
                             ),
+                            if (b.note.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                '备注：${b.note}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: LiquidTokens.ink(ctx)),
+                              ),
+                            ],
                           ],
                         ),
                       ),
                       CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        onPressed: () => _editBookmarkNote(b),
+                        child: Icon(CupertinoIcons.pencil, size: 17, color: LiquidTokens.accentStrong(ctx)),
+                      ),
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
                         onPressed: () => ref.read(hybridControllerProvider.notifier).toggleBookmark(
                               albumId: b.albumId,
                               photoId: b.photoId,
@@ -2032,36 +2380,133 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         ),
       ];
     }
+
+    final q = _lanQuery.trim().toLowerCase();
+    final filtered = _lanLibrary.where((it) {
+      if (_lanFormat != 'all' && it.format != _lanFormat) return false;
+      if (q.isEmpty) return true;
+      return it.title.toLowerCase().contains(q) ||
+          it.albumId.toLowerCase().contains(q) ||
+          it.author.toLowerCase().contains(q) ||
+          it.tags.any((t) => t.toLowerCase().contains(q));
+    }).toList();
+
+    if (_lanSort == 'size') {
+      filtered.sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
+    } else if (_lanSort == 'pages') {
+      filtered.sort((a, b) => b.pageCount.compareTo(a.pageCount));
+    } else if (_lanSort == 'title') {
+      filtered.sort((a, b) => a.title.compareTo(b.title));
+    }
+
     final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
     return [
-      SliverPadding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverGrid(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossCount,
-            mainAxisSpacing: 14,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.60,
-          ),
-          delegate: SliverChildBuilderDelegate(
-            (ctx, idx) {
-              final it = _lanLibrary[idx];
-              return ModernComicCard(
-                badge: it.format == 'zip' ? 'ZIP' : (it.format == 'pdf' ? 'PDF' : '${it.pageCount}P'),
-                album: ComicSummary(
-                  albumId: it.albumId,
-                  title: it.title,
-                  author: it.author.isNotEmpty ? it.author : '${(it.sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB',
-                  tags: it.tags,
-                  coverUrl: it.coverUrl,
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: CupertinoSearchTextField(
+                      controller: _lanSearchCtrl,
+                      placeholder: '筛选电脑书库标题、作者或标签...',
+                      onChanged: (v) => setState(() => _lanQuery = v),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  LiquidSpringControl(
+                    onTap: () => _loadLanLibrary(scan: true),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.scene(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: const Icon(CupertinoIcons.refresh, size: 16, color: CupertinoColors.white),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 34,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final f in const [
+                      (id: 'all', label: '全部格式'),
+                      (id: 'folder', label: '文件夹'),
+                      (id: 'zip', label: 'ZIP/CBZ'),
+                    ]) ...[
+                      _FolderPill(
+                        label: f.label,
+                        active: _lanFormat == f.id,
+                        onTap: () => setState(() => _lanFormat = f.id),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    for (final s in const [
+                      (id: 'default', label: '最新扫描'),
+                      (id: 'size', label: '按体积'),
+                      (id: 'pages', label: '按页数'),
+                      (id: 'title', label: '按标题'),
+                    ]) ...[
+                      _FolderPill(
+                        label: s.label,
+                        active: _lanSort == s.id,
+                        onTap: () => setState(() => _lanSort = s.id),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ],
                 ),
-                onTap: () => _openLanLocalItem(it),
-              );
-            },
-            childCount: _lanLibrary.length,
+              ),
+            ],
           ),
         ),
       ),
+      if (filtered.isEmpty)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            child: Text('未找到匹配的电脑书库作品', style: TextStyle(color: LiquidTokens.muted(context))),
+          ),
+        )
+      else
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: crossCount,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.60,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (ctx, idx) {
+                final it = filtered[idx];
+                return GestureDetector(
+                  onLongPress: it.format == 'pdf' ? null : () => _cacheLanItemOffline(it),
+                  child: ModernComicCard(
+                    badge: it.format == 'zip' ? 'ZIP' : (it.format == 'pdf' ? 'PDF' : '${it.pageCount}P'),
+                    album: ComicSummary(
+                      albumId: it.albumId,
+                      title: it.title,
+                      author: it.author.isNotEmpty ? it.author : '${(it.sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB',
+                      tags: it.tags,
+                      coverUrl: it.coverUrl,
+                    ),
+                    onTap: () => _openLanLocalItem(it),
+                  ),
+                );
+              },
+              childCount: filtered.length,
+            ),
+          ),
+        ),
     ];
   }
 

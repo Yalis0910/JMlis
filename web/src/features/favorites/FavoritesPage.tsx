@@ -37,6 +37,8 @@ export function FavoritesPage() {
   const [metaTitle, setMetaTitle] = useState('');
   const [metaAuthor, setMetaAuthor] = useState('');
   const [metaTags, setMetaTags] = useState('');
+  const [batchLibMode, setBatchLibMode] = useState(false);
+  const [selectedLibIds, setSelectedLibIds] = useState<string[]>([]);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -105,6 +107,33 @@ export function FavoritesPage() {
     onSuccess: () => {
       setSelectedDownloaded(null);
       showToast('已删除', 'success');
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const batchScrapeMutation = useMutation({
+    mutationFn: (ids?: string[]) => api.batchScrapeLibrary(ids),
+    onSuccess: (res) => {
+      showToast(
+        res.failed > 0
+          ? `批量刮削完成：成功 ${res.scraped} 本，失败 ${res.failed} 本`
+          : `批量刮削成功 ${res.scraped} 本`,
+        res.failed > 0 ? 'default' : 'success'
+      );
+      setSelectedLibIds([]);
+      setBatchLibMode(false);
+      queryClient.invalidateQueries({ queryKey: ['library'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const batchDeleteLibMutation = useMutation({
+    mutationFn: (ids: string[]) => api.batchDeleteLibrary(ids, true),
+    onSuccess: (res) => {
+      showToast(`已移除 ${res.deleted} 本本地漫画`, 'success');
+      setSelectedLibIds([]);
+      setBatchLibMode(false);
       queryClient.invalidateQueries({ queryKey: ['library'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -754,17 +783,84 @@ export function FavoritesPage() {
                       />
                     </div>
                   </LiquidGlass>
-                  <button
-                    type="button"
-                    disabled={scanLibraryMutation.isPending}
-                    onClick={() => scanLibraryMutation.mutate()}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-60 liquid-tactile"
-                    style={{ backgroundColor: 'var(--liquid-scene)' }}
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${scanLibraryMutation.isPending ? 'animate-spin' : ''}`} />
-                    扫描本地目录
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {localLibrary.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBatchLibMode((v) => !v);
+                          setSelectedLibIds([]);
+                        }}
+                        className="min-h-[38px] px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
+                        style={{
+                          backgroundColor: batchLibMode ? 'var(--liquid-focus-soft)' : 'var(--liquid-solid)',
+                          border: '1px solid var(--liquid-separator)',
+                          color: 'var(--liquid-accent)',
+                        }}
+                      >
+                        {batchLibMode ? '退出批量' : '批量管理'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={scanLibraryMutation.isPending}
+                      onClick={() => scanLibraryMutation.mutate()}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-60 liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${scanLibraryMutation.isPending ? 'animate-spin' : ''}`} />
+                      扫描本地目录
+                    </button>
+                  </div>
                 </div>
+                {batchLibMode && (
+                  <LiquidGlass variant="tinted" radius={20} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium px-2" style={{ color: 'var(--liquid-ink)' }}>
+                      已选择 <strong className="tabular-nums">{selectedLibIds.length}</strong> 本
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedLibIds(
+                            selectedLibIds.length === filteredDownloaded.length
+                              ? []
+                              : filteredDownloaded.map((i) => i.album_id)
+                          )
+                        }
+                        className="min-h-[34px] px-3 py-1 rounded-full text-[12.5px] font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
+                      >
+                        {selectedLibIds.length === filteredDownloaded.length ? '取消全选' : '全选当前'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={batchScrapeMutation.isPending}
+                        onClick={() =>
+                          batchScrapeMutation.mutate(selectedLibIds.length > 0 ? selectedLibIds : undefined)
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1 px-3.5 py-1 rounded-full text-[12.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                        style={{ backgroundColor: 'var(--liquid-scene)' }}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {batchScrapeMutation.isPending
+                          ? '刮削中...'
+                          : selectedLibIds.length > 0
+                            ? `批量刮削 (${selectedLibIds.length})`
+                            : '一键刮削缺信息项'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedLibIds.length === 0 || batchDeleteLibMutation.isPending}
+                        onClick={() => batchDeleteLibMutation.mutate(selectedLibIds)}
+                        className="min-h-[34px] inline-flex items-center gap-1 px-3.5 py-1 rounded-full text-[12.5px] font-semibold cursor-pointer disabled:opacity-45"
+                        style={{ backgroundColor: 'rgba(197, 61, 67, 0.14)', color: 'var(--liquid-danger)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> 批量删除
+                      </button>
+                    </div>
+                  </LiquidGlass>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <SegmentedControl<'all' | 'unread' | 'reading' | 'finished'>
@@ -813,35 +909,59 @@ export function FavoritesPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-                  {filteredDownloaded.map((item) => (
-                    <ComicCard
-                      key={item.album_id}
-                      onClick={() => {
-                        setSelectedDownloaded(item);
-                        setEditingMeta(false);
-                        setScrapeJmId('');
-                        setMetaTitle(item.title);
-                        setMetaAuthor(item.author);
-                        setMetaTags(item.tags.join(', '));
-                      }}
-                      badge={
-                        item.format === 'zip'
-                          ? item.chapter_count > 1
-                            ? `ZIP · ${item.chapter_count}话`
-                            : 'ZIP'
-                          : item.format === 'pdf'
-                            ? 'PDF'
-                            : `${item.page_count}P`
-                      }
-                      album={{
-                        album_id: item.album_id,
-                        title: item.title,
-                        author: [item.author, `${(item.size_bytes / 1024 / 1024).toFixed(1)} MB`].filter(Boolean).join(' · '),
-                        tags: item.tags,
-                        cover_url: item.format === 'pdf' ? '' : `/api/v2/library/${item.album_id}/cover`,
-                      }}
-                    />
-                  ))}
+                  {filteredDownloaded.map((item) => {
+                    const isChecked = selectedLibIds.includes(item.album_id);
+                    return (
+                      <div key={item.album_id} className="relative">
+                        <ComicCard
+                          onClick={() => {
+                            if (batchLibMode) {
+                              setSelectedLibIds((prev) =>
+                                prev.includes(item.album_id)
+                                  ? prev.filter((x) => x !== item.album_id)
+                                  : [...prev, item.album_id]
+                              );
+                              return;
+                            }
+                            setSelectedDownloaded(item);
+                            setEditingMeta(false);
+                            setScrapeJmId('');
+                            setMetaTitle(item.title);
+                            setMetaAuthor(item.author);
+                            setMetaTags(item.tags.join(', '));
+                          }}
+                          badge={
+                            item.format === 'zip'
+                              ? item.chapter_count > 1
+                                ? `ZIP · ${item.chapter_count}话`
+                                : 'ZIP'
+                              : item.format === 'pdf'
+                                ? 'PDF'
+                                : `${item.page_count}P`
+                          }
+                          album={{
+                            album_id: item.album_id,
+                            title: item.title,
+                            author: [item.author, `${(item.size_bytes / 1024 / 1024).toFixed(1)} MB`].filter(Boolean).join(' · '),
+                            tags: item.tags,
+                            cover_url: item.format === 'pdf' ? '' : `/api/v2/library/${item.album_id}/cover`,
+                          }}
+                        />
+                        {batchLibMode && (
+                          <div
+                            className="pointer-events-none absolute top-3 left-3 z-20 w-6 h-6 rounded-full flex items-center justify-center border"
+                            style={{
+                              backgroundColor: isChecked ? 'var(--liquid-scene)' : 'rgba(15, 25, 32, 0.52)',
+                              borderColor: 'rgba(255,255,255,0.65)',
+                              color: '#ffffff',
+                            }}
+                          >
+                            {isChecked && <Check className="w-3.5 h-3.5" />}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

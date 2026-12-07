@@ -116,6 +116,12 @@ CREATE TABLE IF NOT EXISTS tracked_comics (
     last_checked_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sync_preferences (
+    pref_key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 

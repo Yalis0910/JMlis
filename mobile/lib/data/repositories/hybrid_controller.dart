@@ -26,8 +26,12 @@ class HybridSettings {
   final CoverPrivacyMode coverPrivacyMode;
   final int preloadCount;
   final MobileReaderMode readerMode;
+  final ReaderBackdropMode readerBackdrop;
+  final int readerPageGap;
+  final int autoScrollSpeed;
   final bool doublePageRtl;
   final bool doublePageCoverOffset;
+  final List<String> blockedTags;
   final bool proxyEnabled;
   final String proxyUrl;
   final String proxyUsername;
@@ -42,8 +46,12 @@ class HybridSettings {
     this.coverPrivacyMode = CoverPrivacyMode.show,
     this.preloadCount = 6,
     this.readerMode = MobileReaderMode.vertical,
+    this.readerBackdrop = ReaderBackdropMode.obsidian,
+    this.readerPageGap = 0,
+    this.autoScrollSpeed = 40,
     this.doublePageRtl = false,
     this.doublePageCoverOffset = true,
+    this.blockedTags = const [],
     this.proxyEnabled = false,
     this.proxyUrl = '',
     this.proxyUsername = '',
@@ -64,8 +72,12 @@ class HybridSettings {
     bool? showCovers,
     int? preloadCount,
     MobileReaderMode? readerMode,
+    ReaderBackdropMode? readerBackdrop,
+    int? readerPageGap,
+    int? autoScrollSpeed,
     bool? doublePageRtl,
     bool? doublePageCoverOffset,
+    List<String>? blockedTags,
     bool? proxyEnabled,
     String? proxyUrl,
     String? proxyUsername,
@@ -81,8 +93,12 @@ class HybridSettings {
             (showCovers != null ? (showCovers ? CoverPrivacyMode.show : CoverPrivacyMode.hide) : this.coverPrivacyMode),
         preloadCount: (preloadCount ?? this.preloadCount).clamp(1, 20),
         readerMode: readerMode ?? this.readerMode,
+        readerBackdrop: readerBackdrop ?? this.readerBackdrop,
+        readerPageGap: (readerPageGap ?? this.readerPageGap).clamp(0, 32),
+        autoScrollSpeed: (autoScrollSpeed ?? this.autoScrollSpeed).clamp(10, 180),
         doublePageRtl: doublePageRtl ?? this.doublePageRtl,
         doublePageCoverOffset: doublePageCoverOffset ?? this.doublePageCoverOffset,
+        blockedTags: blockedTags ?? this.blockedTags,
         proxyEnabled: proxyEnabled ?? this.proxyEnabled,
         proxyUrl: proxyUrl ?? this.proxyUrl,
         proxyUsername: proxyUsername ?? this.proxyUsername,
@@ -118,6 +134,7 @@ class HybridState {
   final AppReleaseInfo? latestRelease;
   final List<HistoryRecord> history;
   final List<BookmarkRecord> bookmarks;
+  final List<TrackedComicRecord> tracked;
   final UserAccountStatus account;
   final List<OfflineDownloadTask> offlineTasks;
   final List<OfflineFolderModel> offlineFolders;
@@ -135,6 +152,7 @@ class HybridState {
     this.latestRelease,
     this.history = const [],
     this.bookmarks = const [],
+    this.tracked = const [],
     this.account = UserAccountStatus.empty,
     this.offlineTasks = const [],
     this.offlineFolders = const [],
@@ -155,6 +173,7 @@ class HybridState {
     bool clearLatestRelease = false,
     List<HistoryRecord>? history,
     List<BookmarkRecord>? bookmarks,
+    List<TrackedComicRecord>? tracked,
     UserAccountStatus? account,
     List<OfflineDownloadTask>? offlineTasks,
     List<OfflineFolderModel>? offlineFolders,
@@ -172,6 +191,7 @@ class HybridState {
         latestRelease: clearLatestRelease ? null : (latestRelease ?? this.latestRelease),
         history: history ?? this.history,
         bookmarks: bookmarks ?? this.bookmarks,
+        tracked: tracked ?? this.tracked,
         account: account ?? this.account,
         offlineTasks: offlineTasks ?? this.offlineTasks,
         offlineFolders: offlineFolders ?? this.offlineFolders,
@@ -195,8 +215,12 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kCoverPrivacy = 'hybrid_cover_privacy';
   static const _kPreloadCount = 'hybrid_preload_count';
   static const _kReaderMode = 'hybrid_reader_mode';
+  static const _kReaderBackdrop = 'hybrid_reader_backdrop';
+  static const _kReaderPageGap = 'hybrid_reader_page_gap';
+  static const _kAutoScrollSpeed = 'hybrid_auto_scroll_speed';
   static const _kDoubleRtl = 'hybrid_double_rtl';
   static const _kDoubleOffset = 'hybrid_double_offset';
+  static const _kBlockedTags = 'hybrid_blocked_tags';
   static const _kProxyEnabled = 'hybrid_proxy_enabled';
   static const _kProxyUrl = 'hybrid_proxy_url';
   static const _kProxyUsername = 'hybrid_proxy_username';
@@ -205,6 +229,7 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kIgnoredUpdateVersion = 'hybrid_ignored_update_version';
   static const _kHistory = 'hybrid_history';
   static const _kBookmarks = 'hybrid_bookmarks';
+  static const _kTracked = 'hybrid_tracked';
   static const _kLocalShelves = 'hybrid_local_shelves';
   static const _kLocalShelfItems = 'hybrid_local_shelf_items';
 
@@ -260,8 +285,12 @@ class HybridController extends StateNotifier<HybridState> {
       coverPrivacyMode: resolvedPrivacy,
       preloadCount: (prefs.getInt(_kPreloadCount) ?? 6).clamp(1, 20),
       readerMode: MobileReaderMode.values[readerModeIdx.clamp(0, MobileReaderMode.values.length - 1)],
+      readerBackdrop: ReaderBackdropMode.values[(prefs.getInt(_kReaderBackdrop) ?? 0).clamp(0, ReaderBackdropMode.values.length - 1)],
+      readerPageGap: (prefs.getInt(_kReaderPageGap) ?? 0).clamp(0, 32),
+      autoScrollSpeed: (prefs.getInt(_kAutoScrollSpeed) ?? 40).clamp(10, 180),
       doublePageRtl: prefs.getBool(_kDoubleRtl) ?? false,
       doublePageCoverOffset: prefs.getBool(_kDoubleOffset) ?? true,
+      blockedTags: prefs.getStringList(_kBlockedTags) ?? const [],
       proxyEnabled: resolvedProxyEnabled,
       proxyUrl: rawProxyUrl,
       proxyUsername: rawProxyUser,
@@ -281,7 +310,13 @@ class HybridController extends StateNotifier<HybridState> {
             .map((e) => BookmarkRecord.fromJson(Map<String, dynamic>.from(e)))
             .where((b) => !b.deleted)
             .toList();
-    state = state.copyWith(settings: loaded, history: histList, bookmarks: bmList);
+    final rawTracked = prefs.getString(_kTracked);
+    final trackedList = rawTracked == null
+        ? <TrackedComicRecord>[]
+        : (jsonDecode(rawTracked) as List)
+            .map((e) => TrackedComicRecord.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+    state = state.copyWith(settings: loaded, history: histList, bookmarks: bmList, tracked: trackedList);
     await refreshOfflineState(normalizeInterruptedTasks: true);
     await probeAndSwitch();
   }
@@ -336,8 +371,12 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setBool(_kShowCovers, sanitized.showCovers);
     await prefs.setInt(_kPreloadCount, sanitized.preloadCount);
     await prefs.setInt(_kReaderMode, sanitized.readerMode.index);
+    await prefs.setInt(_kReaderBackdrop, sanitized.readerBackdrop.index);
+    await prefs.setInt(_kReaderPageGap, sanitized.readerPageGap);
+    await prefs.setInt(_kAutoScrollSpeed, sanitized.autoScrollSpeed);
     await prefs.setBool(_kDoubleRtl, sanitized.doublePageRtl);
     await prefs.setBool(_kDoubleOffset, sanitized.doublePageCoverOffset);
+    await prefs.setStringList(_kBlockedTags, sanitized.blockedTags);
     await prefs.setBool(_kProxyEnabled, sanitized.proxyEnabled);
     await prefs.setString(_kProxyUrl, sanitized.proxyUrl);
     await prefs.setString(_kProxyUsername, sanitized.proxyUsername);
@@ -367,6 +406,9 @@ class HybridController extends StateNotifier<HybridState> {
         prev.preference != sanitized.preference) {
       _lanSource = null;
       await probeAndSwitch();
+    } else if (state.activeMode == ActiveMode.lanServer &&
+        prev.blockedTags.join('|') != sanitized.blockedTags.join('|')) {
+      unawaited(lanSource.updateBlockedTags(sanitized.blockedTags).catchError((_) => sanitized.blockedTags));
     }
   }
 
@@ -632,13 +674,14 @@ class HybridController extends StateNotifier<HybridState> {
     String chapterTitle = '',
     String coverUrl = '',
     required int pageIndex,
+    String? note,
   }) async {
     final bmId = '$source:$albumId:$photoId:$pageIndex';
     final exists = state.bookmarks.any((b) => b.bookmarkId == bmId && !b.deleted);
     final now = DateTime.now().millisecondsSinceEpoch;
     List<BookmarkRecord> next;
     BookmarkRecord changed;
-    if (exists) {
+    if (exists && note == null) {
       final existing = state.bookmarks.firstWhere((b) => b.bookmarkId == bmId);
       changed = BookmarkRecord(
         bookmarkId: bmId,
@@ -649,12 +692,14 @@ class HybridController extends StateNotifier<HybridState> {
         chapterTitle: chapterTitle,
         coverUrl: coverUrl,
         pageIndex: pageIndex,
+        note: existing.note,
         createdAt: existing.createdAt,
         updatedAt: now,
         deleted: true,
       );
       next = state.bookmarks.where((b) => b.bookmarkId != bmId).toList();
     } else {
+      final existing = exists ? state.bookmarks.firstWhere((b) => b.bookmarkId == bmId) : null;
       changed = BookmarkRecord(
         bookmarkId: bmId,
         albumId: albumId,
@@ -664,10 +709,11 @@ class HybridController extends StateNotifier<HybridState> {
         chapterTitle: chapterTitle,
         coverUrl: coverUrl,
         pageIndex: pageIndex,
-        createdAt: now,
+        note: note ?? existing?.note ?? '',
+        createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       );
-      next = [changed, ...state.bookmarks];
+      next = [changed, ...state.bookmarks.where((b) => b.bookmarkId != bmId)];
     }
     state = state.copyWith(bookmarks: next);
     final prefs = await SharedPreferences.getInstance();
@@ -682,13 +728,177 @@ class HybridController extends StateNotifier<HybridState> {
   Future<void> _syncWithLan() async {
     try {
       final lan = _getLanSource();
+      final prefs = await SharedPreferences.getInstance();
+
       final merged = await lan.mergeHistory(state.history);
       final mergedBm = (await lan.mergeBookmarks(state.bookmarks)).where((b) => !b.deleted).toList();
       state = state.copyWith(history: merged, bookmarks: mergedBm);
-      final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kHistory, jsonEncode(merged.map((e) => e.toJson()).toList()));
       await prefs.setString(_kBookmarks, jsonEncode(mergedBm.map((e) => e.toJson()).toList()));
+
+      try {
+        final mergedTags = await lan.updateBlockedTags(state.settings.blockedTags, merge: true);
+        final nextSettings = state.settings.copyWith(blockedTags: mergedTags);
+        state = state.copyWith(settings: nextSettings);
+        await prefs.setStringList(_kBlockedTags, mergedTags);
+      } catch (_) {}
+
+      try {
+        final mergedTracked = await lan.mergeTracked(state.tracked);
+        state = state.copyWith(tracked: mergedTracked);
+        await prefs.setString(_kTracked, jsonEncode(mergedTracked.map((e) => e.toJson()).toList()));
+      } catch (_) {}
+
+      try {
+        final snapshot = await lan.getShelvesSnapshot();
+        final shelves = snapshot.map((e) => e.shelf).toList();
+        final itemsMap = <String, List<LocalShelfItemModel>>{
+          for (final entry in snapshot) entry.shelf.shelfId: entry.items,
+        };
+        await _writeDeviceShelves(shelves);
+        await _writeDeviceShelfItemsMap(itemsMap);
+      } catch (_) {}
     } catch (_) {}
+  }
+
+  Future<void> addBlockedTag(String tag) async {
+    final clean = tag.trim();
+    if (clean.isEmpty) return;
+    final exists = state.settings.blockedTags.any((t) => t.toLowerCase() == clean.toLowerCase());
+    if (exists) return;
+    final nextTags = [...state.settings.blockedTags, clean];
+    await updateSettings(state.settings.copyWith(blockedTags: nextTags));
+  }
+
+  Future<void> removeBlockedTag(String tag) async {
+    final nextTags = state.settings.blockedTags.where((t) => t != tag).toList();
+    await updateSettings(state.settings.copyWith(blockedTags: nextTags));
+  }
+
+  Future<void> _persistTracked(List<TrackedComicRecord> list) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kTracked, jsonEncode(list.map((e) => e.toJson()).toList()));
+  }
+
+  Future<bool> toggleTracked(ComicDetail detail) async {
+    final exists = state.tracked.any((t) => t.albumId == detail.albumId);
+    if (exists) {
+      await untrackComic(detail.albumId);
+      return false;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final eps = detail.episodes;
+    final record = TrackedComicRecord(
+      albumId: detail.albumId,
+      title: detail.title,
+      coverUrl: detail.coverUrl,
+      knownChapterCount: math.max(1, eps.length),
+      latestPhotoId: eps.isNotEmpty ? eps.last.photoId : detail.albumId,
+      hasUpdate: false,
+      lastCheckedAt: now,
+      updatedAt: now,
+    );
+    TrackedComicRecord saved = record;
+    if (state.activeMode == ActiveMode.lanServer) {
+      saved = await lanSource.trackComic(record);
+    }
+    final next = [saved, ...state.tracked.where((t) => t.albumId != detail.albumId)];
+    state = state.copyWith(tracked: next);
+    await _persistTracked(next);
+    return true;
+  }
+
+  Future<void> untrackComic(String albumId) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      await lanSource.untrackComic(albumId);
+    }
+    final next = state.tracked.where((t) => t.albumId != albumId).toList();
+    state = state.copyWith(tracked: next);
+    await _persistTracked(next);
+  }
+
+  Future<void> ackTrackedUpdate(String albumId, {int? knownChapterCount, String? latestPhotoId}) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (state.activeMode == ActiveMode.lanServer) {
+      final updated = await lanSource.ackTrackedUpdate(
+        albumId,
+        knownChapterCount: knownChapterCount,
+        latestPhotoId: latestPhotoId,
+      );
+      final next = state.tracked.map((t) => t.albumId == albumId ? updated : t).toList();
+      state = state.copyWith(tracked: next);
+      await _persistTracked(next);
+      return;
+    }
+    final next = state.tracked.map((t) {
+      if (t.albumId != albumId) return t;
+      return t.copyWith(
+        hasUpdate: false,
+        knownChapterCount: knownChapterCount ?? (t.remoteChapterCount > 0 ? t.remoteChapterCount : t.knownChapterCount),
+        latestPhotoId: latestPhotoId ?? t.latestPhotoId,
+        updatedAt: now,
+      );
+    }).toList();
+    state = state.copyWith(tracked: next);
+    await _persistTracked(next);
+  }
+
+  Future<({int checked, int updates})> checkTrackedUpdates({String? albumId}) async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      final res = await lanSource.checkTrackedUpdates(albumId: albumId);
+      final merged = albumId == null
+          ? res.items
+          : state.tracked.map((t) {
+              for (final u in res.items) {
+                if (u.albumId == t.albumId) return u;
+              }
+              return t;
+            }).toList();
+      state = state.copyWith(tracked: merged);
+      await _persistTracked(merged);
+      return (checked: res.checked, updates: res.updates);
+    }
+
+    final targets = albumId == null
+        ? state.tracked
+        : state.tracked.where((t) => t.albumId == albumId).toList();
+    var checked = 0;
+    var updates = 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updatedById = <String, TrackedComicRecord>{};
+    for (final item in targets) {
+      try {
+        final detail = await activeSource.getAlbumDetail(item.albumId);
+        final eps = detail.episodes;
+        final latestCount = math.max(1, eps.length);
+        final latestPid = eps.isNotEmpty ? eps.last.photoId : item.albumId;
+        final hasUpd = item.hasUpdate ||
+            latestCount > item.knownChapterCount ||
+            (item.latestPhotoId.isNotEmpty && latestPid != item.latestPhotoId);
+        if (hasUpd) updates++;
+        checked++;
+        updatedById[item.albumId] = item.copyWith(
+          title: detail.title.isNotEmpty ? detail.title : item.title,
+          coverUrl: detail.coverUrl.isNotEmpty ? detail.coverUrl : item.coverUrl,
+          knownChapterCount: hasUpd ? item.knownChapterCount : latestCount,
+          latestPhotoId: latestPid,
+          hasUpdate: hasUpd,
+          lastCheckedAt: now,
+          updatedAt: now,
+          remoteChapterCount: latestCount,
+        );
+      } catch (_) {}
+    }
+    if (updatedById.isNotEmpty) {
+      final next = state.tracked.map((t) => updatedById[t.albumId] ?? t).toList();
+      next.sort((a, b) {
+        if (a.hasUpdate != b.hasUpdate) return a.hasUpdate ? -1 : 1;
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
+      state = state.copyWith(tracked: next);
+      await _persistTracked(next);
+    }
+    return (checked: checked, updates: updates);
   }
 
   Future<Directory> _offlineRootDir() async {
@@ -1375,6 +1585,96 @@ class HybridController extends StateNotifier<HybridState> {
     return addedCount;
   }
 
+  /// 将「电脑书库」已下载作品通过局域网高速转存到手机离线目录。
+  Future<int> enqueueLanLibraryOffline(
+    LocalLibraryItem item, {
+    String? folderId,
+  }) async {
+    if (state.activeMode != ActiveMode.lanServer) {
+      throw Exception('请先连接局域网服务端后再缓存电脑书库');
+    }
+    if (item.format == 'pdf') {
+      throw Exception('暂不支持将 PDF 缓存为图片章节');
+    }
+    final episodes = await lanSource.getLocalEpisodes(item.albumId);
+    if (episodes.isEmpty) {
+      throw Exception('未获取到该作品的本地章节');
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final albums = await _readOfflineAlbums();
+    final prevAlbum = albums[item.albumId];
+    final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+
+    albums[item.albumId] = OfflineAlbumMeta(
+      albumId: item.albumId,
+      title: item.title.isNotEmpty ? item.title : (prevAlbum?.title ?? 'JM${item.albumId}'),
+      author: item.author.isNotEmpty ? item.author : (prevAlbum?.author ?? ''),
+      coverUrl: item.coverUrl.isNotEmpty ? item.coverUrl : (prevAlbum?.coverUrl ?? ''),
+      localCoverPath: prevAlbum?.localCoverPath ?? '',
+      folderId: resolvedFolder,
+      updatedAt: now,
+    );
+    await _writeOfflineAlbums(albums);
+
+    unawaited(
+      _ensureLocalCover(item.albumId, item.coverUrl, const []).then((localPath) async {
+        if (localPath.isEmpty) return;
+        final latestAlbums = await _readOfflineAlbums();
+        final cur = latestAlbums[item.albumId];
+        if (cur != null && cur.localCoverPath != localPath) {
+          latestAlbums[item.albumId] = cur.copyWith(localCoverPath: localPath);
+          await _writeOfflineAlbums(latestAlbums);
+          await _rebuildGroupsFromCurrentTasks();
+        }
+      }),
+    );
+
+    final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+    var addedCount = 0;
+    for (final ep in episodes) {
+      final storagePhotoId = 'local_${item.albumId}__${ep.photoId}';
+      final tid = '${item.albumId}:$storagePhotoId';
+      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+        continue;
+      }
+      final chapterTitle = ep.name.isNotEmpty ? ep.name : '第 ${ep.index} 话';
+      final newTask = OfflineDownloadTask(
+        taskId: tid,
+        albumId: item.albumId,
+        photoId: storagePhotoId,
+        sourceChapterId: ep.photoId,
+        fromLanLibrary: true,
+        albumTitle: item.title.isNotEmpty ? item.title : 'JM${item.albumId}',
+        chapterTitle: chapterTitle,
+        chapterIndex: ep.index,
+        author: item.author,
+        coverUrl: item.coverUrl,
+        folderId: resolvedFolder,
+        status: OfflineTaskStatus.queued,
+        completedPages: 0,
+        totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
+        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+        updatedAt: now,
+      );
+      if (existingIdx >= 0) {
+        nextTasks[existingIdx] = newTask;
+      } else {
+        nextTasks.add(newTask);
+      }
+      addedCount++;
+    }
+
+    if (addedCount > 0) {
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks);
+      await _rebuildGroupsFromCurrentTasks();
+      _kickOfflineWorker();
+    }
+    return addedCount;
+  }
+
   void _updateTaskInState(
     String taskId,
     OfflineDownloadTask Function(OfflineDownloadTask cur) transform, {
@@ -1441,8 +1741,20 @@ class HybridController extends StateNotifier<HybridState> {
     final root = await _offlineRootDir();
     final chapterDir = Directory('${root.path}/${task.photoId}');
     try {
-      final src = activeSource;
-      final items = await src.getChapterImages(task.photoId);
+      final ComicDataSource src;
+      final List<ChapterImageItem> items;
+      if (task.fromLanLibrary) {
+        if (state.activeMode != ActiveMode.lanServer) {
+          throw Exception('请先连接局域网服务端后再缓存电脑书库');
+        }
+        final lan = lanSource;
+        src = lan;
+        final chId = task.sourceChapterId.isNotEmpty ? task.sourceChapterId : task.photoId;
+        items = await lan.getLocalChapterImages(task.albumId, chId);
+      } else {
+        src = activeSource;
+        items = await src.getChapterImages(task.photoId);
+      }
       if (cancelToken.isCancelled) {
         throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
       }

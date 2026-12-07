@@ -6,7 +6,13 @@ from pydantic import BaseModel
 
 from app.api.v2.common import ok
 from app.core.executor import run_blocking
-from app.db.repositories import BookmarkRepository, HistoryRepository, ShelfRepository, TrackedRepository
+from app.db.repositories import (
+    BookmarkRepository,
+    HistoryRepository,
+    PreferenceRepository,
+    ShelfRepository,
+    TrackedRepository,
+)
 from app.services.jm_adapter import jm_adapter
 
 router = APIRouter(prefix="/sync", tags=["sync"])
@@ -14,6 +20,7 @@ history_repo = HistoryRepository()
 bookmark_repo = BookmarkRepository()
 shelf_repo = ShelfRepository()
 tracked_repo = TrackedRepository()
+pref_repo = PreferenceRepository()
 
 
 class HistoryItemBody(BaseModel):
@@ -136,6 +143,16 @@ async def delete_bookmark(bookmark_id: str):
 @router.get("/shelves")
 async def list_shelves():
     return ok(await shelf_repo.list_shelves())
+
+
+@router.get("/shelves/snapshot")
+async def get_shelves_snapshot():
+    shelves = await shelf_repo.list_shelves()
+    snapshot = []
+    for s in shelves:
+        items = await shelf_repo.list_shelf_items(s["shelf_id"])
+        snapshot.append({**s, "items": items})
+    return ok(snapshot)
 
 
 @router.post("/shelves")
@@ -263,6 +280,43 @@ async def check_tracked_updates(album_id: Optional[str] = Query(default=None)):
     )
 
 
+class MergeTrackedBody(BaseModel):
+    items: List[TrackComicBody] = []
+
+
+class PreferencesBody(BaseModel):
+    blocked_tags: List[str] = []
+    updated_at: Optional[int] = None
+    merge: bool = False
+
+
+@router.post("/tracked/merge")
+async def merge_tracked_comics(body: MergeTrackedBody):
+    existing_map = {str(it["album_id"]): it for it in await tracked_repo.list_tracked()}
+    for item in body.items:
+        aid = str(item.album_id).strip()
+        if not aid:
+            continue
+        if aid not in existing_map:
+            await tracked_repo.upsert_tracked(item.model_dump())
+    return ok({"items": await tracked_repo.list_tracked()})
+
+
+@router.get("/preferences")
+async def get_preferences():
+    return ok(await pref_repo.get_blocked_tags())
+
+
+@router.put("/preferences")
+async def update_preferences(body: PreferencesBody):
+    saved = await pref_repo.set_blocked_tags(
+        body.blocked_tags,
+        updated_at=body.updated_at,
+        merge=body.merge,
+    )
+    return ok(saved, "偏好设置已同步")
+
+
 # ---------- 数据备份与恢复 (Backup / Restore) ----------
 
 
@@ -272,6 +326,7 @@ class BackupRestoreBody(BaseModel):
     bookmarks: List[Dict[str, Any]] = []
     shelves: List[Dict[str, Any]] = []
     tracked: List[Dict[str, Any]] = []
+    blocked_tags: List[str] = []
 
 
 @router.get("/backup")
@@ -284,6 +339,7 @@ async def export_backup():
         items = await shelf_repo.list_shelf_items(s["shelf_id"])
         shelves_full.append({**s, "items": items})
     tracked = await tracked_repo.list_tracked()
+    prefs = await pref_repo.get_blocked_tags()
     return ok(
         {
             "version": 1,
@@ -292,6 +348,7 @@ async def export_backup():
             "bookmarks": bookmarks,
             "shelves": shelves_full,
             "tracked": tracked,
+            "blocked_tags": prefs["blocked_tags"],
         }
     )
 
@@ -333,12 +390,16 @@ async def restore_backup(body: BackupRestoreBody):
             await tracked_repo.upsert_tracked(tr)
             t_count += 1
 
+    if body.blocked_tags:
+        await pref_repo.set_blocked_tags(body.blocked_tags, merge=True)
+
     return ok(
         {
             "imported_history": h_count,
             "imported_bookmarks": b_count,
             "imported_shelves": s_count,
             "imported_tracked": t_count,
+            "imported_blocked_tags": len(body.blocked_tags),
         },
         f"恢复完成：历史 {h_count} 条、书签 {b_count} 条、书单 {s_count} 个、追漫 {t_count} 部",
     )

@@ -277,6 +277,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Timer? _historyDebounce;
   bool _hasPendingHistory = false;
   bool _suppressVerticalScrollSync = false;
+  bool _autoPlay = false;
+  Timer? _autoTimer;
   String? _modeBanner;
   Timer? _bannerTimer;
 
@@ -324,6 +326,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void dispose() {
     _historyDebounce?.cancel();
     _flushHistorySave(deferred: true);
+    _autoTimer?.cancel();
     _bannerTimer?.cancel();
     _hudUnmountTimer?.cancel();
     if (!_chapterCancelToken.isCancelled) {
@@ -1180,8 +1183,64 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
+  void _stopAutoPlay() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    if (_autoPlay && mounted) {
+      setState(() => _autoPlay = false);
+    } else {
+      _autoPlay = false;
+    }
+  }
+
+  void _startAutoPlay() {
+    _autoTimer?.cancel();
+    if (_images.isEmpty) return;
+    setState(() => _autoPlay = true);
+    final speed = ref.read(hybridControllerProvider).settings.autoScrollSpeed;
+    if (_mode == MobileReaderMode.vertical) {
+      _autoTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+        if (!mounted || !_autoPlay || _mode != MobileReaderMode.vertical || !_scrollCtrl.hasClients) {
+          _stopAutoPlay();
+          return;
+        }
+        final maxScroll = _scrollCtrl.position.maxScrollExtent;
+        if (_scrollCtrl.offset >= maxScroll - 2.0) {
+          _stopAutoPlay();
+          return;
+        }
+        final next = (_scrollCtrl.offset + speed * 0.016).clamp(0.0, maxScroll);
+        _scrollCtrl.jumpTo(next);
+      });
+    } else {
+      final intervalMs = math.max(2000, ((100 / math.max(15, speed)) * 3200).round());
+      _autoTimer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
+        if (!mounted || !_autoPlay || _mode == MobileReaderMode.vertical) {
+          _stopAutoPlay();
+          return;
+        }
+        if (_currentPage >= _images.length - 1) {
+          _stopAutoPlay();
+          return;
+        }
+        _stepPage(1);
+      });
+    }
+  }
+
+  void _toggleAutoPlay() {
+    if (_autoPlay) {
+      _stopAutoPlay();
+      _showModeBanner('已暂停自动阅读');
+    } else {
+      _startAutoPlay();
+      _showModeBanner(_mode == MobileReaderMode.vertical ? '已开启自动滚动' : '已开启定时翻页');
+    }
+  }
+
   void _switchChapter(ComicEpisode target) {
     if (target.photoId == _photoId) return;
+    _stopAutoPlay();
     _historyDebounce?.cancel();
     _flushHistorySave();
     if (!_chapterCancelToken.isCancelled) {
@@ -1223,6 +1282,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _setReaderMode(MobileReaderMode next) {
     if (_mode == next) return;
+    final wasAutoPlaying = _autoPlay;
+    _stopAutoPlay();
     final settings = ref.read(hybridControllerProvider).settings;
     if (next != MobileReaderMode.vertical) {
       _verticalItemContexts.clear();
@@ -1260,6 +1321,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       case MobileReaderMode.doublePage:
         _showModeBanner('双页模式 · 适合平板或横屏跨页阅读');
         break;
+    }
+    if (wasAutoPlaying) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _startAutoPlay();
+      });
     }
   }
 
@@ -1547,12 +1613,191 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     );
   }
 
+  void _openBookmarksSheet() {
+    final noteCtrl = TextEditingController();
+    final curBookmarks = ref
+        .read(hybridControllerProvider)
+        .bookmarks
+        .where((b) => b.albumId == widget.albumId && !b.deleted)
+        .toList();
+    final curBmId = '${widget.source}:${widget.albumId}:$_photoId:$_currentPage';
+    for (final b in curBookmarks) {
+      if (b.bookmarkId == curBmId) {
+        noteCtrl.text = b.note;
+        break;
+      }
+    }
+
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => Consumer(
+        builder: (ctx, modalRef, _) {
+          final all = modalRef.watch(hybridControllerProvider).bookmarks;
+          final albumBms = all.where((b) => b.albumId == widget.albumId && !b.deleted).toList();
+          final curEp = _currentEpisode;
+          final activeBmId = '${widget.source}:${widget.albumId}:$_photoId:$_currentPage';
+          final hasCurrent = albumBms.any((b) => b.bookmarkId == activeBmId);
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              padding: EdgeInsets.fromLTRB(18, 12, 18, 22 + MediaQuery.of(ctx).viewInsets.bottom),
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: MediaQuery.of(ctx).size.height * 0.62,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.separator(ctx),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        '本漫书签 (${albumBms.length})',
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CupertinoTextField(
+                              controller: noteCtrl,
+                              placeholder: '为第 ${_currentPage + 1} 页添加备注（可选）...',
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              decoration: BoxDecoration(
+                                color: LiquidTokens.solid(ctx),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: LiquidTokens.separator(ctx)),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            color: LiquidTokens.scene(ctx),
+                            borderRadius: BorderRadius.circular(999),
+                            onPressed: () async {
+                              await modalRef.read(hybridControllerProvider.notifier).toggleBookmark(
+                                    albumId: widget.albumId,
+                                    photoId: _photoId,
+                                    source: widget.source,
+                                    title: widget.title,
+                                    chapterTitle:
+                                        curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                    coverUrl: widget.coverUrl,
+                                    pageIndex: _currentPage,
+                                    note: noteCtrl.text.trim(),
+                                  );
+                              if (ctx.mounted) {
+                                _showModeBanner(hasCurrent ? '已更新本页书签备注' : '已保存第 ${_currentPage + 1} 页书签');
+                              }
+                            },
+                            child: Text(
+                              hasCurrent ? '更新' : '保存',
+                              style: const TextStyle(color: CupertinoColors.white, fontSize: 13.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: albumBms.isEmpty
+                            ? Center(
+                                child: Text(
+                                  '暂无书签，可在上方输入备注保存当前页',
+                                  style: TextStyle(color: LiquidTokens.muted(ctx), fontSize: 13),
+                                ),
+                              )
+                            : LiquidSolidCard(
+                                padding: EdgeInsets.zero,
+                                child: ListView.separated(
+                                  physics: const BouncingScrollPhysics(),
+                                  itemCount: albumBms.length,
+                                  separatorBuilder: (_, __) =>
+                                      Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                                  itemBuilder: (_, idx) {
+                                    final b = albumBms[idx];
+                                    return CupertinoListTile(
+                                      title: Text(
+                                        '${b.chapterTitle.isNotEmpty ? '${b.chapterTitle} · ' : ''}第 ${b.pageIndex + 1} 页',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      subtitle: b.note.isNotEmpty
+                                          ? Text('备注：${b.note}', maxLines: 2, overflow: TextOverflow.ellipsis)
+                                          : null,
+                                      trailing: CupertinoButton(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                                        onPressed: () => modalRef.read(hybridControllerProvider.notifier).toggleBookmark(
+                                              albumId: b.albumId,
+                                              photoId: b.photoId,
+                                              source: b.source,
+                                              title: b.title,
+                                              pageIndex: b.pageIndex,
+                                            ),
+                                        child: const Icon(
+                                          CupertinoIcons.trash,
+                                          size: 17,
+                                          color: CupertinoColors.systemRed,
+                                        ),
+                                      ),
+                                      onTap: () {
+                                        Navigator.pop(ctx);
+                                        if (b.photoId == _photoId) {
+                                          _jumpToPage(b.pageIndex);
+                                        } else {
+                                          ComicEpisode? targetEp;
+                                          for (final ep in _episodes) {
+                                            if (ep.photoId == b.photoId) {
+                                              targetEp = ep;
+                                              break;
+                                            }
+                                          }
+                                          targetEp ??= ComicEpisode(
+                                            photoId: b.photoId,
+                                            index: 1,
+                                            name: b.chapterTitle,
+                                          );
+                                          _currentPage = b.pageIndex;
+                                          _pageNotifier.value = b.pageIndex;
+                                          _switchChapter(targetEp);
+                                        }
+                                      },
+                                    );
+                                  },
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ).whenComplete(() => Future<void>.delayed(const Duration(milliseconds: 300), noteCtrl.dispose));
+  }
+
   void _openSettingsSheet() {
     showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => Consumer(
         builder: (ctx, modalRef, _) {
           final settings = modalRef.watch(hybridControllerProvider).settings;
+          final albumBookmarkCount = modalRef
+              .watch(hybridControllerProvider.select((s) => s.bookmarks))
+              .where((b) => b.albumId == widget.albumId && !b.deleted)
+              .length;
           final ctrl = modalRef.read(hybridControllerProvider.notifier);
           return ClipRRect(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
@@ -1562,90 +1807,183 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
               child: SafeArea(
                 top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: LiquidTokens.separator(ctx),
-                          borderRadius: BorderRadius.circular(999),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.separator(ctx),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    const Text('阅读器设置', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 14),
-                    LiquidSolidCard(
-                      padding: EdgeInsets.zero,
-                      child: Column(
-                        children: [
-                          CupertinoListTile(
-                            title: const Text('双页日漫方向 (右→左)'),
-                            trailing: CupertinoSwitch(
-                              activeTrackColor: LiquidTokens.accent(ctx),
-                              value: settings.doublePageRtl,
-                              onChanged: (v) => ctrl.updateSettings(settings.copyWith(doublePageRtl: v)),
-                            ),
-                          ),
-                          Container(height: 0.7, color: LiquidTokens.separator(ctx)),
-                          CupertinoListTile(
-                            title: const Text('双页封面单独成页'),
-                            trailing: CupertinoSwitch(
-                              activeTrackColor: LiquidTokens.accent(ctx),
-                              value: settings.doublePageCoverOffset,
-                              onChanged: (v) => ctrl.updateSettings(settings.copyWith(doublePageCoverOffset: v)),
-                            ),
-                          ),
-                          Container(height: 0.7, color: LiquidTokens.separator(ctx)),
-                          CupertinoListTile(
-                            title: const Text('预加载张数'),
-                            subtitle: const Text('阅读时后台提前解密后续页面'),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                CupertinoButton(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                  onPressed: settings.preloadCount <= 1
-                                      ? null
-                                      : () {
-                                          ctrl.updateSettings(
-                                            settings.copyWith(preloadCount: settings.preloadCount - 1),
-                                          );
-                                          _schedulePreload(_currentPage);
-                                        },
-                                  child: const Icon(CupertinoIcons.minus_circle, size: 22),
-                                ),
-                                SizedBox(
-                                  width: 28,
-                                  child: Text(
-                                    '${settings.preloadCount}',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                      const SizedBox(height: 14),
+                      const Text('阅读器设置', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 14),
+                      LiquidSolidCard(
+                        padding: EdgeInsets.zero,
+                        child: Column(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('画布背景色', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                                  const SizedBox(height: 8),
+                                  LiquidSegmentedPill<ReaderBackdropMode>(
+                                    value: settings.readerBackdrop,
+                                    items: const [
+                                      (value: ReaderBackdropMode.obsidian, label: '深海'),
+                                      (value: ReaderBackdropMode.black, label: '纯黑'),
+                                      (value: ReaderBackdropMode.paper, label: '暖纸'),
+                                    ],
+                                    onChanged: (bg) => ctrl.updateSettings(settings.copyWith(readerBackdrop: bg)),
                                   ),
-                                ),
-                                CupertinoButton(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                  onPressed: settings.preloadCount >= 20
-                                      ? null
-                                      : () {
-                                          ctrl.updateSettings(
-                                            settings.copyWith(preloadCount: settings.preloadCount + 1),
-                                          );
-                                          _schedulePreload(_currentPage);
-                                        },
-                                  child: const Icon(CupertinoIcons.plus_circle, size: 22),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: const Text('双页日漫方向 (右→左)'),
+                              trailing: CupertinoSwitch(
+                                activeTrackColor: LiquidTokens.accent(ctx),
+                                value: settings.doublePageRtl,
+                                onChanged: (v) => ctrl.updateSettings(settings.copyWith(doublePageRtl: v)),
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: const Text('双页封面单独成页'),
+                              trailing: CupertinoSwitch(
+                                activeTrackColor: LiquidTokens.accent(ctx),
+                                value: settings.doublePageCoverOffset,
+                                onChanged: (v) => ctrl.updateSettings(settings.copyWith(doublePageCoverOffset: v)),
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: Text('条漫页间距 (${settings.readerPageGap}px)'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.readerPageGap <= 0
+                                        ? null
+                                        : () => ctrl.updateSettings(
+                                              settings.copyWith(readerPageGap: settings.readerPageGap - 4),
+                                            ),
+                                    child: const Icon(CupertinoIcons.minus_circle, size: 22),
+                                  ),
+                                  SizedBox(
+                                    width: 28,
+                                    child: Text(
+                                      '${settings.readerPageGap}',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.readerPageGap >= 32
+                                        ? null
+                                        : () => ctrl.updateSettings(
+                                              settings.copyWith(readerPageGap: settings.readerPageGap + 4),
+                                            ),
+                                    child: const Icon(CupertinoIcons.plus_circle, size: 22),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: Text('自动阅读速度 (${settings.autoScrollSpeed})'),
+                              subtitle: const Text('条漫自动滚动 / 单双页定时翻页'),
+                              trailing: SizedBox(
+                                width: 132,
+                                child: CupertinoSlider(
+                                  min: 15,
+                                  max: 160,
+                                  value: settings.autoScrollSpeed.toDouble().clamp(15, 160),
+                                  onChanged: (v) {
+                                    ctrl.updateSettings(settings.copyWith(autoScrollSpeed: v.round()));
+                                    if (_autoPlay) _startAutoPlay();
+                                  },
+                                ),
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: const Text('查看本漫书签与备注'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '$albumBookmarkCount 条',
+                                    style: TextStyle(fontSize: 13, color: LiquidTokens.accentStrong(ctx)),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  const CupertinoListTileChevron(),
+                                ],
+                              ),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                _openBookmarksSheet();
+                              },
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: const Text('预加载张数'),
+                              subtitle: const Text('阅读时后台提前解密后续页面'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.preloadCount <= 1
+                                        ? null
+                                        : () {
+                                            ctrl.updateSettings(
+                                              settings.copyWith(preloadCount: settings.preloadCount - 1),
+                                            );
+                                            _schedulePreload(_currentPage);
+                                          },
+                                    child: const Icon(CupertinoIcons.minus_circle, size: 22),
+                                  ),
+                                  SizedBox(
+                                    width: 28,
+                                    child: Text(
+                                      '${settings.preloadCount}',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.preloadCount >= 20
+                                        ? null
+                                        : () {
+                                            ctrl.updateSettings(
+                                              settings.copyWith(preloadCount: settings.preloadCount + 1),
+                                            );
+                                            _schedulePreload(_currentPage);
+                                          },
+                                    child: const Icon(CupertinoIcons.plus_circle, size: 22),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1685,8 +2023,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final nextEp = _nextEpisode;
     final doubleSpreads = _mode == MobileReaderMode.doublePage ? _computeDoubleSpreads(settings) : const <List<int>>[];
 
+    final stageBgColor = switch (settings.readerBackdrop) {
+      ReaderBackdropMode.black => const Color(0xFF000000),
+      ReaderBackdropMode.paper => LiquidTokens.lightPaper,
+      ReaderBackdropMode.obsidian => const Color(0xFF080D10),
+    };
+    final stageFgColor = settings.readerBackdrop == ReaderBackdropMode.paper
+        ? LiquidTokens.lightInk
+        : CupertinoColors.white;
+
     return CupertinoPageScaffold(
-      backgroundColor: const Color(0xFF080D10),
+      backgroundColor: stageBgColor,
       child: Stack(
         children: [
           RepaintBoundary(
@@ -1694,7 +2041,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               behavior: HitTestBehavior.translucent,
               onTapUp: (details) => _handleStageTapUp(details, stageWidth),
               child: _loading
-                  ? const Center(child: CupertinoActivityIndicator(color: CupertinoColors.white))
+                  ? Center(child: CupertinoActivityIndicator(color: stageFgColor))
                   : (_loadError != null || _images.isEmpty)
                       ? Center(
                           child: Padding(
@@ -1705,14 +2052,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 Icon(
                                   CupertinoIcons.exclamationmark_circle,
                                   size: 40,
-                                  color: CupertinoColors.white.withValues(alpha: 0.65),
+                                  color: stageFgColor.withValues(alpha: 0.65),
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
                                   _loadError ?? '未能加载章节图片',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
-                                    color: CupertinoColors.white.withValues(alpha: 0.85),
+                                    color: stageFgColor.withValues(alpha: 0.85),
                                     fontSize: 14,
                                   ),
                                 ),
@@ -1777,15 +2124,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                         _verticalItemContexts.remove(i);
                                       }
                                     },
-                                    child: _buildReaderPageImage(
-                                      key: ValueKey('${_photoId}_${item.index}'),
-                                      fit: BoxFit.fitWidth,
-                                      fallbackAspectRatio: _defaultVerticalAspectRatio,
-                                      knownAspectRatio: _pageAspectRatios[item.index],
-                                      onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
-                                      item: item,
-                                      listIndex: idx,
-                                      cacheWidth: verticalCacheWidth,
+                                    child: Padding(
+                                      padding: EdgeInsets.only(bottom: settings.readerPageGap.toDouble()),
+                                      child: _buildReaderPageImage(
+                                        key: ValueKey('${_photoId}_${item.index}'),
+                                        fit: BoxFit.fitWidth,
+                                        fallbackAspectRatio: _defaultVerticalAspectRatio,
+                                        knownAspectRatio: _pageAspectRatios[item.index],
+                                        onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
+                                        item: item,
+                                        listIndex: idx,
+                                        cacheWidth: verticalCacheWidth,
+                                      ),
                                     ),
                                   );
                                 },
@@ -2002,36 +2352,58 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               final curBookmarkId = '${widget.source}:${widget.albumId}:$_photoId:$pageIdx';
                               final isBookmarked =
                                   bookmarks.any((b) => b.bookmarkId == curBookmarkId && !b.deleted);
-                              return LiquidSpringControl(
-                                onTap: () {
-                                  ref.read(hybridControllerProvider.notifier).toggleBookmark(
-                                        albumId: widget.albumId,
-                                        photoId: _photoId,
-                                        source: widget.source,
-                                        title: widget.title,
-                                        chapterTitle: curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
-                                        coverUrl: widget.coverUrl,
-                                        pageIndex: pageIdx,
-                                      );
-                                  _showModeBanner(isBookmarked ? '已移除本页书签' : '已收藏第 ${pageIdx + 1} 页书签');
-                                },
-                                child: Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    color: isBookmarked
-                                        ? LiquidTokens.lightIce.withValues(alpha: 0.25)
-                                        : CupertinoColors.white.withValues(alpha: 0.14),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    isBookmarked ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
-                                    size: 16,
-                                    color: isBookmarked ? LiquidTokens.lightIce : CupertinoColors.white,
+                              return GestureDetector(
+                                onLongPress: _openBookmarksSheet,
+                                child: LiquidSpringControl(
+                                  onTap: () {
+                                    ref.read(hybridControllerProvider.notifier).toggleBookmark(
+                                          albumId: widget.albumId,
+                                          photoId: _photoId,
+                                          source: widget.source,
+                                          title: widget.title,
+                                          chapterTitle: curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                          coverUrl: widget.coverUrl,
+                                          pageIndex: pageIdx,
+                                        );
+                                    _showModeBanner(isBookmarked ? '已移除本页书签（长按可写备注）' : '已收藏第 ${pageIdx + 1} 页书签（长按可写备注）');
+                                  },
+                                  child: Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      color: isBookmarked
+                                          ? LiquidTokens.lightIce.withValues(alpha: 0.25)
+                                          : CupertinoColors.white.withValues(alpha: 0.14),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      isBookmarked ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+                                      size: 16,
+                                      color: isBookmarked ? LiquidTokens.lightIce : CupertinoColors.white,
+                                    ),
                                   ),
                                 ),
                               );
                             },
+                          ),
+                          const SizedBox(width: 6),
+                          LiquidSpringControl(
+                            onTap: _toggleAutoPlay,
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: _autoPlay
+                                    ? LiquidTokens.lightIce.withValues(alpha: 0.25)
+                                    : CupertinoColors.white.withValues(alpha: 0.14),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                _autoPlay ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
+                                size: 15,
+                                color: _autoPlay ? LiquidTokens.lightIce : CupertinoColors.white,
+                              ),
+                            ),
                           ),
                           const SizedBox(width: 6),
                           LiquidSpringControl(

@@ -1139,3 +1139,92 @@ def test_fetch_nonempty_photo_detail_falls_back_to_alt_domain_and_html(tmp_path:
     resolved = adapter.fetch_nonempty_photo_detail("1489509", client=PrimaryApiClient(), fetch_album=True)
     assert len(resolved) == 2
     assert resolved.from_album is fake_album
+
+
+def test_album_404_preferences_shelves_snapshot_tracked_merge_and_batch_library(tmp_path: Path, monkeypatch):
+    from jmcomic import MissingAlbumPhotoException
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    dl_dir = Path(config_manager.get_settings().download_dir)
+    c1 = dl_dir / "Comic_777001"
+    c1.mkdir(parents=True, exist_ok=True)
+    (c1 / "001.png").write_bytes(_make_png_bytes((20, 40, 60)))
+
+    def fake_get_album(album_id: str):
+        if str(album_id) == "9999999":
+            raise MissingAlbumPhotoException("not found", {"error_jmid": "9999999"})
+        return {
+            "album_id": str(album_id),
+            "title": f"Scraped {album_id}",
+            "authors": ["AuthorA"],
+            "tags": ["全彩"],
+            "actors": [],
+            "works": [],
+            "description": "",
+            "page_count": 1,
+            "views": "1",
+            "likes": "1",
+            "comment_count": 0,
+            "pub_date": "",
+            "update_date": "",
+            "episodes": [{"photo_id": str(album_id), "index": 1, "name": "Ep1"}],
+            "related": [],
+            "cover_url": f"/api/v2/media/cover/{album_id}",
+            "is_favorite": False,
+            "liked": False,
+        }
+
+    monkeypatch.setattr(jm_adapter, "get_album_detail", fake_get_album)
+
+    with TestClient(main_mod.app) as client:
+        # 1. 不存在车牌号应返回 404
+        r_404 = client.get("/api/v2/album/9999999")
+        assert r_404.status_code == 404
+
+        # 2. 偏好设置同步与合并
+        r_pref_put = client.put("/api/v2/sync/preferences", json={"blocked_tags": ["猎奇", "NTR"]})
+        assert r_pref_put.status_code == 200
+        assert r_pref_put.json()["data"]["blocked_tags"] == ["猎奇", "NTR"]
+
+        r_pref_merge = client.put(
+            "/api/v2/sync/preferences",
+            json={"blocked_tags": ["ntr", "重口"], "merge": True},
+        )
+        assert r_pref_merge.status_code == 200
+        assert r_pref_merge.json()["data"]["blocked_tags"] == ["猎奇", "NTR", "重口"]
+
+        # 3. 书单快照与追漫合并
+        shelf = client.post("/api/v2/sync/shelves", json={"name": "周末看"}).json()["data"]
+        client.post(
+            f"/api/v2/sync/shelves/{shelf['shelf_id']}/items",
+            json={"album_id": "777001", "title": "Comic 777001"},
+        )
+        r_snap = client.get("/api/v2/sync/shelves/snapshot")
+        assert r_snap.status_code == 200
+        assert len(r_snap.json()["data"]) == 1
+        assert r_snap.json()["data"][0]["items"][0]["album_id"] == "777001"
+
+        r_tracked_merge = client.post(
+            "/api/v2/sync/tracked/merge",
+            json={"items": [{"album_id": "777001", "title": "TrackedDemo", "known_chapter_count": 2}]},
+        )
+        assert r_tracked_merge.status_code == 200
+        assert r_tracked_merge.json()["data"]["items"][0]["album_id"] == "777001"
+
+        # 4. 备份导出/恢复包含 blocked_tags
+        backup = client.get("/api/v2/sync/backup").json()["data"]
+        assert "重口" in backup["blocked_tags"]
+
+        # 5. 本地书库批量刮削与批量删除
+        r_scrape = client.post("/api/v2/library/batch-scrape", json={"album_ids": ["777001"]})
+        assert r_scrape.status_code == 200
+        assert r_scrape.json()["data"]["scraped"] == 1
+        assert r_scrape.json()["data"]["items"][0]["author"] == "AuthorA"
+
+        r_del = client.post("/api/v2/library/batch-delete", json={"album_ids": ["777001"], "remove_files": True})
+        assert r_del.status_code == 200
+        assert r_del.json()["data"]["deleted"] == 1
+        assert not c1.exists()

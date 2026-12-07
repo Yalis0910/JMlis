@@ -6,6 +6,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Download,
   HelpCircle,
   Layers,
   List,
@@ -139,6 +140,7 @@ export function ReaderPage() {
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [bookmarkNote, setBookmarkNote] = useState('');
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const touchSwipeRef = useRef<{ x: number; y: number; ts: number } | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const verticalRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -537,6 +539,28 @@ export function ReaderPage() {
     }
   };
 
+  const handleDownloadCurrentPage = useCallback(async () => {
+    const cur = pages[currentIndex];
+    if (!cur?.url) return;
+    try {
+      const resp = await fetch(cur.url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `JM${albumId}_${photoId}_p${currentIndex + 1}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objUrl);
+      showToast(`已保存第 ${currentIndex + 1} 页`, 'success');
+    } catch {
+      window.open(cur.url, '_blank');
+    }
+  }, [albumId, currentIndex, pages, photoId, showToast]);
+
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (panDragRef.current?.moved) {
       panDragRef.current.moved = false;
@@ -686,6 +710,15 @@ export function ReaderPage() {
                 </button>
                 <button
                   type="button"
+                  onClick={handleDownloadCurrentPage}
+                  disabled={pages.length === 0}
+                  className="hidden sm:flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer disabled:opacity-35 liquid-tactile liquid-focus-ring"
+                  title="保存当前页图片"
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setHelpOpen(true)}
                   className="hidden sm:flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
                   title="快捷键说明 (?)"
@@ -744,6 +777,27 @@ export function ReaderPage() {
         onPointerCancel={() => {
           panDragRef.current = null;
         }}
+        onTouchStart={(e) => {
+          if (readerMode === 'vertical' || zoomScale > 1 || e.touches.length !== 1) {
+            touchSwipeRef.current = null;
+            return;
+          }
+          const t = e.touches[0];
+          touchSwipeRef.current = { x: t.clientX, y: t.clientY, ts: Date.now() };
+        }}
+        onTouchEnd={(e) => {
+          const start = touchSwipeRef.current;
+          touchSwipeRef.current = null;
+          if (!start || readerMode === 'vertical' || zoomScale > 1 || e.changedTouches.length !== 1) return;
+          const t = e.changedTouches[0];
+          const dx = t.clientX - start.x;
+          const dy = t.clientY - start.y;
+          if (Date.now() - start.ts < 650 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+            const rtl = readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl);
+            const nextDelta = dx < 0 ? (rtl ? -1 : 1) : (rtl ? 1 : -1);
+            stepPage(nextDelta);
+          }
+        }}
         className={`flex-1 overflow-y-auto select-none ${zoomScale > 1 && readerMode === 'vertical' ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
         style={{
           filter: readerBrightness < 100 ? `brightness(${readerBrightness / 100})` : undefined,
@@ -788,6 +842,10 @@ export function ReaderPage() {
                   verticalRefs.current[p.index] = el;
                 }}
                 className="w-full flex justify-center"
+                style={{
+                  contentVisibility: 'auto',
+                  containIntrinsicSize: pageRatios[p.index] ? undefined : 'auto 780px',
+                }}
               >
                 <ComicImage
                   src={p.url}
@@ -847,6 +905,37 @@ export function ReaderPage() {
           </div>
         )}
       </div>
+
+      {/* 单页 / 双页模式章末浮动「下一话」快捷胶囊 */}
+      {!isLoading &&
+        readerMode !== 'vertical' &&
+        nextEp &&
+        !hudVisible &&
+        pages.length > 0 &&
+        (readerMode === 'double'
+          ? doubleSpreadPages.some((p) => p.index >= pages.length - 1)
+          : currentIndex >= pages.length - 1) && (
+          <div
+            className={`fixed bottom-6 z-30 ${
+              readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl) ? 'left-5' : 'right-5'
+            }`}
+          >
+            <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  switchChapter(nextEp.id);
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-full text-[13px] font-semibold text-[#C7E4E5] cursor-pointer liquid-tactile liquid-focus-ring"
+              >
+                {readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl)
+                  ? `← 下一话：${nextEp.name}`
+                  : `下一话：${nextEp.name} →`}
+              </button>
+            </LiquidGlass>
+          </div>
+        )}
 
       {/* 悬浮 Liquid Glass 底部胶囊控制台 */}
       <footer

@@ -106,7 +106,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
     final account = ref.watch(hybridControllerProvider.select((s) => s.account));
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
+    final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
+    final visibleLatestAlbums = filterBlockedComics(_latestAlbums, blockedTags);
     final isLan = activeMode == ActiveMode.lanServer;
     final modeText = isLan ? '局域网' : '直连';
     final modeDot = isLan ? LiquidTokens.successDark : LiquidTokens.darkIce;
@@ -525,68 +527,73 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             )
           else
-            for (final sec in _sections) ...[
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          sec.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.3,
-                            color: LiquidTokens.ink(context),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      if (sec.supportsMore)
-                        _buildMoreButton(
-                          onTap: () => Navigator.of(context).push(
-                            CupertinoPageRoute(
-                              builder: (_) => SectionListScreen.fromPromoteSection(sec),
+            for (final sec in _sections)
+              ...(() {
+                final secAlbums = filterBlockedComics(sec.albums, blockedTags);
+                if (secAlbums.isEmpty) return const <Widget>[];
+                return [
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              sec.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.3,
+                                color: LiquidTokens.ink(context),
+                              ),
                             ),
                           ),
-                        )
-                      else
-                        Text(
-                          '${sec.albums.length} 部 · 左右滑动',
-                          style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                        ),
-                    ],
+                          const SizedBox(width: 8),
+                          if (sec.supportsMore)
+                            _buildMoreButton(
+                              onTap: () => Navigator.of(context).push(
+                                CupertinoPageRoute(
+                                  builder: (_) => SectionListScreen.fromPromoteSection(sec),
+                                ),
+                              ),
+                            )
+                          else
+                            Text(
+                              '${secAlbums.length} 部 · 左右滑动',
+                              style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: SizedBox(
-                  height: 236,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    itemCount: sec.albums.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 12),
-                    itemBuilder: (ctx, idx) {
-                      final album = sec.albums[idx];
-                      return SizedBox(
-                        width: 138,
-                        child: ModernComicCard(
-                          album: album,
-                          onTap: () => openAlbumDetailScreen(context, album.albumId),
-                        ),
-                      );
-                    },
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: 236,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: secAlbums.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 12),
+                        itemBuilder: (ctx, idx) {
+                          final album = secAlbums[idx];
+                          return SizedBox(
+                            width: 138,
+                            child: ModernComicCard(
+                              album: album,
+                              onTap: () => openAlbumDetailScreen(context, album.albumId),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ],
-          if (!_loading && _error == null && _latestAlbums.isNotEmpty) ...[
+                ];
+              })(),
+          if (!_loading && _error == null && visibleLatestAlbums.isNotEmpty) ...[
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
@@ -628,10 +635,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   scrollDirection: Axis.horizontal,
                   physics: const BouncingScrollPhysics(),
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: _latestAlbums.length,
+                  itemCount: visibleLatestAlbums.length,
                   separatorBuilder: (_, __) => const SizedBox(width: 12),
                   itemBuilder: (ctx, idx) {
-                    final album = _latestAlbums[idx];
+                    final album = visibleLatestAlbums[idx];
                     return SizedBox(
                       width: 138,
                       child: ModernComicCard(

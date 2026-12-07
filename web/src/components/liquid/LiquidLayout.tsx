@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api, getPanelToken } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
+import { lookupComicById } from '../../utils/albumJump';
 import { LiquidGlass } from './LiquidGlass';
 
 const DESKTOP_NAV = [
@@ -55,12 +56,15 @@ function BrandLogo({ size = 32 }: { size?: number }) {
 
 function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { recentSearches, quickTags, addRecentSearch } = useAppStore();
   const [q, setQ] = useState('');
+  const [lookingUp, setLookingUp] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setQ('');
+    setLookingUp(false);
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -70,10 +74,29 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
 
   if (!open) return null;
 
-  const go = (keyword: string, type = 'all') => {
+  const go = async (keyword: string, type = 'all') => {
     const clean = keyword.trim();
-    if (!clean) return;
+    if (!clean || lookingUp) return;
     addRecentSearch(clean);
+    if (type === 'all') {
+      setLookingUp(true);
+      try {
+        const res = await lookupComicById(clean, queryClient);
+        if (res.matched) {
+          onClose();
+          if (res.found) {
+            navigate(`/album/${res.albumId}`);
+            return;
+          }
+          if (res.notFound) {
+            navigate(`/search?q=${encodeURIComponent(clean)}&missing=${encodeURIComponent(res.albumId)}`);
+            return;
+          }
+        }
+      } finally {
+        setLookingUp(false);
+      }
+    }
     onClose();
     navigate(`/search?q=${encodeURIComponent(clean)}&type=${type}`);
   };
@@ -119,14 +142,12 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
             {directIdMatch && (
               <button
                 type="button"
-                onClick={() => {
-                  onClose();
-                  navigate(`/album/${directIdMatch[1]}`);
-                }}
-                className="w-full min-h-[42px] px-4 py-2 rounded-full flex items-center justify-between text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
+                disabled={lookingUp}
+                onClick={() => go(directIdMatch[1], 'all')}
+                className="w-full min-h-[42px] px-4 py-2 rounded-full flex items-center justify-between text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-70 liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-scene)' }}
               >
-                <span>直达车号详情：JM{directIdMatch[1]}</span>
+                <span>{lookingUp ? `正在查找 JM${directIdMatch[1]}...` : `直达车号详情：JM${directIdMatch[1]}`}</span>
                 <span>前往 →</span>
               </button>
             )}
@@ -219,7 +240,57 @@ export function LiquidLayout() {
     queryFn: api.getUserStatus,
   });
 
+  const { data: tracked = [] } = useQuery({
+    queryKey: ['tracked'],
+    queryFn: api.listTracked,
+    staleTime: 60_000,
+  });
+
+  // 同步服务端屏蔽词偏好（双向合并去重）
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getPreferences()
+      .then((res) => {
+        if (cancelled) return;
+        const remote = res.blocked_tags || [];
+        const local = useAppStore.getState().blockedTags;
+        const remoteSet = new Set(remote.map((t) => t.toLowerCase()));
+        const hasLocalOnly = local.some((t) => !remoteSet.has(t.toLowerCase()));
+        if (hasLocalOnly) {
+          return api.updatePreferences({ blocked_tags: local, merge: true }).then((merged) => {
+            if (!cancelled) useAppStore.getState().setBlockedTags(merged.blocked_tags);
+          });
+        }
+        if (remote.length > 0 || local.length === 0) {
+          useAppStore.getState().setBlockedTags(remote);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 节流后台巡检追漫更新（每 12 小时最多静默检查一次）
+  useEffect(() => {
+    if (tracked.length === 0) return;
+    const key = 'jm_last_tracked_auto_check';
+    const last = Number(localStorage.getItem(key) || 0);
+    if (Date.now() - last < 12 * 3600 * 1000) return;
+    localStorage.setItem(key, String(Date.now()));
+    api
+      .checkTrackedUpdates()
+      .then((res) => {
+        if (res.checked > 0) {
+          queryClient.invalidateQueries({ queryKey: ['tracked'] });
+        }
+      })
+      .catch(() => {});
+  }, [tracked.length, queryClient]);
+
   const runningCount = downloads.filter((d) => d.status === 'running').length;
+  const trackedUpdateCount = tracked.filter((t) => Boolean(t.has_update)).length;
 
   const activeNavIdx = DESKTOP_NAV.findIndex((item) =>
     item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
@@ -372,6 +443,14 @@ export function LiquidLayout() {
                             style={{ backgroundColor: 'var(--liquid-accent)' }}
                           >
                             {runningCount}
+                          </span>
+                        )}
+                        {item.to === '/favorites' && trackedUpdateCount > 0 && (
+                          <span
+                            className="px-1.5 py-0.5 text-[10.5px] rounded-full text-white tabular-nums font-semibold"
+                            style={{ backgroundColor: 'var(--liquid-danger)' }}
+                          >
+                            {trackedUpdateCount}
                           </span>
                         )}
                       </NavLink>
@@ -527,6 +606,14 @@ export function LiquidLayout() {
                         style={{ backgroundColor: 'var(--liquid-accent)' }}
                       >
                         {runningCount}
+                      </span>
+                    )}
+                    {tab.to === '/favorites' && trackedUpdateCount > 0 && (
+                      <span
+                        className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] text-white flex items-center justify-center tabular-nums font-semibold"
+                        style={{ backgroundColor: 'var(--liquid-danger)' }}
+                      >
+                        {trackedUpdateCount}
                       </span>
                     )}
                   </NavLink>

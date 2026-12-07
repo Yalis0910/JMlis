@@ -26,6 +26,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late TextEditingController _proxyUrlCtrl;
   late TextEditingController _proxyUserCtrl;
   late TextEditingController _proxyPassCtrl;
+  late TextEditingController _blockTagCtrl;
   bool _obscureProxyPass = true;
   bool _testingProxy = false;
   bool _checkingIn = false;
@@ -39,6 +40,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _proxyUrlCtrl = TextEditingController(text: s.proxyUrl);
     _proxyUserCtrl = TextEditingController(text: s.proxyUsername);
     _proxyPassCtrl = TextEditingController(text: s.proxyPassword);
+    _blockTagCtrl = TextEditingController();
   }
 
   @override
@@ -48,6 +50,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _proxyUrlCtrl.dispose();
     _proxyUserCtrl.dispose();
     _proxyPassCtrl.dispose();
+    _blockTagCtrl.dispose();
     super.dispose();
   }
 
@@ -1158,6 +1161,89 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     child: Text(
                       '支持 HTTP（含 Basic/Digest 账密认证）与 SOCKS5 代理，也支持直接粘贴 http://用户名:密码@代理IP:端口；关闭开关将恢复直连并保留配置。LAN 服务端与内网地址自动直连。',
                       style: TextStyle(fontSize: 11.5, height: 1.45, color: LiquidTokens.muted(context)),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12, bottom: 8),
+                    child: Text(
+                      '内容屏蔽词 / 标签黑名单',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+                    ),
+                  ),
+                  LiquidSolidCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: CupertinoTextField(
+                                controller: _blockTagCtrl,
+                                placeholder: '输入需屏蔽的标签或关键词...',
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: LiquidTokens.elevated(context),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                onSubmitted: (val) {
+                                  if (val.trim().isNotEmpty) {
+                                    ctrl.addBlockedTag(val);
+                                    _blockTagCtrl.clear();
+                                  }
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              color: LiquidTokens.scene(context),
+                              borderRadius: BorderRadius.circular(999),
+                              onPressed: () {
+                                final clean = _blockTagCtrl.text.trim();
+                                if (clean.isEmpty) return;
+                                ctrl.addBlockedTag(clean);
+                                _blockTagCtrl.clear();
+                              },
+                              child: const Text('添加', style: TextStyle(color: CupertinoColors.white, fontSize: 13)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (state.settings.blockedTags.isEmpty)
+                          Text(
+                            '当前未设置屏蔽词（连入局域网后将与电脑端自动合并同步）',
+                            style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final tag in state.settings.blockedTags)
+                                GestureDetector(
+                                  onTap: () => ctrl.removeBlockedTag(tag),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: LiquidTokens.elevated(context),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: LiquidTokens.separator(context)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(tag, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+                                        const SizedBox(width: 5),
+                                        Icon(CupertinoIcons.xmark, size: 12, color: LiquidTokens.muted(context)),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 20),

@@ -1,6 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
+from jmcomic import MissingAlbumPhotoException
 from pydantic import BaseModel
 
 from app.api.v2.common import ok
@@ -21,6 +22,8 @@ async def get_album(album_id: str):
     try:
         data = await run_blocking(jm_adapter.get_album_detail, album_id)
         return ok(data)
+    except MissingAlbumPhotoException:
+        raise HTTPException(status_code=404, detail=f"未找到车号 JM{album_id} 对应的漫画")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

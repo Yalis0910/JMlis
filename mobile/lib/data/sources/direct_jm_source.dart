@@ -660,10 +660,27 @@ class DirectJmSource implements ComicDataSource {
 
   @override
   Future<ComicDetail> getAlbumDetail(String albumId) async {
-    final d = Map<String, dynamic>.from(await _reqApi('/album', query: {'id': albumId}));
+    dynamic raw;
+    try {
+      raw = await _reqApi('/album', query: {'id': albumId});
+    } catch (e) {
+      final msg = '$e';
+      if (RegExp(r'不存在|未找到|not\s*found|invalid\s*album|404', caseSensitive: false).hasMatch(msg)) {
+        throw AlbumNotFoundException(albumId);
+      }
+      rethrow;
+    }
+    if (raw is! Map || raw.isEmpty) {
+      throw AlbumNotFoundException(albumId);
+    }
+    final d = Map<String, dynamic>.from(raw);
     final series = (d['series'] as List?) ?? const [];
+    final rawName = '${d['name'] ?? ''}'.trim();
+    if (rawName.isEmpty && series.isEmpty) {
+      throw AlbumNotFoundException(albumId);
+    }
     final episodes = series.isEmpty
-        ? [ComicEpisode(photoId: albumId, index: 1, name: '${d['name'] ?? ''}')]
+        ? [ComicEpisode(photoId: albumId, index: 1, name: rawName)]
         : series
             .map(
               (s) => ComicEpisode(

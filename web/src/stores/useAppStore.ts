@@ -43,6 +43,7 @@ interface AppStore {
   downloadNotifications: boolean;
   setDownloadNotifications: (v: boolean) => void;
   blockedTags: string[];
+  setBlockedTags: (tags: string[]) => void;
   addBlockedTag: (tag: string) => void;
   removeBlockedTag: (tag: string) => void;
 
@@ -99,6 +100,18 @@ export const useAppStore = create<AppStore>()(
       downloadNotifications: false,
       setDownloadNotifications: (downloadNotifications) => set({ downloadNotifications }),
       blockedTags: [],
+      setBlockedTags: (tags) => {
+        const seen = new Set<string>();
+        const cleaned: string[] = [];
+        for (const t of tags) {
+          const v = t.trim();
+          if (v && !seen.has(v.toLowerCase())) {
+            seen.add(v.toLowerCase());
+            cleaned.push(v);
+          }
+        }
+        set({ blockedTags: cleaned });
+      },
       addBlockedTag: (tag) => {
         const clean = tag.trim();
         if (!clean) return;

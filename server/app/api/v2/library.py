@@ -22,6 +22,15 @@ class UpdateMetaBody(BaseModel):
     tags: Optional[List[str]] = None
 
 
+class BatchScrapeBody(BaseModel):
+    album_ids: Optional[List[str]] = None
+
+
+class BatchDeleteBody(BaseModel):
+    album_ids: List[str]
+    remove_files: bool = False
+
+
 @router.get("")
 async def list_library():
     items = await library_service.list_items()
@@ -32,6 +41,49 @@ async def list_library():
 async def scan_library():
     items = await library_service.scan()
     return ok({"count": len(items), "items": items}, f"扫描完成，共发现 {len(items)} 本本地漫画")
+
+
+@router.post("/batch-scrape")
+async def batch_scrape_library(body: Optional[BatchScrapeBody] = None):
+    target_ids = [str(x).strip() for x in (body.album_ids if body and body.album_ids else []) if str(x).strip()]
+    if not target_ids:
+        all_items = await library_service.list_items()
+        placeholder_tags = {"本地目录", "本地ZIP", "本地CBZ", "本地PDF"}
+        target_ids = [
+            str(it["album_id"])
+            for it in all_items
+            if str(it["album_id"]).isdigit()
+            and (
+                not str(it.get("author") or "").strip()
+                or set(it.get("tags") or []).issubset(placeholder_tags)
+            )
+        ]
+
+    scraped: List[dict] = []
+    errors: List[dict] = []
+    for aid in target_ids:
+        try:
+            updated = await library_service.scrape_metadata(aid)
+            scraped.append(updated)
+        except Exception as exc:
+            errors.append({"album_id": aid, "error": str(exc)})
+
+    return ok(
+        {"scraped": len(scraped), "failed": len(errors), "items": scraped, "errors": errors},
+        f"批量刮削完成：成功 {len(scraped)} 本，失败 {len(errors)} 本",
+    )
+
+
+@router.post("/batch-delete")
+async def batch_delete_library(body: BatchDeleteBody):
+    deleted = 0
+    for aid in body.album_ids:
+        clean = str(aid).strip()
+        if not clean:
+            continue
+        await library_service.delete_item(clean, remove_files=body.remove_files)
+        deleted += 1
+    return ok({"deleted": deleted}, f"已移除 {deleted} 本本地漫画")
 
 
 @router.get("/{album_id}")

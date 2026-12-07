@@ -20,6 +20,29 @@ class ComicSummary {
   });
 }
 
+bool matchesBlockedTags(ComicSummary album, List<String> blockedTags) {
+  if (blockedTags.isEmpty) return false;
+  final needles = blockedTags.map((t) => t.trim().toLowerCase()).where((t) => t.isNotEmpty).toList();
+  if (needles.isEmpty) return false;
+  final fields = <String>[
+    album.title,
+    album.author,
+    album.category,
+    ...album.tags,
+  ].map((s) => s.toLowerCase()).toList();
+  for (final n in needles) {
+    for (final f in fields) {
+      if (f.contains(n)) return true;
+    }
+  }
+  return false;
+}
+
+List<ComicSummary> filterBlockedComics(List<ComicSummary> albums, List<String> blockedTags) {
+  if (blockedTags.isEmpty || albums.isEmpty) return albums;
+  return albums.where((a) => !matchesBlockedTags(a, blockedTags)).toList();
+}
+
 class ComicEpisode {
   final String photoId;
   final int index;
@@ -804,6 +827,8 @@ class OfflineDownloadTask {
   final String taskId;
   final String albumId;
   final String photoId;
+  final String sourceChapterId;
+  final bool fromLanLibrary;
   final String albumTitle;
   final String chapterTitle;
   final int chapterIndex;
@@ -821,6 +846,8 @@ class OfflineDownloadTask {
     required this.taskId,
     required this.albumId,
     required this.photoId,
+    this.sourceChapterId = '',
+    this.fromLanLibrary = false,
     required this.albumTitle,
     required this.chapterTitle,
     this.chapterIndex = 0,
@@ -842,6 +869,8 @@ class OfflineDownloadTask {
     String? taskId,
     String? albumId,
     String? photoId,
+    String? sourceChapterId,
+    bool? fromLanLibrary,
     String? albumTitle,
     String? chapterTitle,
     int? chapterIndex,
@@ -860,6 +889,8 @@ class OfflineDownloadTask {
         taskId: taskId ?? this.taskId,
         albumId: albumId ?? this.albumId,
         photoId: photoId ?? this.photoId,
+        sourceChapterId: sourceChapterId ?? this.sourceChapterId,
+        fromLanLibrary: fromLanLibrary ?? this.fromLanLibrary,
         albumTitle: albumTitle ?? this.albumTitle,
         chapterTitle: chapterTitle ?? this.chapterTitle,
         chapterIndex: chapterIndex ?? this.chapterIndex,
@@ -878,6 +909,8 @@ class OfflineDownloadTask {
         'task_id': taskId,
         'album_id': albumId,
         'photo_id': photoId,
+        'source_chapter_id': sourceChapterId,
+        'from_lan_library': fromLanLibrary,
         'album_title': albumTitle,
         'chapter_title': chapterTitle,
         'chapter_index': chapterIndex,
@@ -896,6 +929,8 @@ class OfflineDownloadTask {
         taskId: '${json['task_id'] ?? ''}',
         albumId: '${json['album_id'] ?? ''}',
         photoId: '${json['photo_id'] ?? ''}',
+        sourceChapterId: '${json['source_chapter_id'] ?? ''}',
+        fromLanLibrary: json['from_lan_library'] == true,
         albumTitle: '${json['album_title'] ?? ''}',
         chapterTitle: '${json['chapter_title'] ?? ''}',
         chapterIndex: parseJsonInt(json['chapter_index']),
@@ -1109,5 +1144,76 @@ class ServerDownloadTask {
         completedCount: parseJsonInt(json['completed_count']),
         totalCount: parseJsonInt(json['total_count']),
         error: json['error']?.toString(),
+      );
+}
+
+class TrackedComicRecord {
+  final String albumId;
+  final String title;
+  final String coverUrl;
+  final int knownChapterCount;
+  final String latestPhotoId;
+  final bool hasUpdate;
+  final int lastCheckedAt;
+  final int updatedAt;
+  final int remoteChapterCount;
+
+  const TrackedComicRecord({
+    required this.albumId,
+    this.title = '',
+    this.coverUrl = '',
+    this.knownChapterCount = 1,
+    this.latestPhotoId = '',
+    this.hasUpdate = false,
+    this.lastCheckedAt = 0,
+    this.updatedAt = 0,
+    this.remoteChapterCount = 0,
+  });
+
+  TrackedComicRecord copyWith({
+    String? albumId,
+    String? title,
+    String? coverUrl,
+    int? knownChapterCount,
+    String? latestPhotoId,
+    bool? hasUpdate,
+    int? lastCheckedAt,
+    int? updatedAt,
+    int? remoteChapterCount,
+  }) =>
+      TrackedComicRecord(
+        albumId: albumId ?? this.albumId,
+        title: title ?? this.title,
+        coverUrl: coverUrl ?? this.coverUrl,
+        knownChapterCount: knownChapterCount ?? this.knownChapterCount,
+        latestPhotoId: latestPhotoId ?? this.latestPhotoId,
+        hasUpdate: hasUpdate ?? this.hasUpdate,
+        lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        remoteChapterCount: remoteChapterCount ?? this.remoteChapterCount,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'album_id': albumId,
+        'title': title,
+        'cover_url': coverUrl,
+        'known_chapter_count': knownChapterCount,
+        'latest_photo_id': latestPhotoId,
+        'has_update': hasUpdate,
+        'last_checked_at': lastCheckedAt,
+        'updated_at': updatedAt,
+        if (remoteChapterCount > 0) 'remote_chapter_count': remoteChapterCount,
+      };
+
+  factory TrackedComicRecord.fromJson(Map<String, dynamic> json) => TrackedComicRecord(
+        albumId: '${json['album_id'] ?? ''}',
+        title: '${json['title'] ?? ''}',
+        coverUrl: '${json['cover_url'] ?? ''}',
+        knownChapterCount: parseJsonInt(json['known_chapter_count'], 1),
+        latestPhotoId: '${json['latest_photo_id'] ?? ''}',
+        hasUpdate: json['has_update'] == true || parseJsonInt(json['has_update']) == 1,
+        lastCheckedAt: parseJsonInt(json['last_checked_at']),
+        updatedAt: parseJsonInt(json['updated_at']),
+        remoteChapterCount: parseJsonInt(json['remote_chapter_count']),
       );
 }

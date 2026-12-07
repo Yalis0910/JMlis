@@ -734,15 +734,18 @@ export function SettingsPage() {
 
       <InsetGroup
         title="内容屏蔽词 / 标签黑名单"
-        footer="命中关键词或标签的漫画将在探索、排行和搜索列表中自动隐藏。"
+        footer="命中关键词或标签的漫画将在探索、排行和搜索列表中自动隐藏，并同步至服务端与手机端。"
       >
         <div className="px-5 py-3.5 space-y-3">
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (blockInput.trim()) {
-                addBlockedTag(blockInput);
+              const clean = blockInput.trim();
+              if (clean) {
+                addBlockedTag(clean);
                 setBlockInput('');
+                const next = useAppStore.getState().blockedTags;
+                api.updatePreferences({ blocked_tags: next }).catch(() => {});
               }
             }}
             className="flex items-center gap-2"
@@ -779,7 +782,11 @@ export function SettingsPage() {
                   {tag}
                   <button
                     type="button"
-                    onClick={() => removeBlockedTag(tag)}
+                    onClick={() => {
+                      removeBlockedTag(tag);
+                      const next = useAppStore.getState().blockedTags;
+                      api.updatePreferences({ blocked_tags: next }).catch(() => {});
+                    }}
                     className="opacity-65 hover:opacity-100 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
