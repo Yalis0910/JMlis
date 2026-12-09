@@ -245,7 +245,7 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
 
             if entry.is_dir():
                 if _is_comic_folder(entry) or depth >= max_depth:
-                    chapters = _inspect_folder_chapters(entry)
+                    chapters = _inspect_folder_chapters_cached(entry)
                     if not chapters:
                         continue
                     meta = _read_folder_meta(entry)
@@ -276,7 +276,7 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
 
             elif entry.is_file() and entry.suffix.lower() in ARCHIVE_EXTS:
                 try:
-                    chapters = _inspect_zip_chapters(entry)
+                    chapters = _inspect_zip_chapters_cached(entry)
                     if not chapters:
                         continue
                     meta = _read_folder_meta(entry)
@@ -461,6 +461,8 @@ class LocalLibraryService:
         if item["format"] == "zip":
             if fmt == "cbz" and path.suffix.lower() != ".cbz":
                 return path, f"{path.stem}.cbz", "application/vnd.comicbook+zip", False
+            if fmt == "zip" and path.suffix.lower() == ".cbz":
+                return path, f"{path.stem}.zip", "application/zip", False
             media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
             return path, path.name, media_type, False
 
@@ -471,7 +473,7 @@ class LocalLibraryService:
             tmp_path = Path(tmp_name)
             with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
                 for p in sorted(path.rglob("*"), key=lambda x: _natural_key(str(x))):
-                    if p.is_file() and not p.name.startswith("."):
+                    if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in IMAGE_EXTS:
                         zf.write(p, arcname=str(p.relative_to(path)))
             return tmp_path
 
@@ -542,6 +544,7 @@ class LocalLibraryService:
                 sidecar.unlink(missing_ok=True)
                 path.unlink(missing_ok=True)
         await self.repo.delete_item(album_id)
+        _chapter_cache.clear()
 
 
 library_service = LocalLibraryService()

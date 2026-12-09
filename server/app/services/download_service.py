@@ -212,9 +212,16 @@ class DownloadManager:
         self._loop = asyncio.get_running_loop()
         await self.repo.mark_interrupted_on_boot()
         rows = await self.repo.list_tasks()
+        pending_rows = [r for r in rows if r.get("status") == "pending"]
+        pending_rows.sort(key=lambda r: float(r.get("created_at") or 0))
         with self._lock:
             for r in rows:
                 self._tasks[r["task_id"]] = r
+            for r in pending_rows:
+                tid = r["task_id"]
+                if tid not in self._queue:
+                    self._queue.append(tid)
+                    self._stop_events[tid] = threading.Event()
         self._ensure_dispatcher()
 
     def subscribe(self) -> asyncio.Queue:

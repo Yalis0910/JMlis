@@ -93,7 +93,7 @@ async def merge_history(body: MergeHistoryBody):
     for item in body.items:
         await history_repo.upsert(item.model_dump())
     server_changes = await history_repo.list_all_including_deleted(since_ms=body.since_ms)
-    return ok({"items": server_changes})
+    return ok({"items": server_changes, "server_time_ms": int(time.time() * 1000)})
 
 
 @router.delete("/history/{album_id}")
@@ -128,7 +128,7 @@ async def merge_bookmarks(body: MergeBookmarksBody):
     for item in body.items:
         await bookmark_repo.upsert(item.model_dump())
     server_changes = await bookmark_repo.list_all_including_deleted(since_ms=body.since_ms)
-    return ok({"items": server_changes})
+    return ok({"items": server_changes, "server_time_ms": int(time.time() * 1000)})
 
 
 @router.delete("/bookmarks/{bookmark_id}")
@@ -145,6 +145,32 @@ async def list_shelves():
     return ok(await shelf_repo.list_shelves())
 
 
+class MergeShelfRecordBody(BaseModel):
+    shelf_id: str
+    name: str = ""
+    description: str = ""
+    created_at: Optional[int] = None
+    updated_at: Optional[int] = None
+    deleted: bool = False
+
+
+class MergeShelfItemRecordBody(BaseModel):
+    shelf_id: str
+    album_id: str
+    title: str = ""
+    author: str = ""
+    cover_url: str = ""
+    tags: List[str] = []
+    added_at: Optional[int] = None
+    updated_at: Optional[int] = None
+    deleted: bool = False
+
+
+class MergeShelvesBody(BaseModel):
+    shelves: List[MergeShelfRecordBody] = []
+    items: List[MergeShelfItemRecordBody] = []
+
+
 @router.get("/shelves/snapshot")
 async def get_shelves_snapshot():
     shelves = await shelf_repo.list_shelves()
@@ -153,6 +179,15 @@ async def get_shelves_snapshot():
         items = await shelf_repo.list_shelf_items(s["shelf_id"])
         snapshot.append({**s, "items": items})
     return ok(snapshot)
+
+
+@router.post("/shelves/merge")
+async def merge_shelves(body: MergeShelvesBody):
+    snapshot = await shelf_repo.merge_shelves(
+        [s.model_dump() for s in body.shelves],
+        [it.model_dump() for it in body.items],
+    )
+    return ok({"snapshot": snapshot, "server_time_ms": int(time.time() * 1000)})
 
 
 @router.post("/shelves")
@@ -201,6 +236,10 @@ class TrackComicBody(BaseModel):
     cover_url: str = ""
     known_chapter_count: int = 1
     latest_photo_id: str = ""
+    has_update: bool = False
+    last_checked_at: Optional[int] = None
+    updated_at: Optional[int] = None
+    deleted: bool = False
 
 
 @router.get("/tracked")
@@ -282,6 +321,7 @@ async def check_tracked_updates(album_id: Optional[str] = Query(default=None)):
 
 class MergeTrackedBody(BaseModel):
     items: List[TrackComicBody] = []
+    since_ms: int = 0
 
 
 class PreferencesBody(BaseModel):
@@ -292,14 +332,14 @@ class PreferencesBody(BaseModel):
 
 @router.post("/tracked/merge")
 async def merge_tracked_comics(body: MergeTrackedBody):
-    existing_map = {str(it["album_id"]): it for it in await tracked_repo.list_tracked()}
     for item in body.items:
         aid = str(item.album_id).strip()
         if not aid:
             continue
-        if aid not in existing_map:
-            await tracked_repo.upsert_tracked(item.model_dump())
-    return ok({"items": await tracked_repo.list_tracked()})
+        await tracked_repo.upsert_tracked(item.model_dump(), lww=True)
+    active = await tracked_repo.list_tracked()
+    changes = await tracked_repo.list_tracked_changes(since_ms=body.since_ms)
+    return ok({"items": active, "changes": changes, "server_time_ms": int(time.time() * 1000)})
 
 
 @router.get("/preferences")
@@ -331,8 +371,8 @@ class BackupRestoreBody(BaseModel):
 
 @router.get("/backup")
 async def export_backup():
-    history = await history_repo.list_history(limit=500)
-    bookmarks = await bookmark_repo.list_bookmarks(limit=500)
+    history = await history_repo.list_history(limit=10000)
+    bookmarks = await bookmark_repo.list_bookmarks(limit=10000)
     shelves = await shelf_repo.list_shelves()
     shelves_full = []
     for s in shelves:

@@ -36,18 +36,23 @@ function ComicImage({
   className = '',
   aspectRatio,
   onDimensions,
+  isPaperBg = false,
+  fitWidth = false,
 }: {
   src: string;
   alt: string;
   className?: string;
   aspectRatio?: number;
   onDimensions?: (ratio: number) => void;
+  isPaperBg?: boolean;
+  fitWidth?: boolean;
 }) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     setStatus('loading');
+    setAttempt(0);
   }, [src]);
 
   const effectiveSrc = attempt > 0 ? `${src}${src.includes('?') ? '&' : '?'}retry=${attempt}` : src;
@@ -58,7 +63,11 @@ function ComicImage({
       style={aspectRatio ? { aspectRatio: String(aspectRatio) } : undefined}
     >
       {status === 'loading' && (
-        <div className="absolute inset-0 flex items-center justify-center text-white/55 text-[13px]">
+        <div
+          className={`absolute inset-0 flex items-center justify-center text-[13px] ${
+            isPaperBg ? 'text-[#1C1E21]/60' : 'text-white/55'
+          }`}
+        >
           加载中...
         </div>
       )}
@@ -70,7 +79,9 @@ function ComicImage({
             setStatus('loading');
             setAttempt((a) => a + 1);
           }}
-          className="min-h-[42px] px-4 py-2 rounded-full bg-white/15 text-white text-[13px] inline-flex items-center gap-1.5 cursor-pointer liquid-tactile"
+          className={`min-h-[42px] px-4 py-2 rounded-full text-[13px] inline-flex items-center gap-1.5 cursor-pointer liquid-tactile ${
+            isPaperBg ? 'bg-black/10 text-[#1C1E21]' : 'bg-white/15 text-white'
+          }`}
         >
           <RotateCw className="w-3.5 h-3.5" /> 加载失败，点击重试
         </button>
@@ -80,6 +91,7 @@ function ComicImage({
           alt={alt}
           loading="lazy"
           decoding="async"
+          draggable={false}
           onLoad={(e) => {
             setStatus('loaded');
             const img = e.currentTarget;
@@ -88,7 +100,9 @@ function ComicImage({
             }
           }}
           onError={() => setStatus('error')}
-          className="max-w-full max-h-full select-none object-contain"
+          className={`select-none object-contain ${
+            fitWidth ? 'w-full h-auto' : 'max-w-full max-h-full'
+          }`}
         />
       )}
     </div>
@@ -139,17 +153,23 @@ export function ReaderPage() {
   const [zoomScale, setZoomScale] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [bookmarkNote, setBookmarkNote] = useState('');
+  const [jumpInput, setJumpInput] = useState(String(startPage + 1));
+  const [thumbsVisibleCount, setThumbsVisibleCount] = useState(36);
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
   const touchSwipeRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+  const prevModeRef = useRef<ReaderMode>(readerMode);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const verticalRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const initialScrolledPhotoRef = useRef<string>('');
   const preloadCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const pendingHistoryRef = useRef<Parameters<typeof api.saveHistory>[0] | null>(null);
   const [pageRatios, setPageRatios] = useState<Record<number, number>>({});
 
+  const isPaperBg = readerBg === 'paper';
   const stageBgColor =
-    readerBg === 'black' ? '#000000' : readerBg === 'paper' ? '#F3F2ED' : '#080d10';
+    readerBg === 'black' ? '#000000' : isPaperBg ? '#F3F2ED' : '#080d10';
 
   const resetZoom = useCallback(() => {
     setZoomScale(1);
@@ -163,8 +183,26 @@ export function ReaderPage() {
   }, [photoId, resetZoom]);
 
   useEffect(() => {
+    setCurrentIndex(startPage);
+    setJumpInput(String(startPage + 1));
+    initialScrolledPhotoRef.current = '';
+  }, [photoId, startPage]);
+
+  useEffect(() => {
+    setJumpInput(String(currentIndex + 1));
+  }, [currentIndex]);
+
+  useEffect(() => {
     setPanOffset({ x: 0, y: 0 });
   }, [currentIndex, readerMode]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   const onlineAlbumQuery = useQuery({
     queryKey: ['album', albumId],
@@ -316,6 +354,17 @@ export function ReaderPage() {
           queryFn: () => api.getLibraryChapter(albumId, nextEp.id),
           staleTime: 60_000,
         })
+        .then(() => {
+          const cached = queryClient.getQueryData<{ pages?: Array<{ url: string }> }>(['libraryChapter', albumId, nextEp.id]);
+          (cached?.pages || []).slice(0, 2).forEach((pg) => {
+            const url = withPanelToken(pg.url);
+            if (!preloadCacheRef.current.has(url)) {
+              const img = new Image();
+              img.src = url;
+              preloadCacheRef.current.set(url, img);
+            }
+          });
+        })
         .catch(() => {});
     } else {
       queryClient
@@ -367,23 +416,40 @@ export function ReaderPage() {
 
   useEffect(() => {
     if (!albumId || !photoId || !pages.length) return;
-    const normSource = source === 'local' ? 'local' : 'online';
+    const normSource: 'local' | 'online' = source === 'local' ? 'local' : 'online';
+    const payload: Parameters<typeof api.saveHistory>[0] = {
+      album_id: albumId,
+      photo_id: photoId,
+      source: normSource,
+      title,
+      chapter_title: chapters[epIndex]?.name || '',
+      cover_url: coverUrl,
+      page_index: currentIndex,
+      total_pages: pages.length,
+    };
+    pendingHistoryRef.current = payload;
     const timer = setTimeout(() => {
-      api
-        .saveHistory({
-          album_id: albumId,
-          photo_id: photoId,
-          source: normSource,
-          title,
-          chapter_title: chapters[epIndex]?.name || '',
-          cover_url: coverUrl,
-          page_index: currentIndex,
-          total_pages: pages.length,
-        })
-        .catch(() => {});
+      pendingHistoryRef.current = null;
+      api.saveHistory(payload).catch(() => {});
     }, 600);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+    };
   }, [albumId, photoId, currentIndex, pages.length, source, title, coverUrl, chapters, epIndex]);
+
+  useEffect(() => {
+    const flushPendingHistory = () => {
+      const pending = pendingHistoryRef.current;
+      if (!pending) return;
+      pendingHistoryRef.current = null;
+      api.saveHistory(pending).catch(() => {});
+    };
+    window.addEventListener('pagehide', flushPendingHistory);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingHistory);
+      flushPendingHistory();
+    };
+  }, []);
 
   const goToPage = useCallback(
     (idx: number) => {
@@ -452,14 +518,20 @@ export function ReaderPage() {
   }, [photoId]);
 
   useEffect(() => {
-    if (readerMode !== 'vertical' || pages.length === 0 || startPage <= 0) return;
-    if (initialScrolledPhotoRef.current === photoId) return;
-    initialScrolledPhotoRef.current = photoId;
-    const clamped = Math.min(pages.length - 1, startPage);
+    const switchedToVertical = prevModeRef.current !== 'vertical' && readerMode === 'vertical';
+    prevModeRef.current = readerMode;
+    if (readerMode !== 'vertical' || pages.length === 0) return;
+
+    const targetIndex = switchedToVertical ? currentIndex : startPage;
+    if (!switchedToVertical) {
+      if (startPage <= 0 || initialScrolledPhotoRef.current === `${photoId}:${startPage}`) return;
+      initialScrolledPhotoRef.current = `${photoId}:${startPage}`;
+    }
+    const clamped = Math.max(0, Math.min(pages.length - 1, targetIndex));
     requestAnimationFrame(() => {
       verticalRefs.current[clamped]?.scrollIntoView({ behavior: 'auto', block: 'start' });
     });
-  }, [pages.length, photoId, readerMode, startPage]);
+  }, [currentIndex, pages.length, photoId, readerMode, startPage]);
 
   const orderedChapters = useMemo(
     () => (epReverse ? [...chapters].reverse() : chapters),
@@ -492,32 +564,59 @@ export function ReaderPage() {
 
     const intervalMs = Math.max(2000, Math.round((100 / Math.max(15, autoScrollSpeed)) * 3200));
     const timer = setInterval(() => {
-      if (currentIndex >= pages.length - 1) {
+      const atLast =
+        readerMode === 'double'
+          ? doubleSpreadPages.some((p) => p.index >= pages.length - 1)
+          : currentIndex >= pages.length - 1;
+      if (atLast) {
         setAutoPlay(false);
       } else {
         stepPage(1);
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [autoPlay, autoScrollSpeed, currentIndex, pages.length, readerMode, stepPage]);
+  }, [autoPlay, autoScrollSpeed, currentIndex, doubleSpreadPages, pages.length, readerMode, stepPage]);
 
   useEffect(() => {
+    const anySheetOpen = settingsOpen || thumbsOpen || chaptersOpen || bookmarksOpen || helpOpen;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      const rtl = readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl);
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'Escape') {
+        if (anySheetOpen) return;
         if (zoomScale > 1) {
           resetZoom();
         } else {
           navigate(-1);
         }
-      } else if (e.key === 'ArrowRight' || e.key === ' ') {
+        return;
+      }
+      if (anySheetOpen) return;
+      const rtl = readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl);
+      if (e.key === 'ArrowRight' || (e.key === ' ' && target?.tagName !== 'BUTTON')) {
         e.preventDefault();
         stepPage(rtl ? -1 : 1);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         stepPage(rtl ? 1 : -1);
+      } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+        if (readerMode !== 'vertical') {
+          e.preventDefault();
+          stepPage(1);
+        }
+      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+        if (readerMode !== 'vertical') {
+          e.preventDefault();
+          stepPage(-1);
+        }
       } else if (e.key === '[' && prevEp) switchChapter(prevEp.id);
       else if (e.key === ']' && nextEp) switchChapter(nextEp.id);
       else if (e.key.toLowerCase() === 'b') bookmarkToggleMutation.mutate(undefined);
@@ -529,7 +628,23 @@ export function ReaderPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [bookmarkToggleMutation, doublePageRtl, navigate, nextEp, prevEp, readerMode, resetZoom, stepPage, switchChapter, zoomScale]);
+  }, [
+    bookmarkToggleMutation,
+    bookmarksOpen,
+    chaptersOpen,
+    doublePageRtl,
+    helpOpen,
+    navigate,
+    nextEp,
+    prevEp,
+    readerMode,
+    resetZoom,
+    settingsOpen,
+    stepPage,
+    switchChapter,
+    thumbsOpen,
+    zoomScale,
+  ]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -566,25 +681,34 @@ export function ReaderPage() {
       panDragRef.current.moved = false;
       return;
     }
-    if (readerMode === 'vertical') {
-      setHudVisible((v) => !v);
-      return;
-    }
-    if (zoomScale > 1) {
+    if (readerMode === 'vertical' || zoomScale > 1) {
       setHudVisible((v) => !v);
       return;
     }
     const rtl = readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl);
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
-    if (ratio < 0.3) {
-      stepPage(rtl ? 1 : -1);
-    } else if (ratio > 0.7) {
-      stepPage(rtl ? -1 : 1);
+    if (ratio < 0.3 || ratio > 0.7) {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+      const delta = ratio < 0.3 ? (rtl ? 1 : -1) : (rtl ? -1 : 1);
+      clickTimerRef.current = window.setTimeout(() => {
+        clickTimerRef.current = null;
+        stepPage(delta);
+      }, 210);
     } else {
       setHudVisible((v) => !v);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.ctrlKey && !e.metaKey) return;
@@ -607,14 +731,26 @@ export function ReaderPage() {
     }
   };
 
+  const pageDisplayLabel = useMemo(() => {
+    if (!pages.length) return '加载中';
+    if (readerMode === 'double' && doubleSpreadPages.length === 2) {
+      const a = doubleSpreadPages[0].index + 1;
+      const b = doubleSpreadPages[1].index + 1;
+      return `${Math.min(a, b)}-${Math.max(a, b)} / ${pages.length}`;
+    }
+    return `${currentIndex + 1} / ${pages.length}`;
+  }, [currentIndex, doubleSpreadPages, pages.length, readerMode]);
+
   return (
     <div
-      className="fixed inset-0 z-50 text-white flex flex-col overflow-hidden transition-colors duration-300"
+      className={`fixed inset-0 z-50 flex flex-col overflow-hidden transition-colors duration-300 ${
+        isPaperBg ? 'text-[#1C1E21]' : 'text-white'
+      }`}
       style={{ backgroundColor: stageBgColor }}
     >
       {/* 悬浮 Liquid Glass 顶部胶囊 HUD */}
       <header
-        className={`fixed top-3 inset-x-0 z-30 px-3 sm:px-6 pointer-events-none transition-all duration-400 ${
+        className={`fixed top-3 inset-x-0 z-30 px-3 sm:px-6 text-white pointer-events-none transition-all duration-400 ${
           hudVisible ? 'translate-y-0 opacity-100' : '-translate-y-24 opacity-0'
         }`}
         style={{ transitionTimingFunction: 'cubic-bezier(0.26, 1.55, 0.52, 1)' }}
@@ -635,7 +771,7 @@ export function ReaderPage() {
                 <div className="text-[13.5px] font-semibold truncate">{title}</div>
                 <div className="text-[11px] text-white/65 tabular-nums truncate">
                   {chapters[epIndex]?.name ? `${chapters[epIndex].name} · ` : ''}
-                  {pages.length ? `${currentIndex + 1} / ${pages.length}` : '加载中'}
+                  {pageDisplayLabel}
                 </div>
               </div>
 
@@ -684,7 +820,7 @@ export function ReaderPage() {
                   <button
                     type="button"
                     onClick={resetZoom}
-                    className="hidden sm:inline-flex min-h-[34px] px-2.5 rounded-full bg-white/15 items-center gap-1 text-[11.5px] font-semibold tabular-nums cursor-pointer liquid-tactile"
+                    className="inline-flex min-h-[34px] px-2.5 rounded-full bg-white/15 items-center gap-1 text-[11.5px] font-semibold tabular-nums cursor-pointer liquid-tactile"
                     title="还原缩放 (0)"
                   >
                     <ZoomOut className="w-3.5 h-3.5" /> {Math.round(zoomScale * 100)}%
@@ -693,9 +829,12 @@ export function ReaderPage() {
                 {showThumbStrip && (
                   <button
                     type="button"
-                    onClick={() => setThumbsOpen(true)}
+                    onClick={() => {
+                      setThumbsVisibleCount(36);
+                      setThumbsOpen(true);
+                    }}
                     className="w-9 h-9 rounded-full bg-white/12 flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
-                    title="缩略图与书签"
+                    title="缩略图"
                   >
                     <Layers className="w-4 h-4" />
                   </button>
@@ -712,7 +851,7 @@ export function ReaderPage() {
                   type="button"
                   onClick={handleDownloadCurrentPage}
                   disabled={pages.length === 0}
-                  className="hidden sm:flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer disabled:opacity-35 liquid-tactile liquid-focus-ring"
+                  className="flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer disabled:opacity-35 liquid-tactile liquid-focus-ring"
                   title="保存当前页图片"
                 >
                   <Download className="w-4 h-4" />
@@ -744,7 +883,12 @@ export function ReaderPage() {
         ref={stageRef}
         onClick={handleStageClick}
         onWheel={handleStageWheel}
-        onDoubleClick={() => {
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (clickTimerRef.current !== null) {
+            window.clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+          }
           if (zoomScale > 1) {
             resetZoom();
           } else {
@@ -753,6 +897,7 @@ export function ReaderPage() {
         }}
         onPointerDown={(e) => {
           if (readerMode !== 'vertical' && zoomScale > 1) {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
             panDragRef.current = {
               startX: e.clientX,
               startY: e.clientY,
@@ -769,7 +914,12 @@ export function ReaderPage() {
           if (Math.hypot(dx, dy) > 4) {
             panDragRef.current.moved = true;
           }
-          setPanOffset({ x: panDragRef.current.origX + dx, y: panDragRef.current.origY + dy });
+          const stage = stageRef.current;
+          const maxX = stage ? (stage.clientWidth * (zoomScale - 1)) / 2 + 40 : 480;
+          const maxY = stage ? (stage.clientHeight * (zoomScale - 1)) / 2 + 40 : 480;
+          const nextX = Math.max(-maxX, Math.min(maxX, panDragRef.current.origX + dx));
+          const nextY = Math.max(-maxY, Math.min(maxY, panDragRef.current.origY + dy));
+          setPanOffset({ x: nextX, y: nextY });
         }}
         onPointerUp={() => {
           panDragRef.current = null;
@@ -805,12 +955,12 @@ export function ReaderPage() {
         }}
       >
         {isLoading ? (
-          <div className="h-full flex items-center justify-center text-white/60 text-[14px]">
+          <div className={`h-full flex items-center justify-center text-[14px] ${isPaperBg ? 'text-[#1C1E21]/65' : 'text-white/60'}`}>
             正在加载章节图片...
           </div>
         ) : loadError || pages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
-            <p className="text-white/80 text-[14px]">
+            <p className={`text-[14px] ${isPaperBg ? 'text-[#1C1E21]/80' : 'text-white/80'}`}>
               {loadError ? `加载失败：${(loadError as Error).message}` : '章节暂无可显示图片'}
             </p>
             <button
@@ -850,6 +1000,7 @@ export function ReaderPage() {
                 <ComicImage
                   src={p.url}
                   alt={`Page ${p.index + 1}`}
+                  isPaperBg={isPaperBg}
                   className={fitWidth ? 'w-full' : ''}
                   aspectRatio={fitWidth ? pageRatios[p.index] : undefined}
                   onDimensions={(ratio) =>
@@ -876,31 +1027,41 @@ export function ReaderPage() {
           </div>
         ) : readerMode === 'double' ? (
           <div
-            className="h-full w-full flex items-center justify-center gap-2 px-2 py-16 transition-transform duration-150"
+            className="h-full w-full flex items-center justify-center gap-1 px-2 py-16 transition-transform duration-150"
             style={{
               transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
             }}
           >
-            {doubleSpreadPages.map((pg) => (
+            {doubleSpreadPages.map((pg, idx) => (
               <ComicImage
                 key={pg.index}
                 src={pg.url}
                 alt={`Page ${pg.index + 1}`}
-                className={doubleSpreadPages.length === 1 ? 'h-full max-w-3xl w-full' : 'h-full flex-1'}
+                isPaperBg={isPaperBg}
+                className={
+                  doubleSpreadPages.length === 1
+                    ? 'h-full max-w-3xl w-full'
+                    : idx === 0
+                      ? 'h-full flex-1 justify-end'
+                      : 'h-full flex-1 justify-start'
+                }
               />
             ))}
           </div>
         ) : (
           <div
-            className="h-full w-full flex items-center justify-center px-2 py-16 transition-transform duration-150"
+            className={`${fitWidth ? 'min-h-full w-full py-16' : 'h-full w-full flex items-center justify-center px-2 py-16'} transition-transform duration-150`}
             style={{
               transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
             }}
           >
             <ComicImage
+              key={pages[currentIndex]?.url || currentIndex}
               src={pages[currentIndex]?.url || ''}
               alt={`Page ${currentIndex + 1}`}
-              className="h-full w-full"
+              isPaperBg={isPaperBg}
+              fitWidth={fitWidth}
+              className={fitWidth ? 'w-full max-w-4xl mx-auto' : 'h-full w-full'}
             />
           </div>
         )}
@@ -939,7 +1100,7 @@ export function ReaderPage() {
 
       {/* 悬浮 Liquid Glass 底部胶囊控制台 */}
       <footer
-        className={`fixed bottom-3 inset-x-0 z-30 px-3 sm:px-6 pb-[env(safe-area-inset-bottom)] pointer-events-none transition-all duration-400 ${
+        className={`fixed bottom-3 inset-x-0 z-30 px-3 sm:px-6 pb-[env(safe-area-inset-bottom)] text-white pointer-events-none transition-all duration-400 ${
           hudVisible ? 'translate-y-0 opacity-100' : 'translate-y-32 opacity-0'
         }`}
         style={{ transitionTimingFunction: 'cubic-bezier(0.26, 1.55, 0.52, 1)' }}
@@ -948,10 +1109,36 @@ export function ReaderPage() {
           <LiquidGlass variant="clear" tone="dark" radius={28} bezelWidth={16} refraction={14} className="px-4 py-3">
             <div className="space-y-2.5">
               {pages.length > 1 && (
-                <div className="flex items-center gap-3">
-                  <span className="text-[12px] text-white/75 tabular-nums w-9 text-right">
-                    {currentIndex + 1}
-                  </span>
+                <div className="flex items-center gap-2.5">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = Number(jumpInput);
+                      if (Number.isFinite(n) && n >= 1) {
+                        goToPage(Math.min(pages.length, Math.max(1, Math.round(n))) - 1);
+                      } else {
+                        setJumpInput(String(currentIndex + 1));
+                      }
+                    }}
+                  >
+                    <input
+                      type="number"
+                      min={1}
+                      max={pages.length}
+                      value={jumpInput}
+                      onChange={(e) => setJumpInput(e.target.value)}
+                      onBlur={() => {
+                        const n = Number(jumpInput);
+                        if (Number.isFinite(n) && n >= 1) {
+                          goToPage(Math.min(pages.length, Math.max(1, Math.round(n))) - 1);
+                        } else {
+                          setJumpInput(String(currentIndex + 1));
+                        }
+                      }}
+                      aria-label="跳转页码"
+                      className="w-12 rounded-full bg-white/12 px-2 py-0.5 text-center text-[12px] text-white tabular-nums outline-none"
+                    />
+                  </form>
                   <input
                     type="range"
                     min={0}
@@ -988,14 +1175,27 @@ export function ReaderPage() {
                   />
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!nextEp}
-                  onClick={() => nextEp && switchChapter(nextEp.id)}
-                  className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-white/12 text-[13px] disabled:opacity-35 cursor-pointer liquid-tactile"
-                >
-                  下一话 <ChevronRight className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBookmarkNote(currentBookmark?.note || '');
+                      setBookmarksOpen(true);
+                    }}
+                    className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/12 text-[12.5px] cursor-pointer liquid-tactile sm:hidden"
+                    title="管理书签"
+                  >
+                    <Bookmark className="w-3.5 h-3.5" /> 书签
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!nextEp}
+                    onClick={() => nextEp && switchChapter(nextEp.id)}
+                    className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-white/12 text-[13px] disabled:opacity-35 cursor-pointer liquid-tactile"
+                  >
+                    下一话 <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </div>
           </LiquidGlass>
@@ -1168,29 +1368,40 @@ export function ReaderPage() {
             </InsetGroup>
           )}
           <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
-            {pages.map((p) => (
-              <button
-                key={p.index}
-                type="button"
-                onClick={() => {
-                  setThumbsOpen(false);
-                  goToPage(p.index);
-                }}
-                className="aspect-[3/4] rounded-[12px] overflow-hidden relative cursor-pointer liquid-tactile"
-                style={{
-                  border:
-                    p.index === currentIndex
-                      ? '2px solid var(--liquid-focus)'
-                      : '1px solid var(--liquid-separator)',
-                }}
-              >
-                <img src={p.url} alt={`Thumb ${p.index + 1}`} loading="lazy" className="w-full h-full object-cover" />
-                <span className="absolute bottom-1 right-1 px-1.5 rounded-full bg-black/70 text-white text-[10px] tabular-nums">
-                  {p.index + 1}
-                </span>
-              </button>
-            ))}
+            {thumbsOpen &&
+              pages.slice(0, thumbsVisibleCount).map((p) => (
+                <button
+                  key={p.index}
+                  type="button"
+                  onClick={() => {
+                    setThumbsOpen(false);
+                    goToPage(p.index);
+                  }}
+                  className="aspect-[3/4] rounded-[12px] overflow-hidden relative cursor-pointer liquid-tactile"
+                  style={{
+                    border:
+                      p.index === currentIndex
+                        ? '2px solid var(--liquid-focus)'
+                        : '1px solid var(--liquid-separator)',
+                  }}
+                >
+                  <img src={p.url} alt={`Thumb ${p.index + 1}`} loading="lazy" className="w-full h-full object-cover" />
+                  <span className="absolute bottom-1 right-1 px-1.5 rounded-full bg-black/70 text-white text-[10px] tabular-nums">
+                    {p.index + 1}
+                  </span>
+                </button>
+              ))}
           </div>
+          {thumbsOpen && thumbsVisibleCount < pages.length && (
+            <button
+              type="button"
+              onClick={() => setThumbsVisibleCount((c) => Math.min(pages.length, c + 48))}
+              className="w-full min-h-[38px] rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
+              style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
+            >
+              加载更多缩略图（已显示 {thumbsVisibleCount} / {pages.length}）
+            </button>
+          )}
         </div>
       </BottomSheet>
 
@@ -1307,8 +1518,14 @@ export function ReaderPage() {
                       type="button"
                       onClick={async (e) => {
                         e.stopPropagation();
-                        await api.deleteBookmark(b.bookmark_id);
-                        queryClient.invalidateQueries({ queryKey: ['bookmarks', albumId] });
+                        try {
+                          await api.deleteBookmark(b.bookmark_id);
+                          queryClient.invalidateQueries({ queryKey: ['bookmarks', albumId] });
+                          queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                          showToast('已移除书签', 'success');
+                        } catch (err) {
+                          showToast((err as Error).message || '移除失败', 'error');
+                        }
                       }}
                       className="p-2 cursor-pointer"
                       style={{ color: 'var(--liquid-danger)' }}

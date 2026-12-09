@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useMemo } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
@@ -13,18 +13,36 @@ import { filterBlockedAlbums } from '../../utils/filter';
 type ExploreTab = 'ranking' | 'filter' | 'week' | 'forum';
 type RankType = 'day' | 'week' | 'month' | 'all' | 'likes' | 'latest';
 
+const VALID_TABS = new Set<ExploreTab>(['ranking', 'filter', 'week', 'forum']);
+const VALID_RANKS = new Set<RankType>(['day', 'week', 'month', 'all', 'likes', 'latest']);
+
 export function ExplorePage() {
   const navigate = useNavigate();
-  const [tab, setTab] = useState<ExploreTab>('ranking');
-  const [rankType, setRankType] = useState<RankType>('day');
-  const [category, setCategory] = useState('0');
-  const [subCategory, setSubCategory] = useState('');
-  const [orderBy, setOrderBy] = useState('mv');
-  const [timeRange, setTimeRange] = useState('a');
-  const [page, setPage] = useState(1);
+  const [params, setParams] = useSearchParams();
 
-  const [weekCatId, setWeekCatId] = useState('');
-  const [weekTypeId, setWeekTypeId] = useState('manga');
+  const rawTab = params.get('tab') as ExploreTab | null;
+  const tab: ExploreTab = rawTab && VALID_TABS.has(rawTab) ? rawTab : 'ranking';
+  const rawRank = params.get('rank') as RankType | null;
+  const rankType: RankType = rawRank && VALID_RANKS.has(rawRank) ? rawRank : 'day';
+  const category = params.get('cat') || '0';
+  const subCategory = params.get('sub') || '';
+  const orderBy = params.get('order') || 'mv';
+  const timeRange = params.get('time') || 'a';
+  const page = Math.max(1, Number(params.get('page') || 1) || 1);
+  const weekCatId = params.get('weekCat') || '';
+  const weekTypeId = params.get('weekType') || 'manga';
+
+  const updateParams = (patch: Record<string, string | number | undefined>) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || v === '' || (k === 'page' && Number(v) <= 1)) {
+        next.delete(k);
+      } else {
+        next.set(k, String(v));
+      }
+    }
+    setParams(next, { replace: true });
+  };
 
   const categoriesMetaQuery = useQuery({
     queryKey: ['categoriesMeta'],
@@ -87,7 +105,7 @@ export function ExplorePage() {
       : tab === 'filter'
         ? filterQuery.isLoading
         : tab === 'week'
-          ? weekListQuery.isLoading
+          ? weekMetaQuery.isLoading || weekListQuery.isLoading
           : forumQuery.isLoading;
   const error =
     tab === 'ranking'
@@ -95,8 +113,17 @@ export function ExplorePage() {
       : tab === 'filter'
         ? filterQuery.error
         : tab === 'week'
-          ? weekListQuery.error
+          ? weekMetaQuery.error || weekListQuery.error
           : forumQuery.error;
+
+  const refetchActive = () => {
+    if (tab === 'ranking') rankQuery.refetch();
+    else if (tab === 'filter') filterQuery.refetch();
+    else if (tab === 'week') {
+      if (weekMetaQuery.error) weekMetaQuery.refetch();
+      else weekListQuery.refetch();
+    } else forumQuery.refetch();
+  };
 
   const blockedTags = useAppStore((s) => s.blockedTags);
   const rawAlbums = tab === 'week' ? weekListQuery.data?.albums || [] : activeData?.albums || [];
@@ -107,9 +134,7 @@ export function ExplorePage() {
   const pageSize = activeData?.page_size || 40;
 
   const handleSelectCategory = (nextCat: string) => {
-    setCategory(nextCat);
-    setSubCategory('');
-    setPage(1);
+    updateParams({ cat: nextCat === '0' ? undefined : nextCat, sub: undefined, page: 1 });
   };
 
   return (
@@ -125,10 +150,7 @@ export function ExplorePage() {
         </div>
         <SegmentedControl
           value={tab}
-          onChange={(v) => {
-            setTab(v);
-            setPage(1);
-          }}
+          onChange={(v) => updateParams({ tab: v, page: 1 })}
           options={[
             { value: 'ranking', label: '排行榜' },
             { value: 'filter', label: '分类筛选' },
@@ -144,10 +166,7 @@ export function ExplorePage() {
           <div className="flex flex-wrap items-center gap-3 overflow-x-auto no-scrollbar">
             <SegmentedControl
               value={rankType}
-              onChange={(v) => {
-                setRankType(v);
-                setPage(1);
-              }}
+              onChange={(v) => updateParams({ rank: v, page: 1 })}
               options={[
                 { value: 'day', label: '日榜' },
                 { value: 'week', label: '周榜' },
@@ -186,10 +205,7 @@ export function ExplorePage() {
           <div className="flex flex-wrap items-center gap-3">
             <SegmentedControl
               value={orderBy}
-              onChange={(v) => {
-                setOrderBy(v);
-                setPage(1);
-              }}
+              onChange={(v) => updateParams({ order: v, page: 1 })}
               options={[
                 { value: 'mv', label: '最多观看' },
                 { value: 'tf', label: '最多点赞' },
@@ -201,10 +217,7 @@ export function ExplorePage() {
             />
             <SegmentedControl
               value={timeRange}
-              onChange={(v) => {
-                setTimeRange(v);
-                setPage(1);
-              }}
+              onChange={(v) => updateParams({ time: v, page: 1 })}
               options={[
                 { value: 'a', label: '全部' },
                 { value: 't', label: '今天' },
@@ -243,10 +256,7 @@ export function ExplorePage() {
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  setSubCategory('');
-                  setPage(1);
-                }}
+                onClick={() => updateParams({ sub: undefined, page: 1 })}
                 className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer shrink-0 liquid-tactile"
                 style={{
                   backgroundColor: subCategory === '' ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
@@ -261,10 +271,7 @@ export function ExplorePage() {
                   <button
                     key={sc.slug}
                     type="button"
-                    onClick={() => {
-                      setSubCategory(sc.slug);
-                      setPage(1);
-                    }}
+                    onClick={() => updateParams({ sub: sc.slug, page: 1 })}
                     className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer shrink-0 liquid-tactile"
                     style={{
                       backgroundColor: active ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
@@ -284,7 +291,7 @@ export function ExplorePage() {
         <LiquidGlass variant="tinted" radius={24} className="p-4 flex flex-wrap items-center gap-3">
           <PillSelect
             value={activeWeekId}
-            onChange={setWeekCatId}
+            onChange={(v) => updateParams({ weekCat: v })}
             options={weekMetaQuery.data.categories.map((c) => ({
               value: c.id,
               label: c.title || c.time || `第${c.id}期`,
@@ -292,7 +299,7 @@ export function ExplorePage() {
           />
           <SegmentedControl
             value={weekTypeId}
-            onChange={setWeekTypeId}
+            onChange={(v) => updateParams({ weekType: v })}
             options={
               weekMetaQuery.data.types.length > 0
                 ? weekMetaQuery.data.types.map((t) => ({
@@ -308,8 +315,18 @@ export function ExplorePage() {
       {isLoading ? (
         <SkeletonCardGrid count={10} />
       ) : error ? (
-        <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-          加载失败：{(error as Error).message}
+        <div className="liquid-solid-card p-8 text-center space-y-3">
+          <p className="text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
+            加载失败：{(error as Error).message}
+          </p>
+          <button
+            type="button"
+            onClick={refetchActive}
+            className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
+            style={{ backgroundColor: 'var(--liquid-scene)' }}
+          >
+            重新加载
+          </button>
         </div>
       ) : tab === 'forum' ? (
         <>
@@ -331,7 +348,7 @@ export function ExplorePage() {
             page={page}
             pageCount={forumQuery.data?.page_count && forumQuery.data.page_count > 1 ? forumQuery.data.page_count : undefined}
             hasNext={(forumQuery.data?.comments.length || 0) > 0}
-            onPageChange={setPage}
+            onPageChange={(nextPage) => updateParams({ page: nextPage })}
           />
         </>
       ) : (
@@ -341,18 +358,24 @@ export function ExplorePage() {
               已按屏蔽词隐藏 {hiddenCount} 部作品
             </div>
           )}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-            {albums.map((a, idx) => (
-              <ComicCard
-                key={a.album_id}
-                album={a}
-                rank={tab === 'ranking' ? (page - 1) * pageSize + idx + 1 : undefined}
-              />
-            ))}
-          </div>
+          {albums.length === 0 ? (
+            <div className="liquid-solid-card p-10 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
+              {hiddenCount > 0 ? `当前页 ${hiddenCount} 部作品均已被屏蔽词隐藏` : '暂无符合条件的作品'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+              {albums.map((a, idx) => (
+                <ComicCard
+                  key={a.album_id}
+                  album={a}
+                  rank={tab === 'ranking' ? (page - 1) * pageSize + idx + 1 : undefined}
+                />
+              ))}
+            </div>
+          )}
 
           {tab !== 'week' && activeData && activeData.page_count > 1 && (
-            <PaginationBar page={page} pageCount={activeData.page_count} onPageChange={setPage} />
+            <PaginationBar page={page} pageCount={activeData.page_count} onPageChange={(nextPage) => updateParams({ page: nextPage })} />
           )}
         </>
       )}

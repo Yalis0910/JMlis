@@ -130,7 +130,7 @@ export const useAppStore = create<AppStore>()(
       removeRecentSearch: (q) => set({ recentSearches: get().recentSearches.filter((x) => x !== q) }),
       clearRecentSearches: () => set({ recentSearches: [] }),
 
-      quickTags: ['同人', '單行本', '全彩', '無修正', '中文', '短篇', '韓漫'],
+      quickTags: ['同人', '单行本', '全彩', '无修正', '中文', '短篇', '韩漫'],
       addQuickTag: (tag) => {
         const clean = tag.trim();
         if (!clean || get().quickTags.includes(clean)) return;

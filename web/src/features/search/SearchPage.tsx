@@ -378,8 +378,18 @@ export function SearchPage() {
       {isLoading && <SkeletonCardGrid count={10} />}
 
       {error && (
-        <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-          搜索失败：{(error as Error).message}
+        <div className="liquid-solid-card p-8 text-center space-y-3">
+          <p className="text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
+            搜索失败：{(error as Error).message}
+          </p>
+          <button
+            type="button"
+            onClick={() => updateParams({ page: String(page) })}
+            className="min-h-[38px] px-5 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer liquid-tactile"
+            style={{ backgroundColor: 'var(--liquid-scene)' }}
+          >
+            重新搜索
+          </button>
         </div>
       )}
 
@@ -391,11 +401,19 @@ export function SearchPage() {
               共找到 <span className="tabular-nums font-semibold" style={{ color: 'var(--liquid-ink)' }}>{data.total}</span> 条结果
               {hiddenCount > 0 && <span className="ml-2">（已屏蔽 {hiddenCount} 条）</span>}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-              {filteredAlbums.map((a) => (
-                <ComicCard key={a.album_id} album={a} />
-              ))}
-            </div>
+            {filteredAlbums.length === 0 ? (
+              <div className="liquid-solid-card p-10 text-center space-y-2">
+                <p className="text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
+                  {hiddenCount > 0 ? `本页 ${hiddenCount} 条结果均已被屏蔽词过滤` : '未找到匹配的作品，可尝试换个关键词或调整筛选条件'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                {filteredAlbums.map((a) => (
+                  <ComicCard key={a.album_id} album={a} />
+                ))}
+              </div>
+            )}
             {data.page_count > 1 && (
               <PaginationBar
                 page={page}

@@ -95,6 +95,7 @@ export function DownloadsPage() {
       showToast('已清空已完成记录');
       queryClient.invalidateQueries({ queryKey: ['downloads'] });
     },
+    onError: (err: Error) => showToast(err.message || '清空失败', 'error'),
   });
 
   return (
@@ -214,11 +215,22 @@ export function DownloadsPage() {
                       </div>
                       <div className="text-[12px] tabular-nums mt-0.5" style={{ color: 'var(--liquid-muted)' }}>
                         JM{t.album_id} · {t.download_type.toUpperCase()} · {t.completed_count}/{t.total_count || '?'} 页
+                        {t.total_chapters > 1 ? ` · 第 ${Math.max(1, t.current_chapter_index)}/${t.total_chapters} 话` : ''}
                       </div>
                     </div>
                   </button>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    {t.status === 'completed' && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/favorites?tab=shelves&sub=downloaded')}
+                        className="px-2.5 py-1 rounded-full text-[11.5px] font-semibold cursor-pointer liquid-tactile"
+                        style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+                      >
+                        本地书库
+                      </button>
+                    )}
                     <span
                       className="px-3 py-1 rounded-full text-[11.5px] font-semibold tabular-nums"
                       style={{ color: st.color, backgroundColor: st.bg }}
@@ -229,7 +241,14 @@ export function DownloadsPage() {
                       <button
                         type="button"
                         title="取消"
-                        onClick={() => api.cancelDownload(t.task_id)}
+                        onClick={async () => {
+                          try {
+                            await api.cancelDownload(t.task_id);
+                            showToast('已取消任务');
+                          } catch (err) {
+                            showToast((err as Error).message || '取消失败', 'error');
+                          }
+                        }}
                         className="p-2 cursor-pointer"
                         style={{ color: 'var(--liquid-warning)' }}
                       >
@@ -251,7 +270,14 @@ export function DownloadsPage() {
                         <button
                           type="button"
                           title="删除"
-                          onClick={() => api.deleteDownload(t.task_id)}
+                          onClick={async () => {
+                            try {
+                              await api.deleteDownload(t.task_id);
+                              queryClient.invalidateQueries({ queryKey: ['downloads'] });
+                            } catch (err) {
+                              showToast((err as Error).message || '删除失败', 'error');
+                            }
+                          }}
                           className="p-2 cursor-pointer opacity-70 hover:opacity-100"
                           style={{ color: 'var(--liquid-danger)' }}
                         >

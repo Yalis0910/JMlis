@@ -864,6 +864,30 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     ];
   }
 
+  Future<void> _confirmClearHistory() async {
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('清空全部阅读历史'),
+        content: const Text('确认清空全部阅读历史记录？此操作不可撤销。'),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('取消'),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            child: const Text('清空'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ref.read(hybridControllerProvider.notifier).clearHistory();
+    }
+  }
+
   List<Widget> _buildHistory(BuildContext context, List<HistoryRecord> history) {
     if (history.isEmpty) {
       return const [
@@ -874,7 +898,34 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ];
     }
 
+    final ctrl = ref.read(hybridControllerProvider.notifier);
     return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '最近阅读 ${history.length} 条',
+                style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
+              ),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                onPressed: _confirmClearHistory,
+                child: const Text(
+                  '清空全部',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: CupertinoColors.systemRed,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         sliver: SliverList(
@@ -964,6 +1015,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 color: CupertinoColors.white,
                               ),
                             ),
+                          ),
+                        ),
+                        CupertinoButton(
+                          padding: const EdgeInsets.only(left: 6, right: 2),
+                          onPressed: () => ctrl.deleteHistoryItem(h.albumId),
+                          child: const Icon(
+                            CupertinoIcons.trash,
+                            size: 17,
+                            color: CupertinoColors.systemRed,
                           ),
                         ),
                       ],

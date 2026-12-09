@@ -470,6 +470,14 @@ class LanServerSource implements ComicDataSource {
     );
   }
 
+  Future<void> deleteHistoryItem(String albumId) async {
+    await _dio.delete('/api/v2/sync/history/${Uri.encodeComponent(albumId)}');
+  }
+
+  Future<void> clearHistory() async {
+    await _dio.delete('/api/v2/sync/history');
+  }
+
   Future<List<BookmarkRecord>> mergeBookmarks(List<BookmarkRecord> localItems) async {
     final resp = await _dio.post(
       '/api/v2/sync/bookmarks/merge',
@@ -636,10 +644,14 @@ class LanServerSource implements ComicDataSource {
     return (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [];
   }
 
-  Future<List<String>> updateBlockedTags(List<String> tags, {bool merge = false}) async {
+  Future<List<String>> updateBlockedTags(List<String> tags, {bool merge = false, int? updatedAt}) async {
     final resp = await _dio.put(
       '/api/v2/sync/preferences',
-      data: {'blocked_tags': tags, 'merge': merge},
+      data: {
+        'blocked_tags': tags,
+        'merge': merge,
+        if (updatedAt != null) 'updated_at': updatedAt,
+      },
     );
     final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
     return (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [];
@@ -721,6 +733,10 @@ class LanServerSource implements ComicDataSource {
                   'cover_url': e.coverUrl,
                   'known_chapter_count': e.knownChapterCount,
                   'latest_photo_id': e.latestPhotoId,
+                  'has_update': e.hasUpdate,
+                  'last_checked_at': e.lastCheckedAt,
+                  'updated_at': e.updatedAt,
+                  'deleted': e.deleted,
                 })
             .toList(),
       },
@@ -730,6 +746,30 @@ class LanServerSource implements ComicDataSource {
       final m = Map<String, dynamic>.from(e);
       m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
       return TrackedComicRecord.fromJson(m);
+    }).toList();
+  }
+
+  Future<List<({LocalShelfModel shelf, List<LocalShelfItemModel> items})>> mergeShelves({
+    required List<LocalShelfModel> shelves,
+    required List<LocalShelfItemModel> items,
+  }) async {
+    final resp = await _dio.post(
+      '/api/v2/sync/shelves/merge',
+      data: {
+        'shelves': shelves.map((s) => s.toJson()).toList(),
+        'items': items.map((it) => it.toJson()).toList(),
+      },
+    );
+    final list = (resp.data['data']['snapshot'] as List?) ?? const [];
+    return list.map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      final shelf = LocalShelfModel.fromJson(m);
+      final shelfItems = ((m['items'] as List?) ?? const []).map((it) {
+        final im = Map<String, dynamic>.from(it);
+        im['cover_url'] = _absUrl('${im['cover_url'] ?? '/api/v2/media/cover/${im['album_id']}'}');
+        return LocalShelfItemModel.fromJson(im);
+      }).toList();
+      return (shelf: shelf, items: shelfItems);
     }).toList();
   }
 

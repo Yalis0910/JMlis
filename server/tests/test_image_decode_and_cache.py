@@ -148,3 +148,44 @@ def test_async_singleflight_and_etag_304(tmp_path: Path, monkeypatch):
         assert etag
         r2 = client.get("/api/v2/media/cover/999001", headers={"If-None-Match": etag})
         assert r2.status_code == 304
+
+
+def test_fetch_raw_page_sync_cdn_fallback(monkeypatch):
+    from jmcomic.jm_option import JmModuleConfig
+    from app.services import image_proxy
+    from app.services.jm_adapter import jm_adapter
+
+    buf = BytesIO()
+    Image.new("RGB", (24, 24), color=(10, 120, 180)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    seen_urls = []
+
+    class FakeResp:
+        def __init__(self, data: bytes):
+            self.content = data
+            self.http_code = 200
+
+        def require_success(self):
+            return None
+
+    class FakeClient:
+        def get_jm_image(self, url: str):
+            seen_urls.append(url)
+            if "bad-cdn.example" in url:
+                raise RuntimeError("CDN timeout")
+            return FakeResp(png_bytes)
+
+    monkeypatch.setattr(jm_adapter, "get_client", lambda *args, **kwargs: FakeClient())
+    monkeypatch.setattr(JmModuleConfig, "DOMAIN_IMAGE_LIST", ["good-cdn.example"])
+
+    raw, num, mime = image_proxy._fetch_raw_page_sync(
+        "https://bad-cdn.example/media/photos/12345/00001.webp",
+        "220980",
+    )
+    assert raw == png_bytes
+    assert num == 0
+    assert mime == "image/png"
+    assert len(seen_urls) == 2
+    assert "bad-cdn.example" in seen_urls[0]
+    assert "good-cdn.example" in seen_urls[1]

@@ -435,6 +435,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _openGithubRepo() async {
+    try {
+      final opened = await AppUpdater.instance.openInBrowser(kGithubRepoUrl);
+      if (opened || !mounted) return;
+    } catch (_) {
+      if (!mounted) return;
+    }
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('无法打开浏览器'),
+        content: const Text('请手动访问项目仓库：\n$kGithubRepoUrl'),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('好'),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLanStatusBadge(
     BuildContext context,
     HybridState state, {
@@ -1408,7 +1430,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             child: Image.asset('assets/icon/app_icon.png', width: 28, height: 28),
                           ),
                           title: const Text('JMlis'),
-                          subtitle: const Text('v$kAppVersion · Liquid Glass 跨平台漫画阅读器'),
+                          subtitle: const Text('v$kAppVersion · 好用请给作者点个 Star ~'),
+                          trailing: CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            color: LiquidTokens.elevated(context),
+                            borderRadius: BorderRadius.circular(999),
+                            onPressed: _openGithubRepo,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  CupertinoIcons.star_fill,
+                                  size: 14,
+                                  color: CupertinoColors.systemYellow,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '去点 Star',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: LiquidTokens.ink(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),

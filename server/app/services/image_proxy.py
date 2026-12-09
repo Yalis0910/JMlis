@@ -10,6 +10,7 @@ import time
 from io import BytesIO
 from pathlib import Path
 from typing import Dict, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from jmcomic import JmcomicClient, JmcomicText
 from jmcomic.jm_option import JmModuleConfig
@@ -316,12 +317,34 @@ def _resolve_page_cache_key(url: str, scramble_id: Optional[str]) -> Tuple[str, 
 
 def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
     client = jm_adapter.get_client()
-    resp = client.get_jm_image(url)
-    resp.require_success()
-    num = JmImageTool.get_num_by_url(sid, url)
-    if num == 0 or JmcomicClient.img_is_not_need_to_decode(url, resp):
-        return resp.content, 0, detect_image_mime(resp.content, fallback="image/webp")
-    return resp.content, num, "image/webp"
+    parsed = urlsplit(url)
+    candidates = [url]
+    if parsed.scheme and parsed.netloc:
+        for dom in JmModuleConfig.DOMAIN_IMAGE_LIST or []:
+            clean_dom = str(dom).strip().split("/")[0]
+            if not clean_dom or clean_dom == parsed.netloc:
+                continue
+            alt_url = urlunsplit((parsed.scheme, clean_dom, parsed.path, parsed.query, parsed.fragment))
+            if alt_url not in candidates:
+                candidates.append(alt_url)
+            if len(candidates) >= 3:
+                break
+
+    last_exc: Optional[Exception] = None
+    for candidate_url in candidates:
+        try:
+            resp = client.get_jm_image(candidate_url)
+            resp.require_success()
+            if not resp.content:
+                raise ValueError("图片响应数据为空")
+            num = JmImageTool.get_num_by_url(sid, candidate_url)
+            if num == 0 or JmcomicClient.img_is_not_need_to_decode(candidate_url, resp):
+                return resp.content, 0, detect_image_mime(resp.content, fallback="image/webp")
+            return resp.content, num, "image/webp"
+        except Exception as exc:
+            last_exc = exc
+
+    raise last_exc or RuntimeError(f"图片拉取失败: url={url}")
 
 
 def fetch_and_decode_image_sync(url: str, scramble_id: Optional[str] = None) -> Tuple[bytes, str]:

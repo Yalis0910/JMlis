@@ -228,10 +228,16 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kAutoCheckUpdates = 'hybrid_auto_check_updates';
   static const _kIgnoredUpdateVersion = 'hybrid_ignored_update_version';
   static const _kHistory = 'hybrid_history';
+  static const _kHistoryTombstones = 'hybrid_history_tombstones';
   static const _kBookmarks = 'hybrid_bookmarks';
+  static const _kBookmarkTombstones = 'hybrid_bookmark_tombstones';
   static const _kTracked = 'hybrid_tracked';
+  static const _kTrackedTombstones = 'hybrid_tracked_tombstones';
+  static const _kBlockedTagsUpdatedAt = 'hybrid_blocked_tags_updated_at';
   static const _kLocalShelves = 'hybrid_local_shelves';
   static const _kLocalShelfItems = 'hybrid_local_shelf_items';
+  static const _kDeletedShelves = 'hybrid_deleted_shelves';
+  static const _kDeletedShelfItems = 'hybrid_deleted_shelf_items';
 
   final DirectJmSource _directSource = DirectJmSource();
   LanServerSource? _lanSource;
@@ -302,6 +308,7 @@ class HybridController extends StateNotifier<HybridState> {
         ? <HistoryRecord>[]
         : (jsonDecode(rawHist) as List)
             .map((e) => HistoryRecord.fromJson(Map<String, dynamic>.from(e)))
+            .where((h) => !h.deleted)
             .toList();
     final rawBm = prefs.getString(_kBookmarks);
     final bmList = rawBm == null
@@ -315,6 +322,7 @@ class HybridController extends StateNotifier<HybridState> {
         ? <TrackedComicRecord>[]
         : (jsonDecode(rawTracked) as List)
             .map((e) => TrackedComicRecord.fromJson(Map<String, dynamic>.from(e)))
+            .where((t) => !t.deleted)
             .toList();
     state = state.copyWith(settings: loaded, history: histList, bookmarks: bmList, tracked: trackedList);
     await refreshOfflineState(normalizeInterruptedTasks: true);
@@ -661,8 +669,105 @@ class HybridController extends StateNotifier<HybridState> {
     state = state.copyWith(history: updated);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistory, jsonEncode(updated.map((e) => e.toJson()).toList()));
+    final histTombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+    if (histTombs.any((t) => t.albumId == rec.albumId)) {
+      await _writeTombstoneList(
+        _kHistoryTombstones,
+        histTombs.where((t) => t.albumId != rec.albumId).toList(),
+        (e) => e.toJson(),
+      );
+    }
     if (state.activeMode == ActiveMode.lanServer) {
       await _syncWithLan();
+    }
+  }
+
+  Future<void> deleteHistoryItem(String albumId) async {
+    final existing = state.history.where((h) => h.albumId == albumId).toList();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final next = state.history.where((h) => h.albumId != albumId).toList();
+    state = state.copyWith(history: next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kHistory, jsonEncode(next.map((e) => e.toJson()).toList()));
+    if (state.activeMode == ActiveMode.lanServer) {
+      try {
+        await _getLanSource().deleteHistoryItem(albumId);
+        return;
+      } catch (_) {}
+    }
+    final tombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+    tombs.removeWhere((t) => t.albumId == albumId);
+    tombs.add(
+      HistoryRecord(
+        albumId: albumId,
+        photoId: existing.isNotEmpty ? existing.first.photoId : '0',
+        source: existing.isNotEmpty ? existing.first.source : 'online',
+        title: existing.isNotEmpty ? existing.first.title : '',
+        pageIndex: 0,
+        totalPages: 0,
+        updatedAt: now,
+        deleted: true,
+      ),
+    );
+    await _writeTombstoneList(_kHistoryTombstones, tombs, (e) => e.toJson());
+  }
+
+  Future<void> clearHistory() async {
+    final prev = List<HistoryRecord>.from(state.history);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    state = state.copyWith(history: const []);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kHistory, '[]');
+    if (state.activeMode == ActiveMode.lanServer) {
+      try {
+        await _getLanSource().clearHistory();
+        await prefs.remove(_kHistoryTombstones);
+        return;
+      } catch (_) {}
+    }
+    final tombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+    for (final h in prev) {
+      tombs.removeWhere((t) => t.albumId == h.albumId);
+      tombs.add(
+        HistoryRecord(
+          albumId: h.albumId,
+          photoId: h.photoId,
+          source: h.source,
+          title: h.title,
+          pageIndex: 0,
+          totalPages: 0,
+          updatedAt: now,
+          deleted: true,
+        ),
+      );
+    }
+    await _writeTombstoneList(_kHistoryTombstones, tombs, (e) => e.toJson());
+  }
+
+  Future<List<T>> _readTombstoneList<T>(
+    String key,
+    T Function(Map<String, dynamic>) fromJson,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(key);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      return (jsonDecode(raw) as List).map((e) => fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _writeTombstoneList<T>(
+    String key,
+    List<T> items,
+    Map<String, dynamic> Function(T) toJson,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (items.isEmpty) {
+      await prefs.remove(key);
+    } else {
+      await prefs.setString(key, jsonEncode(items.map(toJson).toList()));
     }
   }
 
@@ -718,9 +823,19 @@ class HybridController extends StateNotifier<HybridState> {
     state = state.copyWith(bookmarks: next);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kBookmarks, jsonEncode(next.map((e) => e.toJson()).toList()));
+    final bmTombs = await _readTombstoneList<BookmarkRecord>(_kBookmarkTombstones, BookmarkRecord.fromJson);
+    bmTombs.removeWhere((b) => b.bookmarkId == bmId);
+    if (changed.deleted) {
+      bmTombs.add(changed);
+    }
+    await _writeTombstoneList(_kBookmarkTombstones, bmTombs, (e) => e.toJson());
     if (state.activeMode == ActiveMode.lanServer) {
       try {
         await _getLanSource().mergeBookmarks([changed]);
+        if (changed.deleted) {
+          bmTombs.removeWhere((b) => b.bookmarkId == bmId);
+          await _writeTombstoneList(_kBookmarkTombstones, bmTombs, (e) => e.toJson());
+        }
       } catch (_) {}
     }
   }
@@ -730,33 +845,73 @@ class HybridController extends StateNotifier<HybridState> {
       final lan = _getLanSource();
       final prefs = await SharedPreferences.getInstance();
 
-      final merged = await lan.mergeHistory(state.history);
-      final mergedBm = (await lan.mergeBookmarks(state.bookmarks)).where((b) => !b.deleted).toList();
+      final histTombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+      final merged = (await lan.mergeHistory([...state.history, ...histTombs]))
+          .where((h) => !h.deleted)
+          .toList();
+      await prefs.remove(_kHistoryTombstones);
+
+      final bmTombs = await _readTombstoneList<BookmarkRecord>(_kBookmarkTombstones, BookmarkRecord.fromJson);
+      final mergedBm = (await lan.mergeBookmarks([...state.bookmarks, ...bmTombs]))
+          .where((b) => !b.deleted)
+          .toList();
+      await prefs.remove(_kBookmarkTombstones);
+
       state = state.copyWith(history: merged, bookmarks: mergedBm);
       await prefs.setString(_kHistory, jsonEncode(merged.map((e) => e.toJson()).toList()));
       await prefs.setString(_kBookmarks, jsonEncode(mergedBm.map((e) => e.toJson()).toList()));
 
       try {
-        final mergedTags = await lan.updateBlockedTags(state.settings.blockedTags, merge: true);
+        final localTagsTs = prefs.getInt(_kBlockedTagsUpdatedAt) ?? 0;
+        final mergedTags = await lan.updateBlockedTags(
+          state.settings.blockedTags,
+          merge: localTagsTs == 0,
+          updatedAt: localTagsTs > 0 ? localTagsTs : null,
+        );
         final nextSettings = state.settings.copyWith(blockedTags: mergedTags);
         state = state.copyWith(settings: nextSettings);
         await prefs.setStringList(_kBlockedTags, mergedTags);
       } catch (_) {}
 
       try {
-        final mergedTracked = await lan.mergeTracked(state.tracked);
+        final trackedTombs = await _readTombstoneList<TrackedComicRecord>(
+          _kTrackedTombstones,
+          TrackedComicRecord.fromJson,
+        );
+        final mergedTracked = (await lan.mergeTracked([...state.tracked, ...trackedTombs]))
+            .where((t) => !t.deleted)
+            .toList();
+        await prefs.remove(_kTrackedTombstones);
         state = state.copyWith(tracked: mergedTracked);
         await prefs.setString(_kTracked, jsonEncode(mergedTracked.map((e) => e.toJson()).toList()));
       } catch (_) {}
 
       try {
-        final snapshot = await lan.getShelvesSnapshot();
+        final localShelves = await _readDeviceShelves();
+        final deletedShelves = await _readTombstoneList<LocalShelfModel>(
+          _kDeletedShelves,
+          LocalShelfModel.fromJson,
+        );
+        final itemsMap = await _readDeviceShelfItemsMap();
+        final localItems = itemsMap.values.expand((e) => e).toList();
+        final deletedItems = await _readTombstoneList<LocalShelfItemModel>(
+          _kDeletedShelfItems,
+          LocalShelfItemModel.fromJson,
+        );
+
+        final snapshot = await lan.mergeShelves(
+          shelves: [...localShelves, ...deletedShelves],
+          items: [...localItems, ...deletedItems],
+        );
+        await prefs.remove(_kDeletedShelves);
+        await prefs.remove(_kDeletedShelfItems);
+
         final shelves = snapshot.map((e) => e.shelf).toList();
-        final itemsMap = <String, List<LocalShelfItemModel>>{
+        final nextItemsMap = <String, List<LocalShelfItemModel>>{
           for (final entry in snapshot) entry.shelf.shelfId: entry.items,
         };
         await _writeDeviceShelves(shelves);
-        await _writeDeviceShelfItemsMap(itemsMap);
+        await _writeDeviceShelfItemsMap(nextItemsMap);
       } catch (_) {}
     } catch (_) {}
   }
@@ -766,11 +921,15 @@ class HybridController extends StateNotifier<HybridState> {
     if (clean.isEmpty) return;
     final exists = state.settings.blockedTags.any((t) => t.toLowerCase() == clean.toLowerCase());
     if (exists) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
     final nextTags = [...state.settings.blockedTags, clean];
     await updateSettings(state.settings.copyWith(blockedTags: nextTags));
   }
 
   Future<void> removeBlockedTag(String tag) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
     final nextTags = state.settings.blockedTags.where((t) => t != tag).toList();
     await updateSettings(state.settings.copyWith(blockedTags: nextTags));
   }
@@ -798,6 +957,17 @@ class HybridController extends StateNotifier<HybridState> {
       lastCheckedAt: now,
       updatedAt: now,
     );
+    final trackedTombs = await _readTombstoneList<TrackedComicRecord>(
+      _kTrackedTombstones,
+      TrackedComicRecord.fromJson,
+    );
+    if (trackedTombs.any((t) => t.albumId == detail.albumId)) {
+      await _writeTombstoneList(
+        _kTrackedTombstones,
+        trackedTombs.where((t) => t.albumId != detail.albumId).toList(),
+        (e) => e.toJson(),
+      );
+    }
     TrackedComicRecord saved = record;
     if (state.activeMode == ActiveMode.lanServer) {
       saved = await lanSource.trackComic(record);
@@ -809,12 +979,34 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<void> untrackComic(String albumId) async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      await lanSource.untrackComic(albumId);
-    }
+    final existing = state.tracked.where((t) => t.albumId == albumId).toList();
+    final now = DateTime.now().millisecondsSinceEpoch;
     final next = state.tracked.where((t) => t.albumId != albumId).toList();
     state = state.copyWith(tracked: next);
     await _persistTracked(next);
+    if (state.activeMode == ActiveMode.lanServer) {
+      try {
+        await lanSource.untrackComic(albumId);
+        return;
+      } catch (_) {}
+    }
+    final tombs = await _readTombstoneList<TrackedComicRecord>(
+      _kTrackedTombstones,
+      TrackedComicRecord.fromJson,
+    );
+    tombs.removeWhere((t) => t.albumId == albumId);
+    tombs.add(
+      TrackedComicRecord(
+        albumId: albumId,
+        title: existing.isNotEmpty ? existing.first.title : '',
+        coverUrl: existing.isNotEmpty ? existing.first.coverUrl : '',
+        knownChapterCount: existing.isNotEmpty ? existing.first.knownChapterCount : 1,
+        latestPhotoId: existing.isNotEmpty ? existing.first.latestPhotoId : '',
+        updatedAt: now,
+        deleted: true,
+      ),
+    );
+    await _writeTombstoneList(_kTrackedTombstones, tombs, (e) => e.toJson());
   }
 
   Future<void> ackTrackedUpdate(String albumId, {int? knownChapterCount, String? latestPhotoId}) async {
@@ -2103,13 +2295,26 @@ class HybridController extends StateNotifier<HybridState> {
       await lanSource.deleteShelf(shelfId);
       return;
     }
+    final now = DateTime.now().millisecondsSinceEpoch;
     final shelves = await _readDeviceShelves();
+    final removed = shelves.where((s) => s.shelfId == shelfId).toList();
     shelves.removeWhere((s) => s.shelfId == shelfId);
     await _writeDeviceShelves(shelves);
     final itemsMap = await _readDeviceShelfItemsMap();
-    if (itemsMap.remove(shelfId) != null) {
-      await _writeDeviceShelfItemsMap(itemsMap);
-    }
+    itemsMap.remove(shelfId);
+    await _writeDeviceShelfItemsMap(itemsMap);
+
+    final delShelves = await _readTombstoneList<LocalShelfModel>(_kDeletedShelves, LocalShelfModel.fromJson);
+    delShelves.removeWhere((s) => s.shelfId == shelfId);
+    delShelves.add(
+      LocalShelfModel(
+        shelfId: shelfId,
+        name: removed.isNotEmpty ? removed.first.name : '已删除书单',
+        updatedAt: now,
+        deleted: true,
+      ),
+    );
+    await _writeTombstoneList(_kDeletedShelves, delShelves, (e) => e.toJson());
   }
 
   Future<List<String>> listAlbumShelves(String albumId) async {
@@ -2153,6 +2358,7 @@ class HybridController extends StateNotifier<HybridState> {
       );
       return;
     }
+    final now = DateTime.now().millisecondsSinceEpoch;
     final itemsMap = await _readDeviceShelfItemsMap();
     final current = List<LocalShelfItemModel>.from(itemsMap[shelfId] ?? const []);
     current.removeWhere((it) => it.albumId == albumId);
@@ -2165,13 +2371,25 @@ class HybridController extends StateNotifier<HybridState> {
         author: author,
         coverUrl: coverUrl,
         tags: tags,
+        updatedAt: now,
       ),
     );
     itemsMap[shelfId] = current;
     await _writeDeviceShelfItemsMap(itemsMap);
 
+    final delItems = await _readTombstoneList<LocalShelfItemModel>(
+      _kDeletedShelfItems,
+      LocalShelfItemModel.fromJson,
+    );
+    if (delItems.any((it) => it.shelfId == shelfId && it.albumId == albumId)) {
+      await _writeTombstoneList(
+        _kDeletedShelfItems,
+        delItems.where((it) => !(it.shelfId == shelfId && it.albumId == albumId)).toList(),
+        (e) => e.toJson(),
+      );
+    }
+
     final shelves = await _readDeviceShelves();
-    final now = DateTime.now().millisecondsSinceEpoch;
     final idx = shelves.indexWhere((s) => s.shelfId == shelfId);
     if (idx >= 0) {
       final old = shelves[idx];
@@ -2191,11 +2409,28 @@ class HybridController extends StateNotifier<HybridState> {
       await lanSource.removeShelfItem(shelfId, albumId);
       return;
     }
+    final now = DateTime.now().millisecondsSinceEpoch;
     final itemsMap = await _readDeviceShelfItemsMap();
     final current = List<LocalShelfItemModel>.from(itemsMap[shelfId] ?? const []);
     current.removeWhere((it) => it.albumId == albumId);
     itemsMap[shelfId] = current;
     await _writeDeviceShelfItemsMap(itemsMap);
+
+    final delItems = await _readTombstoneList<LocalShelfItemModel>(
+      _kDeletedShelfItems,
+      LocalShelfItemModel.fromJson,
+    );
+    delItems.removeWhere((it) => it.shelfId == shelfId && it.albumId == albumId);
+    delItems.add(
+      LocalShelfItemModel(
+        shelfId: shelfId,
+        albumId: albumId,
+        title: '',
+        updatedAt: now,
+        deleted: true,
+      ),
+    );
+    await _writeTombstoneList(_kDeletedShelfItems, delItems, (e) => e.toJson());
   }
 }
 

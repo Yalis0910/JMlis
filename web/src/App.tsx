@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { api, ApiError } from './api/client';
 import { useAppStore } from './stores/useAppStore';
 import { LiquidLayout } from './components/liquid/LiquidLayout';
+import { LiquidGlass } from './components/liquid/LiquidGlass';
 import { PinLockScreen } from './components/liquid/PinLockScreen';
 import { HomePage } from './features/home/HomePage';
 import { SectionListPage } from './features/home/SectionListPage';
@@ -53,6 +54,30 @@ function ThemeWatcher() {
   return null;
 }
 
+function GlobalToastViewport() {
+  const toast = useAppStore((s) => s.toast);
+  if (!toast) return null;
+  return (
+    <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[90] pointer-events-none animate-liquid-in">
+      <LiquidGlass variant="tinted" radius={999} className="px-5 py-2.5">
+        <span
+          className="text-[13.5px] font-medium"
+          style={{
+            color:
+              toast.tone === 'error'
+                ? 'var(--liquid-danger)'
+                : toast.tone === 'success'
+                  ? 'var(--liquid-success)'
+                  : 'var(--liquid-ink)',
+          }}
+        >
+          {toast.message}
+        </span>
+      </LiquidGlass>
+    </div>
+  );
+}
+
 function AppShell() {
   const { pinRequired, setPinRequired } = useAppStore();
 
@@ -78,20 +103,23 @@ function AppShell() {
   }
 
   return (
-    <Routes>
-      <Route element={<LiquidLayout />}>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/section" element={<SectionListPage />} />
-        <Route path="/explore" element={<ExplorePage />} />
-        <Route path="/search" element={<SearchPage />} />
-        <Route path="/album/:id" element={<AlbumDetailPage />} />
-        <Route path="/downloads" element={<DownloadsPage />} />
-        <Route path="/favorites" element={<FavoritesPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-      </Route>
-      <Route path="/read/:source/:albumId/:photoId" element={<ReaderPage />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <>
+      <Routes>
+        <Route element={<LiquidLayout />}>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/section" element={<SectionListPage />} />
+          <Route path="/explore" element={<ExplorePage />} />
+          <Route path="/search" element={<SearchPage />} />
+          <Route path="/album/:id" element={<AlbumDetailPage />} />
+          <Route path="/downloads" element={<DownloadsPage />} />
+          <Route path="/favorites" element={<FavoritesPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
+        <Route path="/read/:source/:albumId/:photoId" element={<ReaderPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+      <GlobalToastViewport />
+    </>
   );
 }
 

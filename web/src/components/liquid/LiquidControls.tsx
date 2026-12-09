@@ -554,6 +554,56 @@ export function BottomSheet({
   );
 }
 
+export function ConfirmSheet({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  message,
+  confirmLabel = '确认',
+  destructive = false,
+  loading = false,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void | Promise<void>;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  destructive?: boolean;
+  loading?: boolean;
+}) {
+  return (
+    <BottomSheet open={open} onClose={onClose} title={title}>
+      <div className="space-y-4">
+        <p className="text-[14px] leading-relaxed" style={{ color: 'var(--liquid-ink)' }}>
+          {message}
+        </p>
+        <div className="flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onClose}
+            className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-medium cursor-pointer liquid-tactile"
+            style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void onConfirm()}
+            className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+            style={{ backgroundColor: destructive ? 'var(--liquid-danger)' : 'var(--liquid-scene)' }}
+          >
+            {loading ? '处理中...' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </BottomSheet>
+  );
+}
+
 export function SkeletonHero() {
   return (
     <div className="liquid-solid-card p-6 sm:p-7 flex flex-col sm:flex-row gap-6 items-center">

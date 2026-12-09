@@ -86,7 +86,7 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
           type="button"
           aria-label="向左滚动"
           onClick={() => scrollByStep(-1)}
-          className="hidden md:flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-0 group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
+          className="hidden sm:flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-75 md:opacity-0 md:group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
           style={{
             backgroundColor: 'rgba(15, 25, 32, 0.58)',
             boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4), 0 8px 20px rgba(0,0,0,0.24)',
@@ -101,7 +101,7 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
           type="button"
           aria-label="向右滚动"
           onClick={() => scrollByStep(1)}
-          className="hidden md:flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-0 group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
+          className="hidden sm:flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-75 md:opacity-0 md:group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
           style={{
             backgroundColor: 'rgba(15, 25, 32, 0.58)',
             boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4), 0 8px 20px rgba(0,0,0,0.24)',
@@ -182,8 +182,20 @@ export function HomePage() {
     }
   };
 
-  const featuredAlbum = promote?.sections?.[0]?.albums?.[0];
-  const latestResume = history[0];
+  const visibleHistory = React.useMemo(
+    () =>
+      filterBlockedAlbums(
+        history.map((item) => ({ ...item, author: '', tags: [] as string[] })),
+        blockedTags
+      ).visible,
+    [history, blockedTags]
+  );
+
+  const featuredAlbum = React.useMemo(() => {
+    const firstSection = promote?.sections?.[0]?.albums || [];
+    return filterBlockedAlbums(firstSection, blockedTags).visible[0] || firstSection[0];
+  }, [promote, blockedTags]);
+  const latestResume = visibleHistory[0];
 
   return (
     <div className="space-y-12">
@@ -312,7 +324,7 @@ export function HomePage() {
       </section>
 
       {/* 继续阅读 Bento Strip (Solid Reading Cards) */}
-      {history.length > 0 && (
+      {visibleHistory.length > 0 && (
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -329,7 +341,7 @@ export function HomePage() {
             </button>
           </div>
           <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
-            {history.slice(0, 10).map((item) => {
+            {visibleHistory.slice(0, 10).map((item) => {
               const pct = item.total_pages
                 ? Math.min(100, Math.round(((item.page_index + 1) / item.total_pages) * 100))
                 : 0;

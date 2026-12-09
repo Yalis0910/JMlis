@@ -466,6 +466,7 @@ class HistoryRecord {
   final int pageIndex;
   final int totalPages;
   final int updatedAt;
+  final bool deleted;
 
   const HistoryRecord({
     required this.albumId,
@@ -477,6 +478,7 @@ class HistoryRecord {
     required this.pageIndex,
     required this.totalPages,
     required this.updatedAt,
+    this.deleted = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -489,6 +491,7 @@ class HistoryRecord {
         'page_index': pageIndex,
         'total_pages': totalPages,
         'updated_at': updatedAt,
+        'deleted': deleted,
       };
 
   factory HistoryRecord.fromJson(Map<String, dynamic> json) => HistoryRecord(
@@ -501,6 +504,7 @@ class HistoryRecord {
         pageIndex: parseJsonInt(json['page_index']),
         totalPages: parseJsonInt(json['total_pages']),
         updatedAt: parseJsonInt(json['updated_at']),
+        deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
       );
 }
 
@@ -570,6 +574,7 @@ class LocalShelfModel {
   final String description;
   final int itemCount;
   final int updatedAt;
+  final bool deleted;
 
   const LocalShelfModel({
     required this.shelfId,
@@ -577,6 +582,7 @@ class LocalShelfModel {
     this.description = '',
     this.itemCount = 0,
     this.updatedAt = 0,
+    this.deleted = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -585,6 +591,7 @@ class LocalShelfModel {
         'description': description,
         'item_count': itemCount,
         'updated_at': updatedAt,
+        'deleted': deleted,
       };
 
   factory LocalShelfModel.fromJson(Map<String, dynamic> json) => LocalShelfModel(
@@ -593,6 +600,7 @@ class LocalShelfModel {
         description: '${json['description'] ?? ''}',
         itemCount: parseJsonInt(json['item_count']),
         updatedAt: parseJsonInt(json['updated_at']),
+        deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
       );
 }
 
@@ -603,6 +611,8 @@ class LocalShelfItemModel {
   final String author;
   final String coverUrl;
   final List<String> tags;
+  final int updatedAt;
+  final bool deleted;
 
   const LocalShelfItemModel({
     required this.shelfId,
@@ -611,6 +621,8 @@ class LocalShelfItemModel {
     this.author = '',
     this.coverUrl = '',
     this.tags = const [],
+    this.updatedAt = 0,
+    this.deleted = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -620,6 +632,8 @@ class LocalShelfItemModel {
         'author': author,
         'cover_url': coverUrl,
         'tags': tags,
+        'updated_at': updatedAt,
+        'deleted': deleted,
       };
 
   factory LocalShelfItemModel.fromJson(Map<String, dynamic> json) => LocalShelfItemModel(
@@ -629,6 +643,8 @@ class LocalShelfItemModel {
         author: '${json['author'] ?? ''}',
         coverUrl: '${json['cover_url'] ?? ''}',
         tags: (json['tags'] as List?)?.map((e) => '$e').toList() ?? const [],
+        updatedAt: parseJsonInt(json['updated_at']),
+        deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
       );
 }
 
@@ -1157,6 +1173,7 @@ class TrackedComicRecord {
   final int lastCheckedAt;
   final int updatedAt;
   final int remoteChapterCount;
+  final bool deleted;
 
   const TrackedComicRecord({
     required this.albumId,
@@ -1168,6 +1185,7 @@ class TrackedComicRecord {
     this.lastCheckedAt = 0,
     this.updatedAt = 0,
     this.remoteChapterCount = 0,
+    this.deleted = false,
   });
 
   TrackedComicRecord copyWith({
@@ -1180,6 +1198,7 @@ class TrackedComicRecord {
     int? lastCheckedAt,
     int? updatedAt,
     int? remoteChapterCount,
+    bool? deleted,
   }) =>
       TrackedComicRecord(
         albumId: albumId ?? this.albumId,
@@ -1191,6 +1210,7 @@ class TrackedComicRecord {
         lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
         updatedAt: updatedAt ?? this.updatedAt,
         remoteChapterCount: remoteChapterCount ?? this.remoteChapterCount,
+        deleted: deleted ?? this.deleted,
       );
 
   Map<String, dynamic> toJson() => {
@@ -1202,6 +1222,7 @@ class TrackedComicRecord {
         'has_update': hasUpdate,
         'last_checked_at': lastCheckedAt,
         'updated_at': updatedAt,
+        'deleted': deleted,
         if (remoteChapterCount > 0) 'remote_chapter_count': remoteChapterCount,
       };
 
@@ -1215,5 +1236,6 @@ class TrackedComicRecord {
         lastCheckedAt: parseJsonInt(json['last_checked_at']),
         updatedAt: parseJsonInt(json['updated_at']),
         remoteChapterCount: parseJsonInt(json['remote_chapter_count']),
+        deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
       );
 }
