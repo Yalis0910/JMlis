@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 const String kGithubOwner = 'Yalis0910';
 const String kGithubRepo = 'JMlis';
+const String kGithubRepoUrl = 'https://github.com/$kGithubOwner/$kGithubRepo';
 const String kLatestReleaseApiUrl =
     'https://api.github.com/repos/$kGithubOwner/$kGithubRepo/releases/latest';
 const String kReleasesPageUrl =
@@ -17,11 +18,11 @@ const String kReleasesPageUrl =
 /// 由 CI `--dart-define=APP_VERSION=...` 注入；本地直编时默认与 pubspec.yaml 保持同步。
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.5.0',
+  defaultValue: '2.6.0',
 );
 const int kAppBuildNumber = int.fromEnvironment(
   'APP_BUILD',
-  defaultValue: 15,
+  defaultValue: 16,
 );
 
 class AppSemVer implements Comparable<AppSemVer> {

@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Download, Eye, EyeOff, Plus, QrCode, ShieldBan, Upload, X } from 'lucide-react';
+import { Copy, Download, Eye, EyeOff, Plus, QrCode, ShieldBan, Star, Upload, X } from 'lucide-react';
 import { api, getPanelToken, setPanelToken } from '../../api/client';
 import { useAppStore, type CoverPrivacyMode, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
-import { InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
+import { ConfirmSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 
 const SUPPORTED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:', 'socks4:']);
 
@@ -17,6 +17,32 @@ function isValidProxyAddress(raw: string): boolean {
     if (!parsed.hostname) return false;
     const portNum = Number(parsed.port);
     return Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535;
+  } catch {
+    return false;
+  }
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // HTTP 局域网环境可能拒绝 clipboard API，继续走 execCommand 回退
+    }
+  }
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', 'true');
+    el.style.position = 'fixed';
+    el.style.opacity = '0';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    el.remove();
+    return ok;
   } catch {
     return false;
   }
@@ -87,6 +113,7 @@ export function SettingsPage() {
 
   const [pinEnabled, setPinEnabled] = useState(false);
   const [newPin, setNewPin] = useState('');
+  const [confirmClearCacheOpen, setConfirmClearCacheOpen] = useState(false);
 
   useEffect(() => {
     if (!settingsData) return;
@@ -291,6 +318,7 @@ export function SettingsPage() {
       showToast('图片磁盘缓存已清空', 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
+    onError: (err: Error) => showToast(err.message || '清空缓存失败', 'error'),
   });
 
   const pinMutation = useMutation({
@@ -505,7 +533,25 @@ export function SettingsPage() {
                 className="w-20 rounded-full px-3 py-1.5 text-right text-[13.5px] tabular-nums outline-none liquid-focus-ring"
                 style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
               />
-            </div>
+              <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
           }
         />
         <InsetRow
@@ -521,7 +567,14 @@ export function SettingsPage() {
           label="清空图片磁盘缓存"
           destructive
           isLast
-          onClick={() => clearCacheMutation.mutate()}
+          onClick={() => setConfirmClearCacheOpen(true)}
+          right={
+            clearCacheMutation.isPending ? (
+              <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                清理中...
+              </span>
+            ) : undefined
+          }
         />
       </InsetGroup>
 
@@ -564,7 +617,25 @@ export function SettingsPage() {
           >
             {pinEnabled ? '修改 PIN' : '开启'}
           </button>
-        </div>
+          <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
       </InsetGroup>
 
       <InsetGroup
@@ -657,7 +728,25 @@ export function SettingsPage() {
               >
                 {showProxyPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
-            </div>
+              <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
           }
         />
         <InsetRow
@@ -793,13 +882,67 @@ export function SettingsPage() {
                   </button>
                 </span>
               ))}
-            </div>
+              <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
           ) : (
             <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
               当前未设置屏蔽词
-            </div>
+              <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
           )}
-        </div>
+          <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
       </InsetGroup>
 
       {netInfo && (
@@ -813,9 +956,9 @@ export function SettingsPage() {
             right={
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(activeNetUrl || netInfo.urls[0] || '');
-                  showToast('已复制局域网地址', 'success');
+                onClick={async () => {
+                  const ok = await copyTextWithFallback(activeNetUrl || netInfo.urls[0] || '');
+                  showToast(ok ? '已复制局域网地址' : '复制失败，请长按地址手动复制', ok ? 'success' : 'error');
                 }}
                 className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer"
                 style={{ color: 'var(--liquid-accent)' }}
@@ -846,7 +989,25 @@ export function SettingsPage() {
                   </button>
                 );
               })}
-            </div>
+              <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
           )}
           <InsetRow
             label="复制手机 App 配对配置串"
@@ -855,9 +1016,12 @@ export function SettingsPage() {
                 ? '已包含当前选定地址与 PIN 解锁 Token'
                 : '包含当前选定服务端地址与备用地址'
             }
-            onClick={() => {
-              navigator.clipboard?.writeText(activePairingUri);
-              showToast('已复制 jmlis:// 配对串，可粘贴到手机 App 设置页导入', 'success');
+            onClick={async () => {
+              const ok = await copyTextWithFallback(activePairingUri);
+              showToast(
+                ok ? '已复制 jmlis:// 配对串，可粘贴到手机 App 设置页导入' : '复制失败，请显示二维码扫码或手动复制',
+                ok ? 'success' : 'error'
+              );
             }}
             right={<Copy className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
           />
@@ -871,11 +1035,47 @@ export function SettingsPage() {
             <div className="px-5 py-4 flex flex-col items-center gap-2">
               <div className="p-3 rounded-[18px] bg-white">
                 <img src={qrSvg} alt="局域网配对二维码" className="w-44 h-44 block" />
-              </div>
+                <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
               <span className="text-[11.5px] break-all text-center" style={{ color: 'var(--liquid-muted)' }}>
                 {activePairingUri}
               </span>
-            </div>
+              <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
+    </div>
           )}
         </InsetGroup>
       )}
@@ -905,6 +1105,45 @@ export function SettingsPage() {
           className="hidden"
         />
       </InsetGroup>
+
+      <InsetGroup
+        title="关于 JMlis"
+        footer="用着顺手的话，欢迎来 GitHub 给作者点个 Star 支持一下 ~"
+      >
+        <InsetRow
+          label="觉得好用？去给作者点个 Star 吧"
+          sublabel="Yalis0910/JMlis · 逛逛主页或提点建议"
+          isLast
+          onClick={() => window.open('https://github.com/Yalis0910/JMlis', '_blank', 'noopener,noreferrer')}
+          right={
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-semibold"
+              style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
+            >
+              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+              去点 Star
+            </span>
+          }
+        />
+      </InsetGroup>
+      <ConfirmSheet
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        title="清空图片磁盘缓存"
+        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
+        confirmLabel="清空缓存"
+        destructive
+        loading={clearCacheMutation.isPending}
+        onConfirm={async () => {
+          try {
+            await clearCacheMutation.mutateAsync();
+          } catch {
+            // handled by mutation onError
+          } finally {
+            setConfirmClearCacheOpen(false);
+          }
+        }}
+      />
     </div>
   );
 }

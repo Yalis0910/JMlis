@@ -81,7 +81,7 @@ export function CoverImage({
                 setTempReveal((v) => !v);
               }}
               title={isBlurred ? '点击临时预览封面' : '恢复模糊'}
-              className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-medium text-white backdrop-blur-md cursor-pointer"
+              className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-medium text-white backdrop-blur-md cursor-pointer"
               style={{
                 backgroundColor: 'rgba(15, 25, 32, 0.56)',
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35)',

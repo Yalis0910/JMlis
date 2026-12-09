@@ -1228,3 +1228,114 @@ def test_album_404_preferences_shelves_snapshot_tracked_merge_and_batch_library(
         assert r_del.status_code == 200
         assert r_del.json()["data"]["deleted"] == 1
         assert not c1.exists()
+
+
+def test_shelves_merge_tracked_tombstone_and_pending_boot(tmp_path: Path):
+    import asyncio
+    import time
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+    from app.core.config import config_manager
+    from app.db.repositories import DownloadRepository
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    now_ms = int(time.time() * 1000)
+
+    with TestClient(main_mod.app) as client:
+        # 1. 双向书单合并：客户端新增书单与条目，并能用更新时间戳软删除条目
+        r_merge1 = client.post(
+            "/api/v2/sync/shelves/merge",
+            json={
+                "shelves": [
+                    {
+                        "shelf_id": "sh_mob_1",
+                        "name": "移动端新建书单",
+                        "created_at": now_ms,
+                        "updated_at": now_ms,
+                        "deleted": False,
+                    }
+                ],
+                "items": [
+                    {
+                        "shelf_id": "sh_mob_1",
+                        "album_id": "100200",
+                        "title": "Comic A",
+                        "added_at": now_ms,
+                        "updated_at": now_ms,
+                        "deleted": False,
+                    },
+                    {
+                        "shelf_id": "sh_mob_1",
+                        "album_id": "100201",
+                        "title": "Comic B",
+                        "added_at": now_ms,
+                        "updated_at": now_ms,
+                        "deleted": False,
+                    },
+                ],
+            },
+        )
+        assert r_merge1.status_code == 200
+        snap1 = r_merge1.json()["data"]["snapshot"]
+        assert len(snap1) == 1
+        assert {it["album_id"] for it in snap1[0]["items"]} == {"100200", "100201"}
+        assert "server_time_ms" in r_merge1.json()["data"]
+
+        # 删除条目 100201 后合并不会复活
+        r_merge2 = client.post(
+            "/api/v2/sync/shelves/merge",
+            json={
+                "shelves": [],
+                "items": [
+                    {
+                        "shelf_id": "sh_mob_1",
+                        "album_id": "100201",
+                        "updated_at": now_ms + 500,
+                        "deleted": True,
+                    }
+                ],
+            },
+        )
+        assert r_merge2.status_code == 200
+        snap2 = r_merge2.json()["data"]["snapshot"]
+        assert [it["album_id"] for it in snap2[0]["items"]] == ["100200"]
+
+        # 2. 追漫 tombstone LWW：删除后旧时间戳合并不会复活，更新时间戳可恢复
+        client.post(
+            "/api/v2/sync/tracked",
+            json={"album_id": "555111", "title": "TrackX", "known_chapter_count": 3},
+        )
+        client.delete("/api/v2/sync/tracked/555111")
+        r_tm = client.post(
+            "/api/v2/sync/tracked/merge",
+            json={
+                "items": [
+                    {
+                        "album_id": "555111",
+                        "title": "TrackX",
+                        "known_chapter_count": 3,
+                        "updated_at": 1000,
+                        "deleted": False,
+                    }
+                ]
+            },
+        )
+        assert r_tm.status_code == 200
+        assert all(it["album_id"] != "555111" for it in r_tm.json()["data"]["items"])
+
+    # 3. 重启仅将 running 任务标记为中断，pending 任务保留待执行
+    async def _check_boot_pending():
+        repo = DownloadRepository()
+        await repo.upsert_task(
+            {"task_id": "t_run", "album_id": "1", "status": "running", "download_type": "zip", "created_at": 1.0}
+        )
+        await repo.upsert_task(
+            {"task_id": "t_pend", "album_id": "2", "status": "pending", "download_type": "zip", "created_at": 2.0}
+        )
+        await repo.mark_interrupted_on_boot()
+        run_row = await repo.get_task("t_run")
+        pend_row = await repo.get_task("t_pend")
+        assert run_row["status"] == "failed"
+        assert pend_row["status"] == "pending"
+
+    asyncio.run(_check_boot_pending())

@@ -114,7 +114,8 @@ CREATE TABLE IF NOT EXISTS tracked_comics (
     latest_photo_id TEXT NOT NULL DEFAULT '',
     has_update INTEGER NOT NULL DEFAULT 0,
     last_checked_at INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sync_preferences (
@@ -142,6 +143,12 @@ class Database:
             if "source" not in cols:
                 await db.execute(
                     "ALTER TABLE reading_history ADD COLUMN source TEXT NOT NULL DEFAULT 'online'"
+                )
+            cur_tr = await db.execute("PRAGMA table_info(tracked_comics)")
+            tr_cols = {row[1] for row in await cur_tr.fetchall()}
+            if "deleted" not in tr_cols:
+                await db.execute(
+                    "ALTER TABLE tracked_comics ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
                 )
             await db.commit()
 

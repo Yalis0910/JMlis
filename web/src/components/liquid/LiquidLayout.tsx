@@ -624,27 +624,6 @@ export function LiquidLayout() {
         </div>
       </div>
 
-      {/* 顶部悬浮着色玻璃胶囊 Toast */}
-      {toast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] pointer-events-none animate-liquid-in">
-          <LiquidGlass variant="tinted" radius={999} className="px-5 py-2.5">
-            <span
-              className="text-[13.5px] font-medium"
-              style={{
-                color:
-                  toast.tone === 'error'
-                    ? 'var(--liquid-danger)'
-                    : toast.tone === 'success'
-                      ? 'var(--liquid-success)'
-                      : 'var(--liquid-ink)',
-              }}
-            >
-              {toast.message}
-            </span>
-          </LiquidGlass>
-        </div>
-      )}
-
       <QuickSearchModal open={quickSearchOpen} onClose={() => setQuickSearchOpen(false)} />
     </div>
   );

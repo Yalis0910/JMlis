@@ -99,7 +99,7 @@ export function SectionListPage() {
   };
 
   const blockedTags = useAppStore((s) => s.blockedTags);
-  const { visible: albums } = filterBlockedAlbums(data?.albums || [], blockedTags);
+  const { visible: albums, hiddenCount } = filterBlockedAlbums(data?.albums || [], blockedTags);
   const total = data?.total;
   const pageCount = data?.pageCount;
   const hasNext = data?.hasNext ?? false;
@@ -181,13 +181,17 @@ export function SectionListPage() {
       ) : albums.length === 0 ? (
         <div className="liquid-solid-card p-8 text-center space-y-4">
           <p className="text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
-            {page > 1 ? '本页暂无更多作品，可以返回上一页浏览。' : '该分类下暂无作品。'}
+            {hiddenCount > 0
+              ? `本页 ${hiddenCount} 部作品已被屏蔽词过滤。`
+              : page > 1
+                ? '本页暂无更多作品，可以返回上一页浏览。'
+                : '该分类下暂无作品。'}
           </p>
-          {page > 1 && (
+          {(page > 1 || hasNext) && (
             <PaginationBar
               page={page}
               pageCount={pageCount}
-              hasNext={false}
+              hasNext={hasNext}
               onPageChange={handlePageChange}
             />
           )}

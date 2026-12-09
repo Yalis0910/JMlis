@@ -234,6 +234,8 @@ class JMProtocolAdapter:
     def reset_clients(self) -> None:
         with self._lock:
             self._anon_clients.clear()
+            self._user_client = None
+            self._html_user_client = None
             self._paged_cache.clear()
             self._meta_cache.clear()
 

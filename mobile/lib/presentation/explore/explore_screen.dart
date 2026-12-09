@@ -362,6 +362,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             style: TextStyle(color: LiquidTokens.ink(context), fontSize: 14.5),
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             textInputAction: TextInputAction.search,
+                            onChanged: (_) => setState(() {}),
                             onSubmitted: (val) => _doSearch(val),
                           ),
                         ),

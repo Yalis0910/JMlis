@@ -1152,30 +1152,35 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   ],
                 ),
               ),
-              if (d.related.isNotEmpty) ...[
-                const SizedBox(height: 22),
-                const Text('相关推荐', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 12),
-                SizedBox(
-                  height: 228,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    itemCount: d.related.take(12).length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 12),
-                    itemBuilder: (ctx, i) {
-                      final rel = d.related[i];
-                      return SizedBox(
-                        width: 136,
-                        child: ModernComicCard(
-                          album: rel,
-                          onTap: () => openAlbumDetailScreen(context, rel.albumId),
-                        ),
-                      );
-                    },
+              ...(() {
+                final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+                final visibleRelated = filterBlockedComics(d.related, blockedTags).take(12).toList();
+                if (visibleRelated.isEmpty) return const <Widget>[];
+                return [
+                  const SizedBox(height: 22),
+                  const Text('相关推荐', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 228,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      itemCount: visibleRelated.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 12),
+                      itemBuilder: (ctx, i) {
+                        final rel = visibleRelated[i];
+                        return SizedBox(
+                          width: 136,
+                          child: ModernComicCard(
+                            album: rel,
+                            onTap: () => openAlbumDetailScreen(context, rel.albumId),
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                ),
-              ],
+                ];
+              })(),
             ],
           ),
         ),

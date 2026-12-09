@@ -7,7 +7,7 @@ import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
-import { BottomSheet, InsetGroup, InsetRow, PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
+import { BottomSheet, ConfirmSheet, InsetGroup, InsetRow, PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 
 export function FavoritesPage() {
   const [params, setParams] = useSearchParams();
@@ -39,6 +39,14 @@ export function FavoritesPage() {
   const [metaTags, setMetaTags] = useState('');
   const [batchLibMode, setBatchLibMode] = useState(false);
   const [selectedLibIds, setSelectedLibIds] = useState<string[]>([]);
+  const [confirmAction, setConfirmAction] = useState<
+    | { type: 'deleteShelf'; shelfId: string; name: string }
+    | { type: 'clearHistory' }
+    | { type: 'deleteLocal'; albumId: string; title: string }
+    | { type: 'batchDeleteLocal'; ids: string[] }
+    | null
+  >(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -650,12 +658,9 @@ export function FavoritesPage() {
                           <button
                             type="button"
                             title="删除书单"
-                            onClick={async () => {
-                              await api.deleteShelf(s.shelf_id);
-                              if (selectedShelfId === s.shelf_id) setSelectedShelfId('');
-                              queryClient.invalidateQueries({ queryKey: ['shelves'] });
-                              showToast('书单已删除');
-                            }}
+                            onClick={() =>
+                              setConfirmAction({ type: 'deleteShelf', shelfId: s.shelf_id, name: s.name })
+                            }
                             className="pr-3 pl-1 py-1.5 cursor-pointer opacity-70 hover:opacity-100"
                             style={{ color: active ? '#ffffff' : 'var(--liquid-danger)' }}
                           >
@@ -709,11 +714,16 @@ export function FavoritesPage() {
                               onClick={async (e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                await api.removeShelfItem(activeShelfId, item.album_id);
-                                queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
-                                queryClient.invalidateQueries({ queryKey: ['shelves'] });
+                                try {
+                                  await api.removeShelfItem(activeShelfId, item.album_id);
+                                  queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
+                                  queryClient.invalidateQueries({ queryKey: ['shelves'] });
+                                  showToast('已从书单移除');
+                                } catch (err) {
+                                  showToast((err as Error).message || '移除失败', 'error');
+                                }
                               }}
-                              className="absolute top-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-0 group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
+                              className="absolute bottom-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-85 sm:opacity-0 sm:group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -852,7 +862,9 @@ export function FavoritesPage() {
                       <button
                         type="button"
                         disabled={selectedLibIds.length === 0 || batchDeleteLibMutation.isPending}
-                        onClick={() => batchDeleteLibMutation.mutate(selectedLibIds)}
+                        onClick={() =>
+                          setConfirmAction({ type: 'batchDeleteLocal', ids: [...selectedLibIds] })
+                        }
                         className="min-h-[34px] inline-flex items-center gap-1 px-3.5 py-1 rounded-full text-[12.5px] font-semibold cursor-pointer disabled:opacity-45"
                         style={{ backgroundColor: 'rgba(197, 61, 67, 0.14)', color: 'var(--liquid-danger)' }}
                       >
@@ -1172,11 +1184,7 @@ export function FavoritesPage() {
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={async () => {
-                  await api.clearHistory();
-                  queryClient.invalidateQueries({ queryKey: ['history'] });
-                  showToast('阅读历史已清空');
-                }}
+                onClick={() => setConfirmAction({ type: 'clearHistory' })}
                 className="min-h-[38px] px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'rgba(197, 61, 67, 0.1)', color: 'var(--liquid-danger)' }}
               >
@@ -1427,7 +1435,9 @@ export function FavoritesPage() {
               {selectedDownloaded.author && <div>作者：{selectedDownloaded.author}</div>}
               <div>路径：{selectedDownloaded.path}</div>
             </div>
-            {selectedDownloadedHistory && selectedDownloaded.format !== 'pdf' && (
+            {selectedDownloadedHistory &&
+              selectedDownloadedHistory.source === 'local' &&
+              selectedDownloaded.format !== 'pdf' && (
               <button
                 type="button"
                 onClick={() => {
@@ -1580,13 +1590,70 @@ export function FavoritesPage() {
                 sublabel="从磁盘永久移除该目录或压缩包"
                 destructive
                 isLast
-                onClick={() => deleteDownloadedMutation.mutate({ id: selectedDownloaded.album_id, removeFiles: true })}
+                onClick={() =>
+                  setConfirmAction({
+                    type: 'deleteLocal',
+                    albumId: selectedDownloaded.album_id,
+                    title: selectedDownloaded.title,
+                  })
+                }
                 right={<Trash2 className="w-4 h-4" style={{ color: 'var(--liquid-danger)' }} />}
               />
             </InsetGroup>
           </div>
         )}
       </BottomSheet>
+
+      <ConfirmSheet
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        title={
+          confirmAction?.type === 'deleteShelf'
+            ? '删除本地书单'
+            : confirmAction?.type === 'clearHistory'
+              ? '清空全部阅读历史'
+              : '从磁盘永久删除本地漫画'
+        }
+        message={
+          confirmAction?.type === 'deleteShelf'
+            ? `确认删除书单「${confirmAction.name}」？书单内条目不会删除本地已下载文件。`
+            : confirmAction?.type === 'clearHistory'
+              ? '确认清空全部阅读历史记录？此操作不可撤销。'
+              : confirmAction?.type === 'batchDeleteLocal'
+                ? `确认将选中的 ${confirmAction.ids.length} 部本地漫画从磁盘永久删除？此操作不可恢复。`
+                : confirmAction?.type === 'deleteLocal'
+                  ? `确认从磁盘永久删除「${confirmAction.title}」？此操作不可恢复。`
+                  : ''
+        }
+        confirmLabel="确认删除"
+        destructive
+        loading={confirmLoading}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          setConfirmLoading(true);
+          try {
+            if (confirmAction.type === 'deleteShelf') {
+              await api.deleteShelf(confirmAction.shelfId);
+              if (selectedShelfId === confirmAction.shelfId) setSelectedShelfId('');
+              queryClient.invalidateQueries({ queryKey: ['shelves'] });
+              showToast('书单已删除', 'success');
+            } else if (confirmAction.type === 'clearHistory') {
+              await api.clearHistory();
+              queryClient.invalidateQueries({ queryKey: ['history'] });
+              showToast('阅读历史已清空', 'success');
+            } else if (confirmAction.type === 'batchDeleteLocal') {
+              await batchDeleteLibMutation.mutateAsync(confirmAction.ids);
+            } else if (confirmAction.type === 'deleteLocal') {
+              await deleteDownloadedMutation.mutateAsync({ id: confirmAction.albumId, removeFiles: true });
+            }
+            setConfirmAction(null);
+          } catch (err) {
+            showToast((err as Error).message || '操作失败', 'error');
+          } finally {
+            setConfirmLoading(false);
+          }
+        }}
+      />
     </div>
   );
 }

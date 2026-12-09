@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -29,12 +29,13 @@ import { CommentCard } from '../../components/liquid/CommentCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { cleanHtmlText } from '../../utils/text';
+import { filterBlockedAlbums } from '../../utils/filter';
 
 export function AlbumDetailPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { showToast, showCovers, coverPrivacyMode } = useAppStore();
+  const { showToast, showCovers, coverPrivacyMode, blockedTags } = useAppStore();
   const canShowBackdrop = coverPrivacyMode ? coverPrivacyMode === 'show' : showCovers;
 
   const [dlSheetOpen, setDlSheetOpen] = useState(false);
@@ -52,6 +53,12 @@ export function AlbumDetailPage() {
   const [spoiler, setSpoiler] = useState(false);
   const [epLayout, setEpLayout] = useState<'grid' | 'list'>('grid');
   const [epReverse, setEpReverse] = useState(false);
+  const [descExpanded, setDescExpanded] = useState(false);
+
+  useEffect(() => {
+    setCommentPage(1);
+    setDescExpanded(false);
+  }, [id]);
 
   const { data: album, isLoading, error } = useQuery({
     queryKey: ['album', id],
@@ -97,6 +104,24 @@ export function AlbumDetailPage() {
   const { data: trackedList = [] } = useQuery({
     queryKey: ['tracked'],
     queryFn: api.listTracked,
+  });
+
+  const { data: localLibrary = [] } = useQuery({
+    queryKey: ['library'],
+    queryFn: api.listLibrary,
+    staleTime: 30_000,
+  });
+
+  const localComic = useMemo(
+    () => localLibrary.find((it) => String(it.album_id) === String(id)),
+    [localLibrary, id]
+  );
+
+  const { data: localDetail } = useQuery({
+    queryKey: ['libraryDetail', id],
+    queryFn: () => api.getLibraryDetail(id),
+    enabled: !!localComic && localComic.format !== 'pdf',
+    staleTime: 30_000,
   });
 
   const isTracked = useMemo(
@@ -340,9 +365,20 @@ export function AlbumDetailPage() {
                 </h1>
 
                 {cleanDesc && (
-                  <p className="text-[13.5px] leading-relaxed line-clamp-3 text-white/78">
-                    {cleanDesc}
-                  </p>
+                  <div className="space-y-1">
+                    <p className={`text-[13.5px] leading-relaxed text-white/78 ${descExpanded ? '' : 'line-clamp-3'}`}>
+                      {cleanDesc}
+                    </p>
+                    {cleanDesc.length > 110 && (
+                      <button
+                        type="button"
+                        onClick={() => setDescExpanded((v) => !v)}
+                        className="text-[12px] font-medium text-[#C7E4E5] cursor-pointer"
+                      >
+                        {descExpanded ? '收起简介' : '展开全部简介'}
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -401,11 +437,13 @@ export function AlbumDetailPage() {
                 {historyRecord ? (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const useLocal =
+                        historyRecord.source === 'local' && localComic && localComic.format !== 'pdf';
                       navigate(
-                        `/read/online/${album.album_id}/${historyRecord.photo_id}?page=${historyRecord.page_index}`
-                      )
-                    }
+                        `/read/${useLocal ? 'local' : 'online'}/${album.album_id}/${historyRecord.photo_id}?page=${historyRecord.page_index}`
+                      );
+                    }}
                     className="min-h-[46px] inline-flex items-center gap-2 px-6 py-2.5 rounded-full text-[14.5px] font-semibold cursor-pointer liquid-tactile liquid-focus-ring"
                     style={{
                       backgroundColor: '#E4EFEB',
@@ -430,6 +468,25 @@ export function AlbumDetailPage() {
                       <BookOpen className="w-4 h-4" /> 开始阅读{isSingleChapterWithPages ? ` (${album.page_count}P)` : ''}
                     </button>
                   )
+                )}
+
+                {localComic && (
+                  <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (localComic.format === 'pdf') {
+                          window.open(api.getLibraryExportUrl(localComic.album_id, true), '_blank');
+                          return;
+                        }
+                        const targetChap = localDetail?.chapters?.[0]?.chapter_id || '1';
+                        navigate(`/read/local/${localComic.album_id}/${targetChap}`);
+                      }}
+                      className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-[#C7E4E5] cursor-pointer liquid-focus-ring"
+                    >
+                      <Check className="w-4 h-4" /> {localComic.format === 'pdf' ? '本地 PDF' : '离线阅读'}
+                    </button>
+                  </LiquidGlass>
                 )}
 
                 <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
@@ -556,7 +613,11 @@ export function AlbumDetailPage() {
                   key={ep.photo_id}
                   role="button"
                   tabIndex={0}
-                  onClick={() => navigate(`/read/online/${album.album_id}/${ep.photo_id}`)}
+                  onClick={() =>
+                    navigate(
+                      `/read/online/${album.album_id}/${ep.photo_id}${isCurrent ? `?page=${historyRecord.page_index}` : ''}`
+                    )
+                  }
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
@@ -606,40 +667,51 @@ export function AlbumDetailPage() {
           </div>
         ) : (
           <InsetGroup>
-            {sortedEpisodes.map((ep, idx) => (
-              <InsetRow
-                key={ep.photo_id}
-                label={`第 ${ep.index} 话 ${ep.name || ''}`}
-                sublabel={
-                  isSingleChapterWithPages
-                    ? `共 ${album.page_count}P · Photo ID: ${ep.photo_id}`
-                    : `Photo ID: ${ep.photo_id}`
-                }
-                isLast={idx === sortedEpisodes.length - 1}
-                onClick={() => navigate(`/read/online/${album.album_id}/${ep.photo_id}`)}
-                right={
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      title="下载本话"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDlTargetPhotoId(ep.photo_id);
-                        setDlTargetLabel(`第 ${ep.index} 话 ${ep.name || ''}`.trim());
-                        setDlSheetOpen(true);
-                      }}
-                      className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
-                      style={{ color: 'var(--liquid-accent)' }}
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="text-[13px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-                      阅读
-                    </span>
-                  </div>
-                }
-              />
-            ))}
+            {sortedEpisodes.map((ep, idx) => {
+              const isCurrent = historyRecord?.photo_id === ep.photo_id;
+              return (
+                <InsetRow
+                  key={ep.photo_id}
+                  label={`${isCurrent ? '▶ ' : ''}第 ${ep.index} 话 ${ep.name || ''}`}
+                  sublabel={
+                    isCurrent
+                      ? isSingleChapterWithPages
+                        ? `上次阅读 第 ${historyRecord.page_index + 1} 页 · 共 ${album.page_count}P`
+                        : `上次阅读 第 ${historyRecord.page_index + 1} 页`
+                      : isSingleChapterWithPages
+                        ? `共 ${album.page_count}P · Photo ID: ${ep.photo_id}`
+                        : `Photo ID: ${ep.photo_id}`
+                  }
+                  isLast={idx === sortedEpisodes.length - 1}
+                  onClick={() =>
+                    navigate(
+                      `/read/online/${album.album_id}/${ep.photo_id}${isCurrent ? `?page=${historyRecord.page_index}` : ''}`
+                    )
+                  }
+                  right={
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        title="下载本话"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDlTargetPhotoId(ep.photo_id);
+                          setDlTargetLabel(`第 ${ep.index} 话 ${ep.name || ''}`.trim());
+                          setDlSheetOpen(true);
+                        }}
+                        className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: 'var(--liquid-accent)' }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="text-[13px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
+                        {isCurrent ? '续读' : '阅读'}
+                      </span>
+                    </div>
+                  }
+                />
+              );
+            })}
           </InsetGroup>
         )}
       </section>
@@ -718,16 +790,20 @@ export function AlbumDetailPage() {
       </section>
 
       {/* 相关推荐 */}
-      {album.related.length > 0 && (
-        <section className="space-y-4">
-          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">相关推荐</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-            {album.related.slice(0, 10).map((rel) => (
-              <ComicCard key={rel.album_id} album={rel} />
-            ))}
-          </div>
-        </section>
-      )}
+      {(() => {
+        const visibleRelated = filterBlockedAlbums(album.related || [], blockedTags).visible.slice(0, 10);
+        if (visibleRelated.length === 0) return null;
+        return (
+          <section className="space-y-4">
+            <h2 className="text-[22px] font-semibold tracking-[-0.02em]">相关推荐</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+              {visibleRelated.map((rel) => (
+                <ComicCard key={rel.album_id} album={rel} />
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* 下载格式 Action Sheet */}
       <BottomSheet

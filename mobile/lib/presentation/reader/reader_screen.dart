@@ -243,6 +243,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final ScrollController _scrollCtrl = ScrollController();
   final GlobalKey _verticalListKey = GlobalKey();
   late PageController _pageCtrl;
+  final TransformationController _verticalTransformCtrl = TransformationController();
+  final ValueNotifier<int> _pagedZoomResetSignal = ValueNotifier<int>(0);
+  bool _pagedZoomed = false;
+  bool _verticalZoomed = false;
+  Offset? _doubleTapLocalPos;
   final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(0);
   final PriorityFetchGate _fetchGate = PriorityFetchGate(5);
   final PriorityFetchGate _decodeGate = PriorityFetchGate(4);
@@ -292,6 +297,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _mode = ref.read(hybridControllerProvider).settings.readerMode;
     _pageCtrl = PageController(initialPage: widget.initialPage);
     _scrollCtrl.addListener(_onVerticalScroll);
+    _verticalTransformCtrl.addListener(_onVerticalTransformChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncLayoutMetrics();
       _loadChapter();
@@ -299,6 +305,35 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         _loadEpisodes();
       }
     });
+  }
+
+  void _onVerticalTransformChanged() {
+    final zoomed = _verticalTransformCtrl.value.getMaxScaleOnAxis() > 1.05;
+    if (zoomed != _verticalZoomed && mounted) {
+      setState(() => _verticalZoomed = zoomed);
+    }
+  }
+
+  void _resetZoomControllers() {
+    _pagedZoomResetSignal.value = _pagedZoomResetSignal.value + 1;
+    if (_pagedZoomed && mounted) {
+      setState(() => _pagedZoomed = false);
+    }
+    if (_verticalTransformCtrl.value != Matrix4.identity()) {
+      _verticalTransformCtrl.value = Matrix4.identity();
+    }
+  }
+
+  void _handleVerticalDoubleTap(double stageWidth, double stageHeight) {
+    if (_mode != MobileReaderMode.vertical || _images.isEmpty || _loading) return;
+    if (_verticalTransformCtrl.value.getMaxScaleOnAxis() > 1.05) {
+      _verticalTransformCtrl.value = Matrix4.identity();
+      return;
+    }
+    final pos = _doubleTapLocalPos ?? Offset(stageWidth / 2, stageHeight / 2);
+    final m = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
+    m.setTranslationRaw(-pos.dx, -pos.dy, 0.0);
+    _verticalTransformCtrl.value = m;
   }
 
   void _syncLayoutMetrics() {
@@ -341,6 +376,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _verticalItemContexts.clear();
     _evictTrackedReaderImages();
     _scrollCtrl.removeListener(_onVerticalScroll);
+    _verticalTransformCtrl.removeListener(_onVerticalTransformChanged);
+    _verticalTransformCtrl.dispose();
+    _pagedZoomResetSignal.dispose();
     _scrollCtrl.dispose();
     _pageCtrl.dispose();
     _pageNotifier.dispose();
@@ -1033,6 +1071,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _onPageChanged(int idx) {
     final clamped = idx.clamp(0, _images.isEmpty ? 0 : _images.length - 1);
+    _pagedZoomResetSignal.value = _pagedZoomResetSignal.value + 1;
+    if (_pagedZoomed && mounted) {
+      setState(() => _pagedZoomed = false);
+    }
     if (_currentPage == clamped) return;
     _currentPage = clamped;
     _pageNotifier.value = clamped;
@@ -1261,6 +1303,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
     _currentPage = 0;
     _pageNotifier.value = 0;
+    _resetZoomControllers();
     setState(() {
       _photoId = target.photoId;
       _images = const [];
@@ -1284,6 +1327,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (_mode == next) return;
     final wasAutoPlaying = _autoPlay;
     _stopAutoPlay();
+    _resetZoomControllers();
     final settings = ref.read(hybridControllerProvider).settings;
     if (next != MobileReaderMode.vertical) {
       _verticalItemContexts.clear();
@@ -1374,6 +1418,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _handleStageTapUp(TapUpDetails details, double width) {
     if (_mode == MobileReaderMode.vertical || _images.isEmpty || _loading) {
+      _toggleHud();
+      return;
+    }
+    if (_pagedZoomed) {
       _toggleHud();
       return;
     }
@@ -2039,6 +2087,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           RepaintBoundary(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
+              onDoubleTapDown: (details) => _doubleTapLocalPos = details.localPosition,
+              onDoubleTap: _mode == MobileReaderMode.vertical
+                  ? () => _handleVerticalDoubleTap(stageWidth, MediaQuery.of(context).size.height)
+                  : null,
               onTapUp: (details) => _handleStageTapUp(details, stageWidth),
               child: _loading
                   ? Center(child: CupertinoActivityIndicator(color: stageFgColor))
@@ -2079,72 +2131,81 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                           ),
                         )
                       : _mode == MobileReaderMode.vertical
-                          ? Listener(
-                              onPointerDown: (_) => _suppressVerticalScrollSync = false,
-                              onPointerSignal: (_) => _suppressVerticalScrollSync = false,
-                              child: ListView.builder(
-                                key: _verticalListKey,
-                                controller: _scrollCtrl,
-                                cacheExtent: 900,
-                                physics: const BouncingScrollPhysics(),
-                                itemCount: _images.length + (nextEp != null ? 1 : 0),
-                                itemBuilder: (ctx, idx) {
-                                  if (idx >= _images.length && nextEp != null) {
-                                    return Padding(
-                                      padding: const EdgeInsets.fromLTRB(24, 24, 24, 120),
-                                      child: LiquidSpringControl(
-                                        onTap: () => _switchChapter(nextEp),
-                                        child: Container(
-                                          height: 50,
-                                          alignment: Alignment.center,
-                                          decoration: BoxDecoration(
-                                            color: LiquidTokens.lightSaltMist,
-                                            borderRadius: BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            '继续阅读下一话：第 ${nextEp.index} 话 ${nextEp.name}'.trim(),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: LiquidTokens.lightInk,
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w600,
+                          ? InteractiveViewer(
+                              transformationController: _verticalTransformCtrl,
+                              minScale: 1.0,
+                              maxScale: 3.5,
+                              panEnabled: _verticalZoomed,
+                              child: Listener(
+                                onPointerDown: (_) => _suppressVerticalScrollSync = false,
+                                onPointerSignal: (_) => _suppressVerticalScrollSync = false,
+                                child: ListView.builder(
+                                  key: _verticalListKey,
+                                  controller: _scrollCtrl,
+                                  cacheExtent: 900,
+                                  physics: _verticalZoomed
+                                      ? const NeverScrollableScrollPhysics()
+                                      : const BouncingScrollPhysics(),
+                                  itemCount: _images.length + (nextEp != null ? 1 : 0),
+                                  itemBuilder: (ctx, idx) {
+                                    if (idx >= _images.length && nextEp != null) {
+                                      return Padding(
+                                        padding: const EdgeInsets.fromLTRB(24, 24, 24, 120),
+                                        child: LiquidSpringControl(
+                                          onTap: () => _switchChapter(nextEp),
+                                          child: Container(
+                                            height: 50,
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: LiquidTokens.lightSaltMist,
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              '继续阅读下一话：第 ${nextEp.index} 话 ${nextEp.name}'.trim(),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: LiquidTokens.lightInk,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w600,
+                                              ),
                                             ),
                                           ),
                                         ),
+                                      );
+                                    }
+                                    final item = _images[idx];
+                                    return _VerticalReaderItem(
+                                      index: idx,
+                                      onMount: (i, itemCtx) => _verticalItemContexts[i] = itemCtx,
+                                      onUnmount: (i, itemCtx) {
+                                        if (identical(_verticalItemContexts[i], itemCtx)) {
+                                          _verticalItemContexts.remove(i);
+                                        }
+                                      },
+                                      child: Padding(
+                                        padding: EdgeInsets.only(bottom: settings.readerPageGap.toDouble()),
+                                        child: _buildReaderPageImage(
+                                          key: ValueKey('${_photoId}_${item.index}'),
+                                          fit: BoxFit.fitWidth,
+                                          fallbackAspectRatio: _defaultVerticalAspectRatio,
+                                          knownAspectRatio: _pageAspectRatios[item.index],
+                                          onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
+                                          item: item,
+                                          listIndex: idx,
+                                          cacheWidth: verticalCacheWidth,
+                                        ),
                                       ),
                                     );
-                                  }
-                                  final item = _images[idx];
-                                  return _VerticalReaderItem(
-                                    index: idx,
-                                    onMount: (i, itemCtx) => _verticalItemContexts[i] = itemCtx,
-                                    onUnmount: (i, itemCtx) {
-                                      if (identical(_verticalItemContexts[i], itemCtx)) {
-                                        _verticalItemContexts.remove(i);
-                                      }
-                                    },
-                                    child: Padding(
-                                      padding: EdgeInsets.only(bottom: settings.readerPageGap.toDouble()),
-                                      child: _buildReaderPageImage(
-                                        key: ValueKey('${_photoId}_${item.index}'),
-                                        fit: BoxFit.fitWidth,
-                                        fallbackAspectRatio: _defaultVerticalAspectRatio,
-                                        knownAspectRatio: _pageAspectRatios[item.index],
-                                        onAspectRatio: (r) => _pageAspectRatios[item.index] = r,
-                                        item: item,
-                                        listIndex: idx,
-                                        cacheWidth: verticalCacheWidth,
-                                      ),
-                                    ),
-                                  );
-                                },
+                                  },
+                                ),
                               ),
                             )
                           : _mode == MobileReaderMode.doublePage
                               ? PageView.builder(
                                   key: ValueKey('pv_double_${_photoId}_${settings.doublePageRtl}_${settings.doublePageCoverOffset}'),
                                   controller: _pageCtrl,
+                                  physics: _pagedZoomed ? const NeverScrollableScrollPhysics() : null,
                                   reverse: settings.doublePageRtl,
                                   itemCount: doubleSpreads.length,
                                   onPageChanged: (spreadIdx) {
@@ -2155,9 +2216,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                   itemBuilder: (ctx, spreadIdx) {
                                     final indices = doubleSpreads[spreadIdx];
                                     final ordered = settings.doublePageRtl ? indices.reversed.toList() : indices;
-                                    return InteractiveViewer(
-                                      minScale: 1.0,
-                                      maxScale: 4.0,
+                                    return _ZoomableReaderSlot(
+                                      resetSignal: _pagedZoomResetSignal,
+                                      onZoomChanged: (z) {
+                                        if (z != _pagedZoomed && mounted) {
+                                          setState(() => _pagedZoomed = z);
+                                        }
+                                      },
                                       child: SizedBox.expand(
                                         child: Row(
                                           children: [
@@ -2180,14 +2245,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               : PageView.builder(
                                   key: ValueKey('pv_${_photoId}_${_mode.name}'),
                                   controller: _pageCtrl,
+                                  physics: _pagedZoomed ? const NeverScrollableScrollPhysics() : null,
                                   reverse: _mode == MobileReaderMode.singleRtl,
                                   itemCount: _images.length,
                                   onPageChanged: _onPageChanged,
                                   itemBuilder: (ctx, idx) {
                                     final item = _images[idx];
-                                    return InteractiveViewer(
-                                      minScale: 1.0,
-                                      maxScale: 4.0,
+                                    return _ZoomableReaderSlot(
+                                      resetSignal: _pagedZoomResetSignal,
+                                      onZoomChanged: (z) {
+                                        if (z != _pagedZoomed && mounted) {
+                                          setState(() => _pagedZoomed = z);
+                                        }
+                                      },
                                       child: SizedBox.expand(
                                         child: _buildReaderPageImage(
                                           key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
@@ -2794,6 +2864,93 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
         }
         return _buildImage(snap.data!);
       },
+    );
+  }
+}
+
+class _ZoomableReaderSlot extends StatefulWidget {
+  final ValueNotifier<int> resetSignal;
+  final ValueChanged<bool> onZoomChanged;
+  final Widget child;
+
+  const _ZoomableReaderSlot({
+    required this.resetSignal,
+    required this.onZoomChanged,
+    required this.child,
+  });
+
+  @override
+  State<_ZoomableReaderSlot> createState() => _ZoomableReaderSlotState();
+}
+
+class _ZoomableReaderSlotState extends State<_ZoomableReaderSlot> {
+  final TransformationController _ctrl = TransformationController();
+  bool _zoomed = false;
+  Offset? _doubleTapPos;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(_handleMatrixChanged);
+    widget.resetSignal.addListener(_handleReset);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ZoomableReaderSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.resetSignal != widget.resetSignal) {
+      oldWidget.resetSignal.removeListener(_handleReset);
+      widget.resetSignal.addListener(_handleReset);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.resetSignal.removeListener(_handleReset);
+    _ctrl.removeListener(_handleMatrixChanged);
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _handleReset() {
+    if (_ctrl.value != Matrix4.identity()) {
+      _ctrl.value = Matrix4.identity();
+    }
+  }
+
+  void _handleMatrixChanged() {
+    final nextZoomed = _ctrl.value.getMaxScaleOnAxis() > 1.05;
+    if (nextZoomed != _zoomed) {
+      _zoomed = nextZoomed;
+      widget.onZoomChanged(nextZoomed);
+    }
+  }
+
+  void _onDoubleTap(BoxConstraints constraints) {
+    if (_ctrl.value.getMaxScaleOnAxis() > 1.05) {
+      _ctrl.value = Matrix4.identity();
+      return;
+    }
+    final pos = _doubleTapPos ?? Offset(constraints.maxWidth / 2, constraints.maxHeight / 2);
+    final m = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
+    m.setTranslationRaw(-pos.dx, -pos.dy, 0.0);
+    _ctrl.value = m;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (ctx, constraints) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
+        onDoubleTap: () => _onDoubleTap(constraints),
+        child: InteractiveViewer(
+          transformationController: _ctrl,
+          minScale: 1.0,
+          maxScale: 4.0,
+          child: widget.child,
+        ),
+      ),
     );
   }
 }
