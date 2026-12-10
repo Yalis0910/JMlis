@@ -3,21 +3,23 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../core/network/pairing_uri.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/liquid_glass.dart';
 
 /// Full-screen QR code scanner for pairing with the JMlis LAN server.
-class QrScannerScreen extends StatefulWidget {
+class QrScannerScreen extends ConsumerStatefulWidget {
   const QrScannerScreen({super.key});
 
   @override
-  State<QrScannerScreen> createState() => _QrScannerScreenState();
+  ConsumerState<QrScannerScreen> createState() => _QrScannerScreenState();
 }
 
-class _QrScannerScreenState extends State<QrScannerScreen> {
+class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
   late final MobileScannerController _controller;
   bool _handled = false;
   bool _pickingImage = false;
@@ -79,7 +81,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       }
     }
     if (firstRaw != null) {
-      _showWarning('未识别到 JMlis 配对二维码，请对准 Web 设置页中的二维码');
+      _showWarning(ref.read(appI18nProvider).s.qrInvalid);
     }
   }
 
@@ -116,10 +118,10 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
           }
         }
       }
-      _showWarning('所选图片中未识别到有效的 JMlis 配对二维码');
+      _showWarning(ref.read(appI18nProvider).s.qrImageNotFound);
     } catch (_) {
       if (mounted) {
-        _showWarning('解析图片二维码失败，请直接对准二维码或使用手动粘贴');
+        _showWarning(ref.read(appI18nProvider).s.qrImageParseFailed);
       }
     } finally {
       if (mounted) {
@@ -129,17 +131,18 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
   }
 
   Widget _buildScannerError(BuildContext context, MobileScannerException error) {
+    final i18n = ref.watch(appI18nProvider);
     final isPermissionDenied = error.errorCode == MobileScannerErrorCode.permissionDenied;
     final isUnsupported = error.errorCode == MobileScannerErrorCode.unsupported;
     final title = isPermissionDenied
-        ? '未获得相机权限'
+        ? i18n.s.qrNoPermissionTitle
         : isUnsupported
-            ? '当前设备不支持相机扫码'
-            : '相机启动失败';
+            ? i18n.s.qrUnsupportedTitle
+            : i18n.s.qrFailedTitle;
     final detail = isPermissionDenied
-        ? '请在系统设置中允许 JMlis 访问相机，或点击下方从相册识别配对二维码。'
+        ? i18n.s.qrNoPermissionMsg
         : isUnsupported
-            ? '可以使用下方「从相册识别二维码」，或返回设置页手动粘贴配对串。'
+            ? i18n.s.qrUnsupportedMsg
             : (error.errorDetails?.message ?? error.errorCode.message);
 
     return ColoredBox(
@@ -231,9 +234,9 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                           ),
                         ),
                       ),
-                      const Text(
-                        '扫码配对',
-                        style: TextStyle(
+                      Text(
+                        ref.watch(appI18nProvider).s.qrTitle,
+                        style: const TextStyle(
                           color: CupertinoColors.white,
                           fontSize: 17,
                           fontWeight: FontWeight.w600,
@@ -272,7 +275,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                     borderRadius: 18,
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     child: Text(
-                      _statusMessage ?? '将镜头对准 Web「系统设置 → 手机 App 局域网配对」中的二维码',
+                      _statusMessage ?? ref.watch(appI18nProvider).s.qrHint,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: _statusMessage != null
@@ -306,7 +309,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                             ),
                           const SizedBox(width: 8),
                           Text(
-                            _pickingImage ? '正在识别图片...' : '从相册识别二维码',
+                            _pickingImage ? ref.watch(appI18nProvider).s.qrAnalyzing : ref.watch(appI18nProvider).s.qrPickFromAlbum,
                             style: const TextStyle(
                               color: CupertinoColors.white,
                               fontSize: 14,

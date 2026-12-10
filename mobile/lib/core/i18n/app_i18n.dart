@@ -1,0 +1,3024 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/repositories/hybrid_controller.dart';
+import '../../data/sources/comic_data_source.dart';
+import '../utils/opencc_converter.dart';
+
+class _OpenCcVersionNotifier extends StateNotifier<int> {
+  _OpenCcVersionNotifier() : super(OpenCcManager.instance.readyVersion.value) {
+    OpenCcManager.instance.readyVersion.addListener(_onReadyChanged);
+  }
+
+  void _onReadyChanged() {
+    state = OpenCcManager.instance.readyVersion.value;
+  }
+
+  @override
+  void dispose() {
+    OpenCcManager.instance.readyVersion.removeListener(_onReadyChanged);
+    super.dispose();
+  }
+}
+
+final _openCcVersionProvider = StateNotifierProvider<_OpenCcVersionNotifier, int>(
+  (_) => _OpenCcVersionNotifier(),
+);
+
+final appI18nProvider = Provider<AppI18n>((ref) {
+  final language = ref.watch(hybridControllerProvider.select((s) => s.settings.language));
+  final mode = ref.watch(hybridControllerProvider.select((s) => s.settings.remoteConversionMode));
+  final readyVersion = ref.watch(_openCcVersionProvider);
+  final convertRemote = switch (mode) {
+    RemoteConversionMode.auto => language == AppLanguage.zhHans,
+    RemoteConversionMode.always => true,
+    RemoteConversionMode.off => false,
+  };
+  return AppI18n(
+    language: language,
+    remoteConversionMode: mode,
+    convertRemote: convertRemote,
+    openCcVersion: readyVersion,
+  );
+});
+
+class AppI18n {
+  final AppLanguage language;
+  final RemoteConversionMode remoteConversionMode;
+  final bool convertRemote;
+  final int openCcVersion;
+
+  const AppI18n({
+    required this.language,
+    required this.remoteConversionMode,
+    required this.convertRemote,
+    required this.openCcVersion,
+  });
+
+  AppStrings get s => switch (language) {
+        AppLanguage.zhHans => _zhHans,
+        AppLanguage.zhHant => _zhHant,
+        AppLanguage.en => _en,
+      };
+
+  /// 按当前设置对 JM 服务端动态文本执行繁转简。
+  String td(String raw) {
+    if (!convertRemote || raw.isEmpty) return raw;
+    return OpenCcManager.instance.convert(raw);
+  }
+
+  String fmt(String template, Map<String, Object?> vars) {
+    var out = template;
+    vars.forEach((key, value) {
+      out = out.replaceAll('{$key}', '${value ?? ''}');
+    });
+    return out;
+  }
+
+  String categoryLabel(String value, String rawLabel) {
+    final map = switch (language) {
+      AppLanguage.zhHans => _catZhHans,
+      AppLanguage.zhHant => _catZhHant,
+      AppLanguage.en => _catEn,
+    };
+    return map[value] ?? td(rawLabel);
+  }
+
+  String subCategoryLabel(String slug, String rawName) {
+    final map = switch (language) {
+      AppLanguage.zhHans => _subCatZhHans,
+      AppLanguage.zhHant => _subCatZhHant,
+      AppLanguage.en => _subCatEn,
+    };
+    return map[slug] ?? td(rawName);
+  }
+
+  static const _catZhHans = <String, String>{
+    '0': '全部',
+    'doujin': '同人',
+    'single': '单行本',
+    'short': '短篇',
+    'hanman': '韩漫',
+    'meiman': '美漫',
+    'another': '其他',
+    'english_site': 'Eng',
+    'doujin_cosplay': 'Cosplay',
+  };
+
+  static const _catZhHant = <String, String>{
+    '0': '全部',
+    'doujin': '同人',
+    'single': '單行本',
+    'short': '短篇',
+    'hanman': '韓漫',
+    'meiman': '美漫',
+    'another': '其他',
+    'english_site': 'Eng',
+    'doujin_cosplay': 'Cosplay',
+  };
+
+  static const _catEn = <String, String>{
+    '0': 'All',
+    'doujin': 'Doujin',
+    'single': 'Tankobon',
+    'short': 'Short',
+    'hanman': 'Korean',
+    'meiman': 'Western',
+    'another': 'Other',
+    'english_site': 'Eng',
+    'doujin_cosplay': 'Cosplay',
+  };
+
+  static const _subCatZhHans = <String, String>{
+    'chinese': '汉化',
+    'japanese': '日语',
+    'CG': 'CG',
+    'no_mosaic': '去码',
+    'coloring': '上色',
+    'youth': '青年',
+    'other': '其他',
+    '3d': '3D',
+    'cosplay': 'Cosplay',
+  };
+
+  static const _subCatZhHant = <String, String>{
+    'chinese': '漢化',
+    'japanese': '日語',
+    'CG': 'CG',
+    'no_mosaic': '去碼',
+    'coloring': '上色',
+    'youth': '青年',
+    'other': '其他',
+    '3d': '3D',
+    'cosplay': 'Cosplay',
+  };
+
+  static const _subCatEn = <String, String>{
+    'chinese': 'Chinese',
+    'japanese': 'Japanese',
+    'CG': 'CG',
+    'no_mosaic': 'Uncensored',
+    'coloring': 'Colored',
+    'youth': 'Seinen',
+    'other': 'Other',
+    '3d': '3D',
+    'cosplay': 'Cosplay',
+  };
+}
+
+class AppStrings {
+  final String tabHome;
+  final String tabExplore;
+  final String tabLibrary;
+  final String tabSettings;
+
+  // Common
+  final String ok;
+  final String cancel;
+  final String close;
+  final String done;
+  final String save;
+  final String create;
+  final String delete;
+  final String retry;
+  final String reload;
+  final String clearAll;
+  final String add;
+  final String back;
+  final String selectPlaceholder;
+  final String prevPage;
+  final String nextPage;
+  final String jump;
+  final String pageNumberTpl;
+  final String loadFailedTpl;
+  final String featuredComic;
+  final String anonymousReader;
+  final String anonymous;
+  final String spoiler;
+  final String emptyComment;
+  final String viewAlbumTpl;
+  final String reply;
+  final String previewCover;
+  final String blurCover;
+  final String resume;
+  final String login;
+  final String loginSheetTitle;
+  final String loginChannelLan;
+  final String loginChannelDirect;
+  final String loginChannelTpl;
+  final String usernameOrEmail;
+  final String password;
+  final String enterCredentials;
+
+  // Home
+  final String modeLan;
+  final String modeDirect;
+  final String homeTitle;
+  final String homeFeaturedTpl;
+  final String homeSubtitle;
+  final String homeSearchHint;
+  final String continueReading;
+  final String pageShortTpl;
+  final String viewMore;
+  final String sectionSwipeHintTpl;
+  final String latestUpdates;
+
+  // Section list
+  final String fallbackCategoryTitle;
+  final String totalWorksTpl;
+  final String noMoreOnPage;
+  final String emptyCategory;
+
+  // Explore
+  final String exploreTitle;
+  final String exploreTabRanking;
+  final String exploreTabFilter;
+  final String exploreTabWeek;
+  final String exploreTabForum;
+  final String rankDay;
+  final String rankWeek;
+  final String rankMonth;
+  final String rankAll;
+  final String rankLikes;
+  final String rankLatest;
+  final String searchTypeAll;
+  final String searchTypeAuthor;
+  final String searchTypeTag;
+  final String searchTypeWork;
+  final String searchTypeActor;
+  final String timeAll;
+  final String timeToday;
+  final String timeWeek;
+  final String timeMonth;
+  final String orderMostViewed;
+  final String orderMostLiked;
+  final String orderLatest;
+  final String orderPages;
+  final String orderRating;
+  final String orderComments;
+  final String orderViewShort;
+  final String orderLikeShort;
+  final String exploreSearchHint;
+  final String directAlbumJumpTpl;
+  final String missingAlbumBannerTpl;
+  final String allSubCategories;
+  final String directFilterTip;
+  final String selectWeekIssue;
+  final String weekIssueTpl;
+
+  // Detail
+  final String chooseCloudFolder;
+  final String defaultCloudFolder;
+  final String manageCloudFav;
+  final String moveToOtherCloudFolder;
+  final String removeFav;
+  final String chooseTargetCloudFolder;
+  final String favOpFailed;
+  final String chooseOfflineFolderTitle;
+  final String chooseOfflineFolderHint;
+  final String uncategorizedDefault;
+  final String uncategorized;
+  final String queuedTitle;
+  final String alreadyQueuedTitle;
+  final String queuedBodyTpl;
+  final String alreadyQueuedBody;
+  final String serverDlCreated;
+  final String serverDlCreatedBodyTpl;
+  final String serverDlStartedBody;
+  final String serverDlCreateFailed;
+  final String newShelfTitle;
+  final String enterShelfName;
+  final String createAndJoin;
+  final String renameFolder;
+  final String deleteFolder;
+  final String renameShelfTitle;
+  final String enterNewName;
+  final String addToLocalShelf;
+  final String newPlus;
+  final String noShelvesHint;
+  final String worksCountTpl;
+  final String readShelvesFailed;
+  final String selectCacheChapterTitle;
+  final String chapterLabelTpl;
+  final String dlComicTitle;
+  final String dlStatusActiveTpl;
+  final String dlStatusPausedTpl;
+  final String dlStatusWithServer;
+  final String dlStatusDirect;
+  final String pausePhoneDl;
+  final String resumePhoneDlTpl;
+  final String cancelIncompleteDl;
+  final String downloadToPhone;
+  final String downloadFirstChTpl;
+  final String selectChaptersToPhone;
+  final String downloadAllToPhoneTpl;
+  final String dlServerFolder;
+  final String dlServerZip;
+  final String dlServerPdf;
+  final String dlServerLongImg;
+  final String directCommentUnsupported;
+  final String directCommentUnsupportedMsg;
+  final String gotIt;
+  final String replyToTpl;
+  final String postCommentTitle;
+  final String commentPlaceholder;
+  final String containsSpoiler;
+  final String send;
+  final String trackOpFailed;
+  final String tracking;
+  final String track;
+  final String viewsCountTpl;
+  final String likesCountTpl;
+  final String pagesUnitTpl;
+  final String pubDateTpl;
+  final String authorBadgeTpl;
+  final String workBadgeTpl;
+  final String actorBadgeTpl;
+  final String introTitle;
+  final String noIntro;
+  final String singleChapterMetaTpl;
+  final String multiChapterMetaTpl;
+  final String pubTimeTpl;
+  final String updateTimeTpl;
+  final String relatedComics;
+  final String singleChapterCountTpl;
+  final String totalChaptersTpl;
+  final String viewAll;
+  final String reverseOrder;
+  final String forwardOrder;
+  final String noChapters;
+  final String pagesProgressTpl;
+  final String downloading;
+  final String queued;
+  final String paused;
+  final String failed;
+  final String offlineCached;
+  final String singleChapterPageMetaTpl;
+  final String lastRead;
+  final String collapseChapters;
+  final String viewAllChaptersTpl;
+  final String allCommentsTpl;
+  final String writeComment;
+  final String noComments;
+  final String downloadBtn;
+  final String chaptersDoneBatchTpl;
+  final String tabIntro;
+  final String tabChaptersTpl;
+  final String tabCommentsTpl;
+  final String continueReadingPageTpl;
+  final String startReadingPagesTpl;
+  final String startReading;
+  final String favorited;
+  final String favorite;
+
+  // Library
+  final String libraryTitle;
+  final String libTabFav;
+  final String libTabShelves;
+  final String libTabTrackedCountTpl;
+  final String libTabTracked;
+  final String libTabBookmarks;
+  final String libTabHistory;
+  final String libTabLanLib;
+  final String libTabDownloads;
+  final String newOfflineFolderTitle;
+  final String enterFolderName;
+  final String deleteOfflineFolderTitle;
+  final String deleteOfflineFolderMsgTpl;
+  final String moveToFolderTitle;
+  final String deleteLocalShelfTitle;
+  final String deleteLocalShelfMsgTpl;
+  final String chooseOfflineFolderShort;
+  final String highSpeedCacheStarted;
+  final String alreadyInOfflineQueue;
+  final String highSpeedCacheMsgTpl;
+  final String alreadyInQueueMsg;
+  final String cacheFailed;
+  final String localPdfAlertMsg;
+  final String lanActionMetaTpl;
+  final String cacheToPhoneHighSpeed;
+  final String viewOnlineDetail;
+  final String readNowSingleTpl;
+  final String readChapterIdxTpl;
+  final String readChapterNameTpl;
+  final String favLoginTitle;
+  final String favLoginDesc;
+  final String loginNow;
+  final String favOrderTime;
+  final String favOrderUpdate;
+  final String favLoadFailedTpl;
+  final String favEmpty;
+  final String clearAllHistoryTitle;
+  final String clearAllHistoryMsg;
+  final String clear;
+  final String emptyHistory;
+  final String recentHistoryCountTpl;
+  final String historyLocalPrefix;
+  final String historyProgressTpl;
+  final String updateCheckDone;
+  final String updateCheckFoundTpl;
+  final String updateCheckNoneTpl;
+  final String checkFailed;
+  final String emptyTrackedHint;
+  final String trackedCountTpl;
+  final String checking;
+  final String checkAllUpdates;
+  final String trackedChapterCountTpl;
+  final String editBookmarkNoteTitle;
+  final String bookmarkNotePlaceholder;
+  final String emptyBookmarksHint;
+  final String bookmarkPageTpl;
+  final String notePrefixTpl;
+  final String filePickerError;
+  final String preparingImportTpl;
+  final String importingLocalComics;
+  final String unsupportedArchiveErrTpl;
+  final String cannotGetLocalPathErr;
+  final String importSummarySuccessTpl;
+  final String importSummaryFailedTpl;
+  final String importDone;
+  final String importFailed;
+  final String importPartial;
+  final String exportTitleTpl;
+  final String exportDesc;
+  final String shareCbz;
+  final String shareZip;
+  final String saveCbz;
+  final String saveZip;
+  final String packingArchive;
+  final String saveArchiveDialogTitle;
+  final String exportSuccess;
+  final String exportSavedTpl;
+  final String exportFailed;
+  final String offlineChaptersPagesTpl;
+  final String folderLabelTpl;
+  final String moveFolder;
+  final String exportArchive;
+  final String onlineDetail;
+  final String continueOfflinePageTpl;
+  final String startOfflineReading;
+  final String dlTasksCountTpl;
+  final String cachedChaptersCountTpl;
+  final String chaptersDownloadingHint;
+  final String chapterPagesTapHintTpl;
+  final String deleteWholeOfflineTitle;
+  final String deleteWholeOfflineMsgTpl;
+  final String deleteWholeOfflineBtn;
+  final String downloadedBadgeQueueTpl;
+  final String downloadedBadgeTpl;
+  final String shelfItemsTab;
+  final String shelfItemsDesc;
+  final String shelfDownloadedDesc;
+  final String noShelvesRightTopHint;
+  final String emptyShelfHint;
+  final String downloadedChip;
+  final String allCountTpl;
+  final String uncategorizedCountTpl;
+  final String orderRecentCached;
+  final String orderByTitle;
+  final String importZipCbz;
+  final String dlQueueHeaderTpl;
+  final String clearFinished;
+  final String emptyDownloadedAllHint;
+  final String emptyDownloadedFolderHint;
+  final String lanLibEmpty;
+  final String scanServerDir;
+  final String lanSearchHint;
+  final String formatAll;
+  final String formatFolder;
+  final String formatZip;
+  final String sortLatestScan;
+  final String sortBySize;
+  final String sortByPages;
+  final String sortByTitle;
+  final String lanLibNoMatch;
+  final String serverDlQueueEmpty;
+  final String serverDlMetaTpl;
+  final String taskStatusRunningTpl;
+  final String taskFetchingChapter;
+  final String taskQueuedWaiting;
+  final String taskPausedTpl;
+  final String taskFailedTpl;
+  final String taskCompleted;
+  final String taskCancelled;
+  final String pause;
+  final String resumeAction;
+  final String badgePreparing;
+  final String badgeDownloadingTpl;
+  final String badgeFailed;
+  final String badgePaused;
+  final String badgeChaptersPagesTpl;
+
+  // Reader
+  final String readerNoImagesErr;
+  final String readerAutoPaused;
+  final String readerAutoScrollOn;
+  final String readerAutoFlipOn;
+  final String readerModeVerticalBanner;
+  final String readerModeLtrBanner;
+  final String readerModeRtlBanner;
+  final String readerModeDoubleBanner;
+  final String readerFirstPageWithPrev;
+  final String readerFirstPage;
+  final String readerLastPageWithNext;
+  final String readerLastPage;
+  final String readerThumbsTitleTpl;
+  final String readerChaptersTitleTpl;
+  final String readerCurrent;
+  final String readerBookmarksTitleTpl;
+  final String readerBookmarkNoteHintTpl;
+  final String readerBookmarkUpdated;
+  final String readerBookmarkSavedTpl;
+  final String readerUpdate;
+  final String readerEmptyBookmarks;
+  final String readerSettingsTitle;
+  final String readerBackdrop;
+  final String readerBgObsidian;
+  final String readerBgBlack;
+  final String readerBgPaper;
+  final String readerDoubleRtl;
+  final String readerDoubleCoverOffset;
+  final String readerPageGapTpl;
+  final String readerAutoSpeedTpl;
+  final String readerAutoSpeedSub;
+  final String readerViewBookmarks;
+  final String readerBookmarksCountUnitTpl;
+  final String readerPreloadCount;
+  final String readerPreloadSub;
+  final String readerLoadFailed;
+  final String readerNextChapterBarTpl;
+  final String readerNextChapterRtlTpl;
+  final String readerNextChapterLtrTpl;
+  final String readerBookmarkToggleRemoved;
+  final String readerBookmarkToggleSavedTpl;
+  final String readerPrevChapterBtn;
+  final String readerTocBtnTpl;
+  final String readerNextChapterBtn;
+  final String readerModeVertical;
+  final String readerModeLtr;
+  final String readerModeRtl;
+  final String readerModeDouble;
+  final String readerImageRetry;
+
+  // Settings
+  final String settingsTitle;
+  final String checkinAlreadyTitle;
+  final String checkinSuccessTitle;
+  final String checkinFailedTitle;
+  final String pinRequiredTitle;
+  final String enterPinUnlock;
+  final String pairingSuccessTitle;
+  final String connSuccessTitle;
+  final String configImportedTitle;
+  final String probeResultTitle;
+  final String currentEffectiveAddrTpl;
+  final String enterLanPinTitle;
+  final String lanPinPromptTpl;
+  final String enterPinPlaceholder;
+  final String unlockAndConnect;
+  final String unlockFailedTitle;
+  final String pairingConnFailedTitle;
+  final String pairingConnFailedMsgTpl;
+  final String replaceWithImported;
+  final String keepOriginalAddr;
+  final String importPairingTitle;
+  final String importPairingPlaceholder;
+  final String importAndConnect;
+  final String invalidFormatTitle;
+  final String invalidPairingMsg;
+  final String alreadyLatestTitle;
+  final String alreadyLatestMsgTpl;
+  final String checkUpdateFailedTitle;
+  final String cannotOpenBrowserTitle;
+  final String manualVisitRepoTpl;
+  final String statusProbing;
+  final String statusLanCompactMsTpl;
+  final String statusLanCompact;
+  final String statusLanFullMsTpl;
+  final String statusLanFull;
+  final String statusNeedPin;
+  final String statusLanUnreachable;
+  final String statusDirectCompact;
+  final String statusDirectFull;
+  final String coinLabelTpl;
+  final String channelLanSync;
+  final String channelDirectSession;
+  final String checkingIn;
+  final String dailyCheckin;
+  final String dailyCalendar;
+  final String logout;
+  final String notLoggedInTitle;
+  final String notLoggedInDesc;
+  final String sectionHybridMode;
+  final String prefAuto;
+  final String prefLanOnly;
+  final String prefDirectOnly;
+  final String lanConnectedDesc;
+  final String lanPinDesc;
+  final String lanUnreachableDesc;
+  final String directPinDesc;
+  final String directDesc;
+  final String sectionLanAddress;
+  final String connectedLatencyTpl;
+  final String connectedNoLatency;
+  final String addressLabel;
+  final String tokenLabel;
+  final String tokenPlaceholder;
+  final String probingConnection;
+  final String saveAndProbe;
+  final String scanPairingQr;
+  final String scanPairingQrSub;
+  final String pastePairingUri;
+  final String pastePairingUriSub;
+  final String sectionAppProxy;
+  final String enableAppProxy;
+  final String proxyOnSubTpl;
+  final String proxyReadyOffSub;
+  final String proxyIncompleteSub;
+  final String incompleteConfigTitle;
+  final String incompleteProxyMsg;
+  final String proxyAddressLabel;
+  final String usernameLabel;
+  final String optionalNoAuth;
+  final String passwordLabel;
+  final String optionalAutoEscape;
+  final String testingProxy;
+  final String testProxyConn;
+  final String cannotTestTitle;
+  final String cannotTestProxyMsg;
+  final String testPassTitle;
+  final String testFailTitle;
+  final String saveProxyConfig;
+  final String invalidProxyTitle;
+  final String invalidProxyMsg;
+  final String proxySavedTitle;
+  final String proxySavedOnMsgTpl;
+  final String proxySavedOffMsg;
+  final String proxyFooterNote;
+  final String sectionBlockedTags;
+  final String blockedTagsPlaceholder;
+  final String blockedTagsEmpty;
+  final String sectionAppearanceAndAbout;
+  final String settingsTabAccount;
+  final String settingsTabAppearance;
+  final String settingsTabLan;
+  final String settingsTabProxy;
+  final String sectionUpdatesAndAbout;
+  final String sectionInterfaceSettings;
+  final String sectionReaderDefaults;
+  final String languageTitle;
+  final String langZhHans;
+  final String langZhHant;
+  final String langEn;
+  final String remoteConvTitle;
+  final String remoteConvSub;
+  final String remoteConvAuto;
+  final String remoteConvAlways;
+  final String remoteConvOff;
+  final String themeTitle;
+  final String themeSystem;
+  final String themeLight;
+  final String themeDark;
+  final String coverPrivacyTitle;
+  final String coverPrivacySub;
+  final String coverShow;
+  final String coverBlur;
+  final String coverHide;
+  final String gridColumnsTitle;
+  final String gridColumnsSub;
+  final String gridColumnsAuto;
+  final String gridColumns2;
+  final String gridColumns3;
+  final String gridColumns4;
+  final String defaultReaderModeTitle;
+  final String readerPreloadTitle;
+  final String readerPreloadSub;
+  final String autoCheckUpdatesTitle;
+  final String autoCheckUpdatesSub;
+  final String checkAppUpdateTitle;
+  final String checkingUpdatesSub;
+  final String newVersionFoundSubTpl;
+  final String checkUpdateIdleSub;
+  final String newVersionBadge;
+  final String aboutSubtitleTpl;
+  final String starBtn;
+  final String dailyCalendarFallback;
+  final String dailyStreakTpl;
+  final String dailyProgressTpl;
+  final String daily3DaysTpl;
+  final String daily7DaysTpl;
+  final String dailyBonusChar;
+  final String dailyCheckedToday;
+  final String dailyCheckinNow;
+
+  // QR Scanner & Update Sheet
+  final String qrTitle;
+  final String qrHint;
+  final String qrInvalid;
+  final String qrImageNotFound;
+  final String qrImageParseFailed;
+  final String qrNoPermissionTitle;
+  final String qrUnsupportedTitle;
+  final String qrFailedTitle;
+  final String qrNoPermissionMsg;
+  final String qrUnsupportedMsg;
+  final String qrAnalyzing;
+  final String qrPickFromAlbum;
+  final String updateCachedReady;
+  final String updatePartialKeptTpl;
+  final String updateResuming;
+  final String updateDownloadingFromGh;
+  final String updateContinueDownload;
+  final String updateRetryWaitTpl;
+  final String updateDownloadedOpening;
+  final String updateFailedKeptTpl;
+  final String updateCopiedLink;
+  final String updateFoundTitleTpl;
+  final String updateVersionMetaTpl;
+  final String updatePublishedAtTpl;
+  final String updateEmptyBody;
+  final String updateProgressPctTpl;
+  final String updateProgress;
+  final String updateKeptPctTpl;
+  final String updateKeptProgress;
+  final String updateCancelDownload;
+  final String updateOpeningInstaller;
+  final String updateInstallNow;
+  final String updateResumePctTpl;
+  final String updateResume;
+  final String updateDownloadAndInstall;
+  final String updateGoGithub;
+  final String updateOpenInBrowser;
+  final String updateIgnoreVersion;
+
+  const AppStrings({
+    required this.tabHome,
+    required this.tabExplore,
+    required this.tabLibrary,
+    required this.tabSettings,
+    required this.ok,
+    required this.cancel,
+    required this.close,
+    required this.done,
+    required this.save,
+    required this.create,
+    required this.delete,
+    required this.retry,
+    required this.reload,
+    required this.clearAll,
+    required this.add,
+    required this.back,
+    required this.selectPlaceholder,
+    required this.prevPage,
+    required this.nextPage,
+    required this.jump,
+    required this.pageNumberTpl,
+    required this.loadFailedTpl,
+    required this.featuredComic,
+    required this.anonymousReader,
+    required this.anonymous,
+    required this.spoiler,
+    required this.emptyComment,
+    required this.viewAlbumTpl,
+    required this.reply,
+    required this.previewCover,
+    required this.blurCover,
+    required this.resume,
+    required this.login,
+    required this.loginSheetTitle,
+    required this.loginChannelLan,
+    required this.loginChannelDirect,
+    required this.loginChannelTpl,
+    required this.usernameOrEmail,
+    required this.password,
+    required this.enterCredentials,
+    required this.modeLan,
+    required this.modeDirect,
+    required this.homeTitle,
+    required this.homeFeaturedTpl,
+    required this.homeSubtitle,
+    required this.homeSearchHint,
+    required this.continueReading,
+    required this.pageShortTpl,
+    required this.viewMore,
+    required this.sectionSwipeHintTpl,
+    required this.latestUpdates,
+    required this.fallbackCategoryTitle,
+    required this.totalWorksTpl,
+    required this.noMoreOnPage,
+    required this.emptyCategory,
+    required this.exploreTitle,
+    required this.exploreTabRanking,
+    required this.exploreTabFilter,
+    required this.exploreTabWeek,
+    required this.exploreTabForum,
+    required this.rankDay,
+    required this.rankWeek,
+    required this.rankMonth,
+    required this.rankAll,
+    required this.rankLikes,
+    required this.rankLatest,
+    required this.searchTypeAll,
+    required this.searchTypeAuthor,
+    required this.searchTypeTag,
+    required this.searchTypeWork,
+    required this.searchTypeActor,
+    required this.timeAll,
+    required this.timeToday,
+    required this.timeWeek,
+    required this.timeMonth,
+    required this.orderMostViewed,
+    required this.orderMostLiked,
+    required this.orderLatest,
+    required this.orderPages,
+    required this.orderRating,
+    required this.orderComments,
+    required this.orderViewShort,
+    required this.orderLikeShort,
+    required this.exploreSearchHint,
+    required this.directAlbumJumpTpl,
+    required this.missingAlbumBannerTpl,
+    required this.allSubCategories,
+    required this.directFilterTip,
+    required this.selectWeekIssue,
+    required this.weekIssueTpl,
+    required this.chooseCloudFolder,
+    required this.defaultCloudFolder,
+    required this.manageCloudFav,
+    required this.moveToOtherCloudFolder,
+    required this.removeFav,
+    required this.chooseTargetCloudFolder,
+    required this.favOpFailed,
+    required this.chooseOfflineFolderTitle,
+    required this.chooseOfflineFolderHint,
+    required this.uncategorizedDefault,
+    required this.uncategorized,
+    required this.queuedTitle,
+    required this.alreadyQueuedTitle,
+    required this.queuedBodyTpl,
+    required this.alreadyQueuedBody,
+    required this.serverDlCreated,
+    required this.serverDlCreatedBodyTpl,
+    required this.serverDlStartedBody,
+    required this.serverDlCreateFailed,
+    required this.newShelfTitle,
+    required this.enterShelfName,
+    required this.createAndJoin,
+    required this.renameFolder,
+    required this.deleteFolder,
+    required this.renameShelfTitle,
+    required this.enterNewName,
+    required this.addToLocalShelf,
+    required this.newPlus,
+    required this.noShelvesHint,
+    required this.worksCountTpl,
+    required this.readShelvesFailed,
+    required this.selectCacheChapterTitle,
+    required this.chapterLabelTpl,
+    required this.dlComicTitle,
+    required this.dlStatusActiveTpl,
+    required this.dlStatusPausedTpl,
+    required this.dlStatusWithServer,
+    required this.dlStatusDirect,
+    required this.pausePhoneDl,
+    required this.resumePhoneDlTpl,
+    required this.cancelIncompleteDl,
+    required this.downloadToPhone,
+    required this.downloadFirstChTpl,
+    required this.selectChaptersToPhone,
+    required this.downloadAllToPhoneTpl,
+    required this.dlServerFolder,
+    required this.dlServerZip,
+    required this.dlServerPdf,
+    required this.dlServerLongImg,
+    required this.directCommentUnsupported,
+    required this.directCommentUnsupportedMsg,
+    required this.gotIt,
+    required this.replyToTpl,
+    required this.postCommentTitle,
+    required this.commentPlaceholder,
+    required this.containsSpoiler,
+    required this.send,
+    required this.trackOpFailed,
+    required this.tracking,
+    required this.track,
+    required this.viewsCountTpl,
+    required this.likesCountTpl,
+    required this.pagesUnitTpl,
+    required this.pubDateTpl,
+    required this.authorBadgeTpl,
+    required this.workBadgeTpl,
+    required this.actorBadgeTpl,
+    required this.introTitle,
+    required this.noIntro,
+    required this.singleChapterMetaTpl,
+    required this.multiChapterMetaTpl,
+    required this.pubTimeTpl,
+    required this.updateTimeTpl,
+    required this.relatedComics,
+    required this.singleChapterCountTpl,
+    required this.totalChaptersTpl,
+    required this.viewAll,
+    required this.reverseOrder,
+    required this.forwardOrder,
+    required this.noChapters,
+    required this.pagesProgressTpl,
+    required this.downloading,
+    required this.queued,
+    required this.paused,
+    required this.failed,
+    required this.offlineCached,
+    required this.singleChapterPageMetaTpl,
+    required this.lastRead,
+    required this.collapseChapters,
+    required this.viewAllChaptersTpl,
+    required this.allCommentsTpl,
+    required this.writeComment,
+    required this.noComments,
+    required this.downloadBtn,
+    required this.chaptersDoneBatchTpl,
+    required this.tabIntro,
+    required this.tabChaptersTpl,
+    required this.tabCommentsTpl,
+    required this.continueReadingPageTpl,
+    required this.startReadingPagesTpl,
+    required this.startReading,
+    required this.favorited,
+    required this.favorite,
+    required this.libraryTitle,
+    required this.libTabFav,
+    required this.libTabShelves,
+    required this.libTabTrackedCountTpl,
+    required this.libTabTracked,
+    required this.libTabBookmarks,
+    required this.libTabHistory,
+    required this.libTabLanLib,
+    required this.libTabDownloads,
+    required this.newOfflineFolderTitle,
+    required this.enterFolderName,
+    required this.deleteOfflineFolderTitle,
+    required this.deleteOfflineFolderMsgTpl,
+    required this.moveToFolderTitle,
+    required this.deleteLocalShelfTitle,
+    required this.deleteLocalShelfMsgTpl,
+    required this.chooseOfflineFolderShort,
+    required this.highSpeedCacheStarted,
+    required this.alreadyInOfflineQueue,
+    required this.highSpeedCacheMsgTpl,
+    required this.alreadyInQueueMsg,
+    required this.cacheFailed,
+    required this.localPdfAlertMsg,
+    required this.lanActionMetaTpl,
+    required this.cacheToPhoneHighSpeed,
+    required this.viewOnlineDetail,
+    required this.readNowSingleTpl,
+    required this.readChapterIdxTpl,
+    required this.readChapterNameTpl,
+    required this.favLoginTitle,
+    required this.favLoginDesc,
+    required this.loginNow,
+    required this.favOrderTime,
+    required this.favOrderUpdate,
+    required this.favLoadFailedTpl,
+    required this.favEmpty,
+    required this.clearAllHistoryTitle,
+    required this.clearAllHistoryMsg,
+    required this.clear,
+    required this.emptyHistory,
+    required this.recentHistoryCountTpl,
+    required this.historyLocalPrefix,
+    required this.historyProgressTpl,
+    required this.updateCheckDone,
+    required this.updateCheckFoundTpl,
+    required this.updateCheckNoneTpl,
+    required this.checkFailed,
+    required this.emptyTrackedHint,
+    required this.trackedCountTpl,
+    required this.checking,
+    required this.checkAllUpdates,
+    required this.trackedChapterCountTpl,
+    required this.editBookmarkNoteTitle,
+    required this.bookmarkNotePlaceholder,
+    required this.emptyBookmarksHint,
+    required this.bookmarkPageTpl,
+    required this.notePrefixTpl,
+    required this.filePickerError,
+    required this.preparingImportTpl,
+    required this.importingLocalComics,
+    required this.unsupportedArchiveErrTpl,
+    required this.cannotGetLocalPathErr,
+    required this.importSummarySuccessTpl,
+    required this.importSummaryFailedTpl,
+    required this.importDone,
+    required this.importFailed,
+    required this.importPartial,
+    required this.exportTitleTpl,
+    required this.exportDesc,
+    required this.shareCbz,
+    required this.shareZip,
+    required this.saveCbz,
+    required this.saveZip,
+    required this.packingArchive,
+    required this.saveArchiveDialogTitle,
+    required this.exportSuccess,
+    required this.exportSavedTpl,
+    required this.exportFailed,
+    required this.offlineChaptersPagesTpl,
+    required this.folderLabelTpl,
+    required this.moveFolder,
+    required this.exportArchive,
+    required this.onlineDetail,
+    required this.continueOfflinePageTpl,
+    required this.startOfflineReading,
+    required this.dlTasksCountTpl,
+    required this.cachedChaptersCountTpl,
+    required this.chaptersDownloadingHint,
+    required this.chapterPagesTapHintTpl,
+    required this.deleteWholeOfflineTitle,
+    required this.deleteWholeOfflineMsgTpl,
+    required this.deleteWholeOfflineBtn,
+    required this.downloadedBadgeQueueTpl,
+    required this.downloadedBadgeTpl,
+    required this.shelfItemsTab,
+    required this.shelfItemsDesc,
+    required this.shelfDownloadedDesc,
+    required this.noShelvesRightTopHint,
+    required this.emptyShelfHint,
+    required this.downloadedChip,
+    required this.allCountTpl,
+    required this.uncategorizedCountTpl,
+    required this.orderRecentCached,
+    required this.orderByTitle,
+    required this.importZipCbz,
+    required this.dlQueueHeaderTpl,
+    required this.clearFinished,
+    required this.emptyDownloadedAllHint,
+    required this.emptyDownloadedFolderHint,
+    required this.lanLibEmpty,
+    required this.scanServerDir,
+    required this.lanSearchHint,
+    required this.formatAll,
+    required this.formatFolder,
+    required this.formatZip,
+    required this.sortLatestScan,
+    required this.sortBySize,
+    required this.sortByPages,
+    required this.sortByTitle,
+    required this.lanLibNoMatch,
+    required this.serverDlQueueEmpty,
+    required this.serverDlMetaTpl,
+    required this.taskStatusRunningTpl,
+    required this.taskFetchingChapter,
+    required this.taskQueuedWaiting,
+    required this.taskPausedTpl,
+    required this.taskFailedTpl,
+    required this.taskCompleted,
+    required this.taskCancelled,
+    required this.pause,
+    required this.resumeAction,
+    required this.badgePreparing,
+    required this.badgeDownloadingTpl,
+    required this.badgeFailed,
+    required this.badgePaused,
+    required this.badgeChaptersPagesTpl,
+    required this.readerNoImagesErr,
+    required this.readerAutoPaused,
+    required this.readerAutoScrollOn,
+    required this.readerAutoFlipOn,
+    required this.readerModeVerticalBanner,
+    required this.readerModeLtrBanner,
+    required this.readerModeRtlBanner,
+    required this.readerModeDoubleBanner,
+    required this.readerFirstPageWithPrev,
+    required this.readerFirstPage,
+    required this.readerLastPageWithNext,
+    required this.readerLastPage,
+    required this.readerThumbsTitleTpl,
+    required this.readerChaptersTitleTpl,
+    required this.readerCurrent,
+    required this.readerBookmarksTitleTpl,
+    required this.readerBookmarkNoteHintTpl,
+    required this.readerBookmarkUpdated,
+    required this.readerBookmarkSavedTpl,
+    required this.readerUpdate,
+    required this.readerEmptyBookmarks,
+    required this.readerSettingsTitle,
+    required this.readerBackdrop,
+    required this.readerBgObsidian,
+    required this.readerBgBlack,
+    required this.readerBgPaper,
+    required this.readerDoubleRtl,
+    required this.readerDoubleCoverOffset,
+    required this.readerPageGapTpl,
+    required this.readerAutoSpeedTpl,
+    required this.readerAutoSpeedSub,
+    required this.readerViewBookmarks,
+    required this.readerBookmarksCountUnitTpl,
+    required this.readerPreloadCount,
+    required this.readerPreloadSub,
+    required this.readerLoadFailed,
+    required this.readerNextChapterBarTpl,
+    required this.readerNextChapterRtlTpl,
+    required this.readerNextChapterLtrTpl,
+    required this.readerBookmarkToggleRemoved,
+    required this.readerBookmarkToggleSavedTpl,
+    required this.readerPrevChapterBtn,
+    required this.readerTocBtnTpl,
+    required this.readerNextChapterBtn,
+    required this.readerModeVertical,
+    required this.readerModeLtr,
+    required this.readerModeRtl,
+    required this.readerModeDouble,
+    required this.readerImageRetry,
+    required this.settingsTitle,
+    required this.checkinAlreadyTitle,
+    required this.checkinSuccessTitle,
+    required this.checkinFailedTitle,
+    required this.pinRequiredTitle,
+    required this.enterPinUnlock,
+    required this.pairingSuccessTitle,
+    required this.connSuccessTitle,
+    required this.configImportedTitle,
+    required this.probeResultTitle,
+    required this.currentEffectiveAddrTpl,
+    required this.enterLanPinTitle,
+    required this.lanPinPromptTpl,
+    required this.enterPinPlaceholder,
+    required this.unlockAndConnect,
+    required this.unlockFailedTitle,
+    required this.pairingConnFailedTitle,
+    required this.pairingConnFailedMsgTpl,
+    required this.replaceWithImported,
+    required this.keepOriginalAddr,
+    required this.importPairingTitle,
+    required this.importPairingPlaceholder,
+    required this.importAndConnect,
+    required this.invalidFormatTitle,
+    required this.invalidPairingMsg,
+    required this.alreadyLatestTitle,
+    required this.alreadyLatestMsgTpl,
+    required this.checkUpdateFailedTitle,
+    required this.cannotOpenBrowserTitle,
+    required this.manualVisitRepoTpl,
+    required this.statusProbing,
+    required this.statusLanCompactMsTpl,
+    required this.statusLanCompact,
+    required this.statusLanFullMsTpl,
+    required this.statusLanFull,
+    required this.statusNeedPin,
+    required this.statusLanUnreachable,
+    required this.statusDirectCompact,
+    required this.statusDirectFull,
+    required this.coinLabelTpl,
+    required this.channelLanSync,
+    required this.channelDirectSession,
+    required this.checkingIn,
+    required this.dailyCheckin,
+    required this.dailyCalendar,
+    required this.logout,
+    required this.notLoggedInTitle,
+    required this.notLoggedInDesc,
+    required this.sectionHybridMode,
+    required this.prefAuto,
+    required this.prefLanOnly,
+    required this.prefDirectOnly,
+    required this.lanConnectedDesc,
+    required this.lanPinDesc,
+    required this.lanUnreachableDesc,
+    required this.directPinDesc,
+    required this.directDesc,
+    required this.sectionLanAddress,
+    required this.connectedLatencyTpl,
+    required this.connectedNoLatency,
+    required this.addressLabel,
+    required this.tokenLabel,
+    required this.tokenPlaceholder,
+    required this.probingConnection,
+    required this.saveAndProbe,
+    required this.scanPairingQr,
+    required this.scanPairingQrSub,
+    required this.pastePairingUri,
+    required this.pastePairingUriSub,
+    required this.sectionAppProxy,
+    required this.enableAppProxy,
+    required this.proxyOnSubTpl,
+    required this.proxyReadyOffSub,
+    required this.proxyIncompleteSub,
+    required this.incompleteConfigTitle,
+    required this.incompleteProxyMsg,
+    required this.proxyAddressLabel,
+    required this.usernameLabel,
+    required this.optionalNoAuth,
+    required this.passwordLabel,
+    required this.optionalAutoEscape,
+    required this.testingProxy,
+    required this.testProxyConn,
+    required this.cannotTestTitle,
+    required this.cannotTestProxyMsg,
+    required this.testPassTitle,
+    required this.testFailTitle,
+    required this.saveProxyConfig,
+    required this.invalidProxyTitle,
+    required this.invalidProxyMsg,
+    required this.proxySavedTitle,
+    required this.proxySavedOnMsgTpl,
+    required this.proxySavedOffMsg,
+    required this.proxyFooterNote,
+    required this.sectionBlockedTags,
+    required this.blockedTagsPlaceholder,
+    required this.blockedTagsEmpty,
+    required this.sectionAppearanceAndAbout,
+    required this.settingsTabAccount,
+    required this.settingsTabAppearance,
+    required this.settingsTabLan,
+    required this.settingsTabProxy,
+    required this.sectionUpdatesAndAbout,
+    required this.sectionInterfaceSettings,
+    required this.sectionReaderDefaults,
+    required this.languageTitle,
+    required this.langZhHans,
+    required this.langZhHant,
+    required this.langEn,
+    required this.remoteConvTitle,
+    required this.remoteConvSub,
+    required this.remoteConvAuto,
+    required this.remoteConvAlways,
+    required this.remoteConvOff,
+    required this.themeTitle,
+    required this.themeSystem,
+    required this.themeLight,
+    required this.themeDark,
+    required this.coverPrivacyTitle,
+    required this.coverPrivacySub,
+    required this.coverShow,
+    required this.coverBlur,
+    required this.coverHide,
+    required this.gridColumnsTitle,
+    required this.gridColumnsSub,
+    required this.gridColumnsAuto,
+    required this.gridColumns2,
+    required this.gridColumns3,
+    required this.gridColumns4,
+    required this.defaultReaderModeTitle,
+    required this.readerPreloadTitle,
+    required this.readerPreloadSub,
+    required this.autoCheckUpdatesTitle,
+    required this.autoCheckUpdatesSub,
+    required this.checkAppUpdateTitle,
+    required this.checkingUpdatesSub,
+    required this.newVersionFoundSubTpl,
+    required this.checkUpdateIdleSub,
+    required this.newVersionBadge,
+    required this.aboutSubtitleTpl,
+    required this.starBtn,
+    required this.dailyCalendarFallback,
+    required this.dailyStreakTpl,
+    required this.dailyProgressTpl,
+    required this.daily3DaysTpl,
+    required this.daily7DaysTpl,
+    required this.dailyBonusChar,
+    required this.dailyCheckedToday,
+    required this.dailyCheckinNow,
+    required this.qrTitle,
+    required this.qrHint,
+    required this.qrInvalid,
+    required this.qrImageNotFound,
+    required this.qrImageParseFailed,
+    required this.qrNoPermissionTitle,
+    required this.qrUnsupportedTitle,
+    required this.qrFailedTitle,
+    required this.qrNoPermissionMsg,
+    required this.qrUnsupportedMsg,
+    required this.qrAnalyzing,
+    required this.qrPickFromAlbum,
+    required this.updateCachedReady,
+    required this.updatePartialKeptTpl,
+    required this.updateResuming,
+    required this.updateDownloadingFromGh,
+    required this.updateContinueDownload,
+    required this.updateRetryWaitTpl,
+    required this.updateDownloadedOpening,
+    required this.updateFailedKeptTpl,
+    required this.updateCopiedLink,
+    required this.updateFoundTitleTpl,
+    required this.updateVersionMetaTpl,
+    required this.updatePublishedAtTpl,
+    required this.updateEmptyBody,
+    required this.updateProgressPctTpl,
+    required this.updateProgress,
+    required this.updateKeptPctTpl,
+    required this.updateKeptProgress,
+    required this.updateCancelDownload,
+    required this.updateOpeningInstaller,
+    required this.updateInstallNow,
+    required this.updateResumePctTpl,
+    required this.updateResume,
+    required this.updateDownloadAndInstall,
+    required this.updateGoGithub,
+    required this.updateOpenInBrowser,
+    required this.updateIgnoreVersion,
+  });
+}
+
+const AppStrings _zhHans = AppStrings(
+  tabHome: '探索',
+  tabExplore: '排行',
+  tabLibrary: '书架',
+  tabSettings: '我的',
+  ok: '好',
+  cancel: '取消',
+  close: '关闭',
+  done: '完成',
+  save: '保存',
+  create: '创建',
+  delete: '删除',
+  retry: '重试',
+  reload: '重新加载',
+  clearAll: '清空全部',
+  add: '添加',
+  back: '返回',
+  selectPlaceholder: '请选择',
+  prevPage: '上一页',
+  nextPage: '下一页',
+  jump: '跳转',
+  pageNumberTpl: '第 {page} 页',
+  loadFailedTpl: '加载失败：{msg}',
+  featuredComic: '精选漫画',
+  anonymousReader: '匿名读者',
+  anonymous: '匿名',
+  spoiler: '剧透',
+  emptyComment: '（空评论）',
+  viewAlbumTpl: '查看 JM{id} →',
+  reply: '回复',
+  previewCover: '临时预览封面',
+  blurCover: '恢复模糊封面',
+  resume: '续读',
+  login: '登录',
+  loginSheetTitle: '登录 JM 账号',
+  loginChannelLan: '局域网服务端登录',
+  loginChannelDirect: '手机直连 APP 登录',
+  loginChannelTpl: '当前通道：{channel}（支持云端收藏与签到）',
+  usernameOrEmail: '用户名或邮箱',
+  password: '密码',
+  enterCredentials: '请输入用户名和密码',
+  modeLan: '局域网',
+  modeDirect: '直连',
+  homeTitle: '探索精选画廊',
+  homeFeaturedTpl: '当期精选：{title}',
+  homeSubtitle: '清透玻璃操作层 · 暖纸实体阅读面',
+  homeSearchHint: '搜索漫画名、JM 车号、作者或标签...',
+  continueReading: '继续阅读',
+  pageShortTpl: '第 {page} 页',
+  viewMore: '查看更多',
+  sectionSwipeHintTpl: '{count} 部 · 左右滑动',
+  latestUpdates: '最新更新',
+  fallbackCategoryTitle: '分类作品',
+  totalWorksTpl: '共 {count} 部',
+  noMoreOnPage: '本页暂无更多作品',
+  emptyCategory: '该分类下暂无作品',
+  exploreTitle: '排行与分类',
+  exploreTabRanking: '排行榜',
+  exploreTabFilter: '分类筛选',
+  exploreTabWeek: '每周必看',
+  exploreTabForum: '讨论区',
+  rankDay: '日榜',
+  rankWeek: '周榜',
+  rankMonth: '月榜',
+  rankAll: '总榜',
+  rankLikes: '最多爱心',
+  rankLatest: '最新',
+  searchTypeAll: '全部',
+  searchTypeAuthor: '作者',
+  searchTypeTag: '标签',
+  searchTypeWork: '作品',
+  searchTypeActor: '角色',
+  timeAll: '全部',
+  timeToday: '今天',
+  timeWeek: '本周',
+  timeMonth: '本月',
+  orderMostViewed: '最多观看',
+  orderMostLiked: '最多点赞',
+  orderLatest: '最新',
+  orderPages: '页数',
+  orderRating: '评分',
+  orderComments: '评论',
+  orderViewShort: '观看',
+  orderLikeShort: '点赞',
+  exploreSearchHint: '搜索漫画名、JM 车号、作者、标签...',
+  directAlbumJumpTpl: '直达车号详情：JM{id}',
+  missingAlbumBannerTpl: '未找到车号 JM{id} 对应的漫画，已为你展示关键词搜索结果。',
+  allSubCategories: '全部子分类',
+  directFilterTip: '直连模式使用 APP 接口；切换局域网模式可解锁二级子分类与评分/评论排序',
+  selectWeekIssue: '选择期数',
+  weekIssueTpl: '第{id}期',
+  chooseCloudFolder: '选择云端收藏夹',
+  defaultCloudFolder: '默认收藏夹 (全部)',
+  manageCloudFav: '管理云端收藏',
+  moveToOtherCloudFolder: '添加到其他云端文件夹',
+  removeFav: '取消收藏',
+  chooseTargetCloudFolder: '选择目标云端文件夹',
+  favOpFailed: '收藏操作失败',
+  chooseOfflineFolderTitle: '保存到哪个本地文件夹',
+  chooseOfflineFolderHint: '可在「书架 → 本地书单 → 已下载漫画」随时调整',
+  uncategorizedDefault: '未分类（默认）',
+  uncategorized: '未分类',
+  queuedTitle: '已加入下载队列',
+  alreadyQueuedTitle: '已在下载队列中',
+  queuedBodyTpl: '已将 {count} 话加入手机离线下载队列，离开此页面仍会在后台持续下载。可在「书架 → 本地书单 → 已下载漫画」查看实时进度。',
+  alreadyQueuedBody: '所选章节正在队列或下载中，无需重复添加。',
+  serverDlCreated: '已创建下载任务',
+  serverDlCreatedBodyTpl: '服务端下载任务 #{id} 已加入队列',
+  serverDlStartedBody: '服务端已开始下载',
+  serverDlCreateFailed: '创建下载失败',
+  newShelfTitle: '新建本地书单',
+  enterShelfName: '输入书单名称',
+  createAndJoin: '创建并加入',
+  renameFolder: '重命名文件夹',
+  deleteFolder: '删除文件夹',
+  renameShelfTitle: '重命名本地书单',
+  enterNewName: '输入新名称',
+  addToLocalShelf: '加入本地书单',
+  newPlus: '+ 新建',
+  noShelvesHint: '暂无本地书单，点击右上角「+ 新建」',
+  worksCountTpl: '{count} 部作品',
+  readShelvesFailed: '读取书单失败',
+  selectCacheChapterTitle: '选择要离线缓存的章节',
+  chapterLabelTpl: '第 {index} 话 {name}',
+  dlComicTitle: '下载漫画',
+  dlStatusActiveTpl: '当前有 {count} 个章节正在后台下载（可在「书架 → 本地书单 → 已下载漫画」查看明细）',
+  dlStatusPausedTpl: '当前有 {count} 个章节已暂停或待重试',
+  dlStatusWithServer: '可下载到手机离线阅读，或创建局域网电脑端下载任务',
+  dlStatusDirect: '将解密后的漫画章节下载到手机本地，支持后台队列与断网阅读',
+  pausePhoneDl: '暂停当前手机下载',
+  resumePhoneDlTpl: '继续 / 重试手机下载 ({count} 话)',
+  cancelIncompleteDl: '取消本作未完成的下载任务',
+  downloadToPhone: '下载到手机（离线阅读）',
+  downloadFirstChTpl: '下载第 {index} 话到手机',
+  selectChaptersToPhone: '选择章节下载到手机',
+  downloadAllToPhoneTpl: '下载全部到手机 ({count} 话)',
+  dlServerFolder: '下载到电脑服务端 · 图片文件夹',
+  dlServerZip: '下载到电脑服务端 · ZIP 压缩包',
+  dlServerPdf: '下载到电脑服务端 · PDF 文档',
+  dlServerLongImg: '下载到电脑服务端 · 长图 PNG',
+  directCommentUnsupported: '暂不支持直连发表评论',
+  directCommentUnsupportedMsg: '当前处于直连模式，仅支持浏览评论。如需发表评论或回复请切换至局域网服务端模式。',
+  gotIt: '知道了',
+  replyToTpl: '回复 @{user}',
+  postCommentTitle: '发表评论',
+  commentPlaceholder: '写下你的评论（需服务端已登录 JM 账号）',
+  containsSpoiler: '包含剧透',
+  send: '发送',
+  trackOpFailed: '追漫操作失败',
+  tracking: '追漫中',
+  track: '追漫',
+  viewsCountTpl: '{count} 阅读',
+  likesCountTpl: '{count} 喜欢',
+  pagesUnitTpl: '{count} 页',
+  pubDateTpl: '发布 {date}',
+  authorBadgeTpl: '作者: {name}',
+  workBadgeTpl: '原作: {name}',
+  actorBadgeTpl: '角色: {name}',
+  introTitle: '作品简介',
+  noIntro: '暂无简介',
+  singleChapterMetaTpl: '单章节 ({pages}P)',
+  multiChapterMetaTpl: '共 {count} 话 · {pages}P',
+  pubTimeTpl: '发布时间：{date}',
+  updateTimeTpl: '更新时间：{date}',
+  relatedComics: '相关推荐',
+  singleChapterCountTpl: '共 1 话 ({pages}P)',
+  totalChaptersTpl: '共 {count} 话',
+  viewAll: '查看全部',
+  reverseOrder: '倒序',
+  forwardOrder: '正序',
+  noChapters: '暂无章节',
+  pagesProgressTpl: '{done}/{total}页',
+  downloading: '下载中',
+  queued: '排队中',
+  paused: '已暂停',
+  failed: '失败',
+  offlineCached: '已离线',
+  singleChapterPageMetaTpl: '单章节 · 共 {pages}P',
+  lastRead: '上次阅读',
+  collapseChapters: '收起部分章节',
+  viewAllChaptersTpl: '查看全部 ({count} 话)',
+  allCommentsTpl: '全部评论 ({count})',
+  writeComment: '写评论',
+  noComments: '暂无评论',
+  downloadBtn: '下载',
+  chaptersDoneBatchTpl: '{done}/{total}话',
+  tabIntro: '介绍',
+  tabChaptersTpl: '目录 ({count})',
+  tabCommentsTpl: '评论 ({count})',
+  continueReadingPageTpl: '继续阅读 (第{page}页)',
+  startReadingPagesTpl: '开始阅读 ({pages}P)',
+  startReading: '开始阅读',
+  favorited: '已收藏',
+  favorite: '收藏',
+  libraryTitle: '书架',
+  libTabFav: '云端收藏',
+  libTabShelves: '本地书单',
+  libTabTrackedCountTpl: '追漫 ({count})',
+  libTabTracked: '追漫',
+  libTabBookmarks: '书签',
+  libTabHistory: '阅读历史',
+  libTabLanLib: '电脑书库',
+  libTabDownloads: '下载队列',
+  newOfflineFolderTitle: '新建离线文件夹',
+  enterFolderName: '输入文件夹名称',
+  deleteOfflineFolderTitle: '删除离线文件夹',
+  deleteOfflineFolderMsgTpl: '确定删除「{name}」吗？（文件夹内已下载的漫画会保留并移回「未分类」）',
+  moveToFolderTitle: '移动到文件夹',
+  deleteLocalShelfTitle: '删除本地书单',
+  deleteLocalShelfMsgTpl: '确定删除「{name}」吗？（不会删除已下载的本地漫画文件）',
+  chooseOfflineFolderShort: '保存到哪个离线文件夹',
+  highSpeedCacheStarted: '已开始高速缓存到手机',
+  alreadyInOfflineQueue: '已在离线队列中',
+  highSpeedCacheMsgTpl: '已将「{title}」的 {count} 个章节加入离线缓存队列（直走局域网高速传输，可在「本地书单 → 已下载漫画」查看进度）。',
+  alreadyInQueueMsg: '该作品章节正在队列或已加入下载任务。',
+  cacheFailed: '缓存失败',
+  localPdfAlertMsg: '该本地项目为 PDF 文档，请通过 Web 端在线预览或导出。',
+  lanActionMetaTpl: '{chapters} 话 · {mb} MB',
+  cacheToPhoneHighSpeed: '缓存到手机离线（局域网高速）',
+  viewOnlineDetail: '查看在线作品详情',
+  readNowSingleTpl: '立即阅读 ({label})',
+  readChapterIdxTpl: '阅读第 {index} 话',
+  readChapterNameTpl: '阅读 · {name}',
+  favLoginTitle: '登录后同步云端收藏',
+  favLoginDesc: '无论处于局域网还是外出直连模式，均可直接登录 JM 账号浏览与管理收藏夹。',
+  loginNow: '立即登录',
+  favOrderTime: '收藏时间',
+  favOrderUpdate: '更新时间',
+  favLoadFailedTpl: '加载收藏失败：{msg}',
+  favEmpty: '收藏夹暂无漫画',
+  clearAllHistoryTitle: '清空全部阅读历史',
+  clearAllHistoryMsg: '确认清空全部阅读历史记录？此操作不可撤销。',
+  clear: '清空',
+  emptyHistory: '暂无阅读历史',
+  recentHistoryCountTpl: '最近阅读 {count} 条',
+  historyLocalPrefix: '本地 · ',
+  historyProgressTpl: '{prefix}读至第 {page} / {total} 页',
+  updateCheckDone: '更新检查完成',
+  updateCheckFoundTpl: '已检查 {checked} 部漫画，发现 {updates} 部有新章节！',
+  updateCheckNoneTpl: '已检查 {checked} 部漫画，暂无新章节。',
+  checkFailed: '检查失败',
+  emptyTrackedHint: '暂无追漫追踪\n在任意漫画详情页右上角点击「追漫」，即可在此集中检测新章节',
+  trackedCountTpl: '共追踪 {count} 部连载作品',
+  checking: '检查中...',
+  checkAllUpdates: '检查全部更新',
+  trackedChapterCountTpl: 'JM{id} · 已记录 {count} 话',
+  editBookmarkNoteTitle: '编辑书签备注',
+  bookmarkNotePlaceholder: '输入备注说明（留空清除）',
+  emptyBookmarksHint: '暂无阅读书签，可在阅读器右上角点击书签图标添加',
+  bookmarkPageTpl: '{chapter}第 {page} 页',
+  notePrefixTpl: '备注：{note}',
+  filePickerError: '无法打开文件选择器',
+  preparingImportTpl: '准备导入 {count} 个文件...',
+  importingLocalComics: '正在导入本地漫画',
+  unsupportedArchiveErrTpl: '{name}：仅支持 .zip / .cbz 格式，暂不支持 .rar / .7z / .pdf',
+  cannotGetLocalPathErr: '{name}：无法获取本地文件路径',
+  importSummarySuccessTpl: '成功导入 {count} 本（共 {chapters} 话 · {pages} 页）',
+  importSummaryFailedTpl: '未导入 ({count})：',
+  importDone: '导入完成',
+  importFailed: '导入失败',
+  importPartial: '部分导入成功',
+  exportTitleTpl: '导出「{title}」',
+  exportDesc: '采用无压缩快速打包（ZIP_STORED），保留页序与元信息',
+  shareCbz: '分享导出 .cbz（漫画归档，推荐）',
+  shareZip: '分享导出 .zip（通用压缩包）',
+  saveCbz: '保存到手机目录 (.cbz)',
+  saveZip: '保存到手机目录 (.zip)',
+  packingArchive: '正在打包漫画归档',
+  saveArchiveDialogTitle: '保存漫画归档',
+  exportSuccess: '导出成功',
+  exportSavedTpl: '已保存为 {file}',
+  exportFailed: '导出失败',
+  offlineChaptersPagesTpl: '{chapters} 话 · {pages} 页',
+  folderLabelTpl: '文件夹：{name}',
+  moveFolder: '移动文件夹',
+  exportArchive: '导出归档',
+  onlineDetail: '在线详情',
+  continueOfflinePageTpl: '继续离线阅读（第 {page} 页）',
+  startOfflineReading: '开始离线阅读',
+  dlTasksCountTpl: '下载任务 ({count})',
+  cachedChaptersCountTpl: '已缓存章节 ({count})',
+  chaptersDownloadingHint: '章节正在下载中，完成后即可点击离线阅读',
+  chapterPagesTapHintTpl: '{pages} 页 · 点击离线阅读',
+  deleteWholeOfflineTitle: '删除整本离线缓存',
+  deleteWholeOfflineMsgTpl: '确定删除「{title}」的所有本地缓存图片吗？',
+  deleteWholeOfflineBtn: '删除本作全部离线缓存',
+  downloadedBadgeQueueTpl: '已下载 ({count} · 队列{active})',
+  downloadedBadgeTpl: '已下载漫画 ({count})',
+  shelfItemsTab: '书单条目',
+  shelfItemsDesc: '仅保存作品 ID、标题与封面地址，不占用手机存储空间',
+  shelfDownloadedDesc: '已下载到手机本地的漫画，支持文件夹归类、实时进度与断网阅读',
+  noShelvesRightTopHint: '暂无书单条目，点击右上角「+ 新建」',
+  emptyShelfHint: '该书单暂无作品，可在作品详情页加入本地书单',
+  downloadedChip: '已下载',
+  allCountTpl: '全部 ({count})',
+  uncategorizedCountTpl: '未分类 ({count})',
+  orderRecentCached: '最近缓存',
+  orderByTitle: '作品名称',
+  importZipCbz: '导入 .zip/.cbz',
+  dlQueueHeaderTpl: '下载队列 ({count})',
+  clearFinished: '清理已完成',
+  emptyDownloadedAllHint: '暂无已下载漫画，可在作品详情页点击「下载」，或点击「导入 .zip/.cbz」添加本地归档',
+  emptyDownloadedFolderHint: '该文件夹暂无已下载漫画',
+  lanLibEmpty: '服务端暂无已下载漫画',
+  scanServerDir: '扫描服务端目录',
+  lanSearchHint: '筛选电脑书库标题、作者或标签...',
+  formatAll: '全部格式',
+  formatFolder: '文件夹',
+  formatZip: 'ZIP/CBZ',
+  sortLatestScan: '最新扫描',
+  sortBySize: '按体积',
+  sortByPages: '按页数',
+  sortByTitle: '按标题',
+  lanLibNoMatch: '未找到匹配的电脑书库作品',
+  serverDlQueueEmpty: '服务端下载队列为空',
+  serverDlMetaTpl: '{status} · {progress}% · {done}/{total} 页',
+  taskStatusRunningTpl: '下载中 · {pct}% ({done}/{total}页)',
+  taskFetchingChapter: '正在获取章节图片...',
+  taskQueuedWaiting: '排队等待中',
+  taskPausedTpl: '已暂停 · {done}/{total}页',
+  taskFailedTpl: '失败: {err}',
+  taskCompleted: '已完成',
+  taskCancelled: '已取消',
+  pause: '暂停',
+  resumeAction: '继续',
+  badgePreparing: '准备中',
+  badgeDownloadingTpl: '下载 {pct}%',
+  badgeFailed: '下载失败',
+  badgePaused: '已暂停',
+  badgeChaptersPagesTpl: '{chapters}话 · {pages}P',
+  readerNoImagesErr: '未获取到章节图片，请检查网络或切换线路后重试',
+  readerAutoPaused: '已暂停自动阅读',
+  readerAutoScrollOn: '已开启自动滚动',
+  readerAutoFlipOn: '已开启定时翻页',
+  readerModeVerticalBanner: '条漫模式 · 上下连续滚动',
+  readerModeLtrBanner: '左→右模式 · 点击右侧或向左滑翻下一页',
+  readerModeRtlBanner: '日漫模式 · 点击左侧或向右滑翻下一页',
+  readerModeDoubleBanner: '双页模式 · 适合平板或横屏跨页阅读',
+  readerFirstPageWithPrev: '已到第 1 页 · 可切换上一话',
+  readerFirstPage: '已经是第 1 页',
+  readerLastPageWithNext: '已到本话末页 · 点击「下一话」继续',
+  readerLastPage: '已经是最后一页',
+  readerThumbsTitleTpl: '快速跳页 (共 {count} 页)',
+  readerChaptersTitleTpl: '章节目录 ({count})',
+  readerCurrent: '当前',
+  readerBookmarksTitleTpl: '本漫书签 ({count})',
+  readerBookmarkNoteHintTpl: '为第 {page} 页添加备注（可选）...',
+  readerBookmarkUpdated: '已更新本页书签备注',
+  readerBookmarkSavedTpl: '已保存第 {page} 页书签',
+  readerUpdate: '更新',
+  readerEmptyBookmarks: '暂无书签，可在上方输入备注保存当前页',
+  readerSettingsTitle: '阅读器设置',
+  readerBackdrop: '画布背景色',
+  readerBgObsidian: '深海',
+  readerBgBlack: '纯黑',
+  readerBgPaper: '暖纸',
+  readerDoubleRtl: '双页日漫方向 (右→左)',
+  readerDoubleCoverOffset: '双页封面单独成页',
+  readerPageGapTpl: '条漫页间距 ({gap}px)',
+  readerAutoSpeedTpl: '自动阅读速度 ({speed})',
+  readerAutoSpeedSub: '条漫自动滚动 / 单双页定时翻页',
+  readerViewBookmarks: '查看本漫书签与备注',
+  readerBookmarksCountUnitTpl: '{count} 条',
+  readerPreloadCount: '预加载张数',
+  readerPreloadSub: '阅读时后台提前解密后续页面',
+  readerLoadFailed: '未能加载章节图片',
+  readerNextChapterBarTpl: '继续阅读下一话：{chapter}',
+  readerNextChapterRtlTpl: '← 下一话：第 {index} 话',
+  readerNextChapterLtrTpl: '下一话：第 {index} 话 →',
+  readerBookmarkToggleRemoved: '已移除本页书签（长按可写备注）',
+  readerBookmarkToggleSavedTpl: '已收藏第 {page} 页书签（长按可写备注）',
+  readerPrevChapterBtn: '‹ 上一话',
+  readerTocBtnTpl: '目录 ({count})',
+  readerNextChapterBtn: '下一话 ›',
+  readerModeVertical: '条漫',
+  readerModeLtr: '左→右',
+  readerModeRtl: '日漫',
+  readerModeDouble: '双页',
+  readerImageRetry: '加载失败，点击重试',
+  settingsTitle: '我的与设置',
+  checkinAlreadyTitle: '今日已签到',
+  checkinSuccessTitle: '签到成功',
+  checkinFailedTitle: '签到失败',
+  pinRequiredTitle: '需要 PIN 锁验证',
+  enterPinUnlock: '输入 PIN 解锁',
+  pairingSuccessTitle: '配对成功',
+  connSuccessTitle: '连接成功',
+  configImportedTitle: '已导入配置',
+  probeResultTitle: '探测结果',
+  currentEffectiveAddrTpl: '{msg}\n当前生效地址：{url}',
+  enterLanPinTitle: '输入局域网 PIN 码',
+  lanPinPromptTpl: '服务端（{url}）已开启 PIN 锁，请输入 PIN 解锁并获取访问 Token。',
+  enterPinPlaceholder: '请输入 PIN 码',
+  unlockAndConnect: '解锁并连接',
+  unlockFailedTitle: '解锁失败',
+  pairingConnFailedTitle: '配对连接失败',
+  pairingConnFailedMsgTpl: '无法连接到配对地址（{urls}），已保留当前地址：\n{prev}\n\n请确认手机与电脑处于同一局域网，或电脑防火墙已放行对应端口。',
+  replaceWithImported: '仍替换为导入地址',
+  keepOriginalAddr: '保留原地址',
+  importPairingTitle: '导入局域网配对串',
+  importPairingPlaceholder: '粘贴 jmlis://connect?... 或 http://IP:8800',
+  importAndConnect: '导入并连接',
+  invalidFormatTitle: '格式无效',
+  invalidPairingMsg: '请粘贴 Web 设置页复制的 jmlis://connect?... 配对串或完整 http 地址。',
+  alreadyLatestTitle: '已是最新版本',
+  alreadyLatestMsgTpl: '当前版本 v{cur} 已是最新（远端最新：{tag}）。',
+  checkUpdateFailedTitle: '检查更新失败',
+  cannotOpenBrowserTitle: '无法打开浏览器',
+  manualVisitRepoTpl: '请手动访问项目仓库：\n{url}',
+  statusProbing: '探测中...',
+  statusLanCompactMsTpl: '局域网 {ms}ms',
+  statusLanCompact: '已连局域网',
+  statusLanFullMsTpl: '已连接局域网 · {ms}ms',
+  statusLanFull: '已连接局域网',
+  statusNeedPin: '需 PIN 解锁',
+  statusLanUnreachable: '局域网未连通',
+  statusDirectCompact: '直连',
+  statusDirectFull: '手机直连中',
+  coinLabelTpl: '金币 {coin} · {channel}',
+  channelLanSync: '局域网同步',
+  channelDirectSession: '直连会话',
+  checkingIn: '签到中...',
+  dailyCheckin: '每日签到',
+  dailyCalendar: '签到日历',
+  logout: '退出登录',
+  notLoggedInTitle: '未登录 JM 账号',
+  notLoggedInDesc: '支持外出直连与局域网模式登录',
+  sectionHybridMode: '混合模式策略',
+  prefAuto: '自动切换',
+  prefLanOnly: '仅局域网',
+  prefDirectOnly: '仅直连',
+  lanConnectedDesc: '已连接局域网服务端（支持进度同步、发表评论与服务器缓存）',
+  lanPinDesc: '局域网服务端已开启 PIN 锁，请扫码配对或验证 PIN Token',
+  lanUnreachableDesc: '当前强制局域网模式，但未探测到服务端连通',
+  directPinDesc: '检测到局域网服务端已开启 PIN 锁，完成解锁后即可切入局域网模式',
+  directDesc: '当前为手机直连禁漫模式（外出自动直连，支持登录、收藏与签到）',
+  sectionLanAddress: '局域网服务端地址',
+  connectedLatencyTpl: '● 已连通 ({ms}ms)',
+  connectedNoLatency: '● 已连通',
+  addressLabel: '地址',
+  tokenLabel: 'Token',
+  tokenPlaceholder: '可选（开启 PIN 时填写）',
+  probingConnection: '正在探测连接...',
+  saveAndProbe: '保存并探测连接',
+  scanPairingQr: '扫码配对局域网服务端',
+  scanPairingQrSub: '扫描 Web 设置页中的配对二维码一键连接',
+  pastePairingUri: '粘贴配对串快速导入',
+  pastePairingUriSub: '从 Web 设置页复制 jmlis:// 配对串一键填入',
+  sectionAppProxy: 'App 网络代理（直连模式）',
+  enableAppProxy: '启用 App 代理',
+  proxyOnSubTpl: '已开启：{scheme}://{host}:{port}（内网自动直连）',
+  proxyReadyOffSub: '已关闭（当前直连，已填代理配置已保留）',
+  proxyIncompleteSub: '请先填写完整代理地址与端口后再开启',
+  incompleteConfigTitle: '未填写完整配置',
+  incompleteProxyMsg: '请先填写完整有效的代理地址与端口（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）后再开启代理开关。',
+  proxyAddressLabel: '代理地址',
+  usernameLabel: '用户名',
+  optionalNoAuth: '可选（无认证留空）',
+  passwordLabel: '密码',
+  optionalAutoEscape: '可选（自动处理特殊字符）',
+  testingProxy: '正在测试代理连通性...',
+  testProxyConn: '测试代理连通',
+  cannotTestTitle: '无法测试',
+  cannotTestProxyMsg: '请先填写完整有效的代理地址与端口（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）后再测试。',
+  testPassTitle: '测试通过',
+  testFailTitle: '连通失败',
+  saveProxyConfig: '保存代理配置',
+  invalidProxyTitle: '代理地址格式无效',
+  invalidProxyMsg: '请使用 http://IP:端口 或 socks5://IP:端口（需包含 1-65535 有效端口），或 http://用户名:密码@代理IP:端口。',
+  proxySavedTitle: '代理配置已保存',
+  proxySavedOnMsgTpl: '已启用代理：{scheme}://{host}:{port}',
+  proxySavedOffMsg: '配置已保存；当前代理开关为关闭状态（仍走直连）。',
+  proxyFooterNote: '支持 HTTP（含 Basic/Digest 账密认证）与 SOCKS5 代理，也支持直接粘贴 http://用户名:密码@代理IP:端口；关闭开关将恢复直连并保留配置。LAN 服务端与内网地址自动直连。',
+  sectionBlockedTags: '内容屏蔽词 / 标签黑名单',
+  blockedTagsPlaceholder: '输入需屏蔽的标签或关键词...',
+  blockedTagsEmpty: '当前未设置屏蔽词（连入局域网后将与电脑端自动合并同步）',
+  sectionAppearanceAndAbout: '语言、外观与关于',
+  settingsTabAccount: '我的',
+  settingsTabAppearance: '外观与阅读',
+  settingsTabLan: '局域网',
+  settingsTabProxy: '代理',
+  sectionUpdatesAndAbout: '更新与关于',
+  sectionInterfaceSettings: '界面与隐私',
+  sectionReaderDefaults: '阅读器默认',
+  languageTitle: '界面语言',
+  langZhHans: '简中',
+  langZhHant: '繁中',
+  langEn: 'English',
+  remoteConvTitle: '漫画内容繁转简',
+  remoteConvSub: '将 JM 服务器返回的繁体标题、简介、标签与评论转为简体中文',
+  remoteConvAuto: '跟随语言',
+  remoteConvAlways: '始终转简',
+  remoteConvOff: '保持原文',
+  themeTitle: '外观主题',
+  themeSystem: '跟随系统',
+  themeLight: '浅色',
+  themeDark: '深色',
+  coverPrivacyTitle: '封面隐私模式',
+  coverPrivacySub: '模糊模式支持点击封面临时预览',
+  coverShow: '显示',
+  coverBlur: '模糊',
+  coverHide: '隐藏',
+  gridColumnsTitle: '作品网格列数',
+  gridColumnsSub: '作用于列表与书架页；3-4 列时自动精简卡片角标',
+  gridColumnsAuto: '自动',
+  gridColumns2: '2 列',
+  gridColumns3: '3 列',
+  gridColumns4: '4 列',
+  defaultReaderModeTitle: '默认阅读模式',
+  readerPreloadTitle: '阅读器预加载页数',
+  readerPreloadSub: '提前下载并解密后续页面，减少翻页等待',
+  autoCheckUpdatesTitle: '启动时自动检查更新',
+  autoCheckUpdatesSub: '自动检索 GitHub Releases 最新版本并提示更新',
+  checkAppUpdateTitle: '检查应用更新',
+  checkingUpdatesSub: '正在检索 GitHub Releases...',
+  newVersionFoundSubTpl: '发现新版本 {tag}，点击下载并安装',
+  checkUpdateIdleSub: '从 GitHub Releases 检查并下载新版 APK',
+  newVersionBadge: '新版本',
+  aboutSubtitleTpl: 'v{ver} · 好用请给作者点个 Star ~',
+  starBtn: '去点 Star',
+  dailyCalendarFallback: '每日签到日历',
+  dailyStreakTpl: '本月已打卡 {days} 天',
+  dailyProgressTpl: '进度 {progress}',
+  daily3DaysTpl: '满3天 +{coin}金币/+{exp}经验',
+  daily7DaysTpl: '满7天 +{coin}金币/+{exp}经验',
+  dailyBonusChar: '奖',
+  dailyCheckedToday: '今日已完成打卡',
+  dailyCheckinNow: '立即打卡签到',
+  qrTitle: '扫码配对',
+  qrHint: '将镜头对准 Web「系统设置 → 手机 App 局域网配对」中的二维码',
+  qrInvalid: '未识别到 JMlis 配对二维码，请对准 Web 设置页中的二维码',
+  qrImageNotFound: '所选图片中未识别到有效的 JMlis 配对二维码',
+  qrImageParseFailed: '解析图片二维码失败，请直接对准二维码或使用手动粘贴',
+  qrNoPermissionTitle: '未获得相机权限',
+  qrUnsupportedTitle: '当前设备不支持相机扫码',
+  qrFailedTitle: '相机启动失败',
+  qrNoPermissionMsg: '请在系统设置中允许 JMlis 访问相机，或点击下方从相册识别配对二维码。',
+  qrUnsupportedMsg: '可以使用下方「从相册识别二维码」，或返回设置页手动粘贴配对串。',
+  qrAnalyzing: '正在识别图片...',
+  qrPickFromAlbum: '从相册识别二维码',
+  updateCachedReady: '已缓存新版安装包，可直接安装',
+  updatePartialKeptTpl: '已保留 {bytes} 进度，可继续下载',
+  updateResuming: '正在从断点继续下载...',
+  updateDownloadingFromGh: '正在从 GitHub Releases 下载安装包...',
+  updateContinueDownload: '正在继续下载安装包...',
+  updateRetryWaitTpl: '网络波动，{sec} 秒后自动第 {attempt}/{max} 次续传...',
+  updateDownloadedOpening: '下载完成，正在拉起系统安装器...',
+  updateFailedKeptTpl: '已保留 {bytes} 进度，点击下方按钮可继续下载',
+  updateCopiedLink: '无法调起浏览器，已将下载链接复制到剪贴板',
+  updateFoundTitleTpl: '发现新版本 {tag}',
+  updateVersionMetaTpl: '当前 v{cur} → 最新 {tag}',
+  updatePublishedAtTpl: '发布于 {date}',
+  updateEmptyBody: '本次发布暂无详细更新说明，建议更新至最新版本以获得更佳体验。',
+  updateProgressPctTpl: '正在下载安装包 {pct}%',
+  updateProgress: '正在下载安装包...',
+  updateKeptPctTpl: '已保留下载进度 {pct}%',
+  updateKeptProgress: '已保留部分下载进度',
+  updateCancelDownload: '取消下载',
+  updateOpeningInstaller: '正在打开安装器...',
+  updateInstallNow: '立即安装更新',
+  updateResumePctTpl: '继续下载 ({pct}%)',
+  updateResume: '继续下载',
+  updateDownloadAndInstall: '下载并安装',
+  updateGoGithub: '前往 GitHub 下载',
+  updateOpenInBrowser: '浏览器打开',
+  updateIgnoreVersion: '忽略此版本',
+);
+
+const AppStrings _zhHant = AppStrings(
+  tabHome: '探索',
+  tabExplore: '排行',
+  tabLibrary: '書架',
+  tabSettings: '我的',
+  ok: '好',
+  cancel: '取消',
+  close: '關閉',
+  done: '完成',
+  save: '儲存',
+  create: '建立',
+  delete: '刪除',
+  retry: '重試',
+  reload: '重新載入',
+  clearAll: '清空全部',
+  add: '新增',
+  back: '返回',
+  selectPlaceholder: '請選擇',
+  prevPage: '上一頁',
+  nextPage: '下一頁',
+  jump: '跳轉',
+  pageNumberTpl: '第 {page} 頁',
+  loadFailedTpl: '載入失敗：{msg}',
+  featuredComic: '精選漫畫',
+  anonymousReader: '匿名讀者',
+  anonymous: '匿名',
+  spoiler: '劇透',
+  emptyComment: '（空評論）',
+  viewAlbumTpl: '查看 JM{id} →',
+  reply: '回覆',
+  previewCover: '臨時預覽封面',
+  blurCover: '恢復模糊封面',
+  resume: '續讀',
+  login: '登入',
+  loginSheetTitle: '登入 JM 帳號',
+  loginChannelLan: '區域網路服務端登入',
+  loginChannelDirect: '手機直連 APP 登入',
+  loginChannelTpl: '目前通道：{channel}（支援雲端收藏與簽到）',
+  usernameOrEmail: '使用者名稱或信箱',
+  password: '密碼',
+  enterCredentials: '請輸入使用者名稱與密碼',
+  modeLan: '區域網路',
+  modeDirect: '直連',
+  homeTitle: '探索精選畫廊',
+  homeFeaturedTpl: '當期精選：{title}',
+  homeSubtitle: '清透玻璃操作層 · 暖紙實體閱讀面',
+  homeSearchHint: '搜尋漫畫名、JM 車號、作者或標籤...',
+  continueReading: '繼續閱讀',
+  pageShortTpl: '第 {page} 頁',
+  viewMore: '查看更多',
+  sectionSwipeHintTpl: '{count} 部 · 左右滑動',
+  latestUpdates: '最新更新',
+  fallbackCategoryTitle: '分類作品',
+  totalWorksTpl: '共 {count} 部',
+  noMoreOnPage: '本頁暫無更多作品',
+  emptyCategory: '該分類下暫無作品',
+  exploreTitle: '排行與分類',
+  exploreTabRanking: '排行榜',
+  exploreTabFilter: '分類篩選',
+  exploreTabWeek: '每週必看',
+  exploreTabForum: '討論區',
+  rankDay: '日榜',
+  rankWeek: '週榜',
+  rankMonth: '月榜',
+  rankAll: '總榜',
+  rankLikes: '最多愛心',
+  rankLatest: '最新',
+  searchTypeAll: '全部',
+  searchTypeAuthor: '作者',
+  searchTypeTag: '標籤',
+  searchTypeWork: '作品',
+  searchTypeActor: '角色',
+  timeAll: '全部',
+  timeToday: '今天',
+  timeWeek: '本週',
+  timeMonth: '本月',
+  orderMostViewed: '最多觀看',
+  orderMostLiked: '最多點讚',
+  orderLatest: '最新',
+  orderPages: '頁數',
+  orderRating: '評分',
+  orderComments: '評論',
+  orderViewShort: '觀看',
+  orderLikeShort: '點讚',
+  exploreSearchHint: '搜尋漫畫名、JM 車號、作者、標籤...',
+  directAlbumJumpTpl: '直達車號詳情：JM{id}',
+  missingAlbumBannerTpl: '未找到車號 JM{id} 對應的漫畫，已為你展示關鍵字搜尋結果。',
+  allSubCategories: '全部子分類',
+  directFilterTip: '直連模式使用 APP 介面；切換區域網路模式可解鎖二級子分類與評分/評論排序',
+  selectWeekIssue: '選擇期數',
+  weekIssueTpl: '第{id}期',
+  chooseCloudFolder: '選擇雲端收藏夾',
+  defaultCloudFolder: '預設收藏夾 (全部)',
+  manageCloudFav: '管理雲端收藏',
+  moveToOtherCloudFolder: '新增到其他雲端資料夾',
+  removeFav: '取消收藏',
+  chooseTargetCloudFolder: '選擇目標雲端資料夾',
+  favOpFailed: '收藏操作失敗',
+  chooseOfflineFolderTitle: '儲存到哪個本機資料夾',
+  chooseOfflineFolderHint: '可在「書架 → 本機書單 → 已下載漫畫」隨時調整',
+  uncategorizedDefault: '未分類（預設）',
+  uncategorized: '未分類',
+  queuedTitle: '已加入下載佇列',
+  alreadyQueuedTitle: '已在下載佇列中',
+  queuedBodyTpl: '已將 {count} 話加入手機離線下載佇列，離開此頁面仍會在背景持續下載。可在「書架 → 本機書單 → 已下載漫畫」查看即時進度。',
+  alreadyQueuedBody: '所選章節正在佇列或下載中，無需重複新增。',
+  serverDlCreated: '已建立下載任務',
+  serverDlCreatedBodyTpl: '服務端下載任務 #{id} 已加入佇列',
+  serverDlStartedBody: '服務端已開始下載',
+  serverDlCreateFailed: '建立下載失敗',
+  newShelfTitle: '新增本機書單',
+  enterShelfName: '輸入書單名稱',
+  createAndJoin: '建立並加入',
+  renameFolder: '重新命名資料夾',
+  deleteFolder: '刪除資料夾',
+  renameShelfTitle: '重新命名本機書單',
+  enterNewName: '輸入新名稱',
+  addToLocalShelf: '加入本機書單',
+  newPlus: '+ 新增',
+  noShelvesHint: '暫無本機書單，點擊右上角「+ 新增」',
+  worksCountTpl: '{count} 部作品',
+  readShelvesFailed: '讀取書單失敗',
+  selectCacheChapterTitle: '選擇要離線快取的章節',
+  chapterLabelTpl: '第 {index} 話 {name}',
+  dlComicTitle: '下載漫畫',
+  dlStatusActiveTpl: '目前有 {count} 個章節正在背景下載（可在「書架 → 本機書單 → 已下載漫畫」查看明細）',
+  dlStatusPausedTpl: '目前有 {count} 個章節已暫停或待重試',
+  dlStatusWithServer: '可下載到手機離線閱讀，或建立區域網路電腦端下載任務',
+  dlStatusDirect: '將解密後的漫畫章節下載到手機本機，支援背景佇列與斷網閱讀',
+  pausePhoneDl: '暫停目前手機下載',
+  resumePhoneDlTpl: '繼續 / 重試手機下載 ({count} 話)',
+  cancelIncompleteDl: '取消本作未完成的下載任務',
+  downloadToPhone: '下載到手機（離線閱讀）',
+  downloadFirstChTpl: '下載第 {index} 話到手機',
+  selectChaptersToPhone: '選擇章節下載到手機',
+  downloadAllToPhoneTpl: '下載全部到手機 ({count} 話)',
+  dlServerFolder: '下載到電腦服務端 · 圖片資料夾',
+  dlServerZip: '下載到電腦服務端 · ZIP 壓縮包',
+  dlServerPdf: '下載到電腦服務端 · PDF 文件',
+  dlServerLongImg: '下載到電腦服務端 · 長圖 PNG',
+  directCommentUnsupported: '暫不支援直連發表評論',
+  directCommentUnsupportedMsg: '目前處於直連模式，僅支援瀏覽評論。如需發表評論或回覆請切換至區域網路服務端模式。',
+  gotIt: '知道了',
+  replyToTpl: '回覆 @{user}',
+  postCommentTitle: '發表評論',
+  commentPlaceholder: '寫下你的評論（需服務端已登入 JM 帳號）',
+  containsSpoiler: '包含劇透',
+  send: '發送',
+  trackOpFailed: '追漫操作失敗',
+  tracking: '追漫中',
+  track: '追漫',
+  viewsCountTpl: '{count} 閱讀',
+  likesCountTpl: '{count} 喜歡',
+  pagesUnitTpl: '{count} 頁',
+  pubDateTpl: '發佈 {date}',
+  authorBadgeTpl: '作者: {name}',
+  workBadgeTpl: '原作: {name}',
+  actorBadgeTpl: '角色: {name}',
+  introTitle: '作品簡介',
+  noIntro: '暫無簡介',
+  singleChapterMetaTpl: '單章節 ({pages}P)',
+  multiChapterMetaTpl: '共 {count} 話 · {pages}P',
+  pubTimeTpl: '發佈時間：{date}',
+  updateTimeTpl: '更新時間：{date}',
+  relatedComics: '相關推薦',
+  singleChapterCountTpl: '共 1 話 ({pages}P)',
+  totalChaptersTpl: '共 {count} 話',
+  viewAll: '查看全部',
+  reverseOrder: '倒序',
+  forwardOrder: '正序',
+  noChapters: '暫無章節',
+  pagesProgressTpl: '{done}/{total}頁',
+  downloading: '下載中',
+  queued: '排隊中',
+  paused: '已暫停',
+  failed: '失敗',
+  offlineCached: '已離線',
+  singleChapterPageMetaTpl: '單章節 · 共 {pages}P',
+  lastRead: '上次閱讀',
+  collapseChapters: '收起部分章節',
+  viewAllChaptersTpl: '查看全部 ({count} 話)',
+  allCommentsTpl: '全部評論 ({count})',
+  writeComment: '寫評論',
+  noComments: '暫無評論',
+  downloadBtn: '下載',
+  chaptersDoneBatchTpl: '{done}/{total}話',
+  tabIntro: '介紹',
+  tabChaptersTpl: '目錄 ({count})',
+  tabCommentsTpl: '評論 ({count})',
+  continueReadingPageTpl: '繼續閱讀 (第{page}頁)',
+  startReadingPagesTpl: '開始閱讀 ({pages}P)',
+  startReading: '開始閱讀',
+  favorited: '已收藏',
+  favorite: '收藏',
+  libraryTitle: '書架',
+  libTabFav: '雲端收藏',
+  libTabShelves: '本機書單',
+  libTabTrackedCountTpl: '追漫 ({count})',
+  libTabTracked: '追漫',
+  libTabBookmarks: '書籤',
+  libTabHistory: '閱讀歷史',
+  libTabLanLib: '電腦書庫',
+  libTabDownloads: '下載佇列',
+  newOfflineFolderTitle: '新增離線資料夾',
+  enterFolderName: '輸入資料夾名稱',
+  deleteOfflineFolderTitle: '刪除離線資料夾',
+  deleteOfflineFolderMsgTpl: '確定刪除「{name}」嗎？（資料夾內已下載的漫畫會保留並移回「未分類」）',
+  moveToFolderTitle: '移動到資料夾',
+  deleteLocalShelfTitle: '刪除本機書單',
+  deleteLocalShelfMsgTpl: '確定刪除「{name}」嗎？（不會刪除已下載的本機漫畫檔案）',
+  chooseOfflineFolderShort: '儲存到哪個離線資料夾',
+  highSpeedCacheStarted: '已開始高速快取到手機',
+  alreadyInOfflineQueue: '已在離線佇列中',
+  highSpeedCacheMsgTpl: '已將「{title}」的 {count} 個章節加入離線快取佇列（直走區域網路高速傳輸，可在「本機書單 → 已下載漫畫」查看進度）。',
+  alreadyInQueueMsg: '該作品章節正在佇列或已加入下載任務。',
+  cacheFailed: '快取失敗',
+  localPdfAlertMsg: '該本機項目為 PDF 文件，請透過 Web 端線上預覽或匯出。',
+  lanActionMetaTpl: '{chapters} 話 · {mb} MB',
+  cacheToPhoneHighSpeed: '快取到手機離線（區域網路高速）',
+  viewOnlineDetail: '查看線上作品詳情',
+  readNowSingleTpl: '立即閱讀 ({label})',
+  readChapterIdxTpl: '閱讀第 {index} 話',
+  readChapterNameTpl: '閱讀 · {name}',
+  favLoginTitle: '登入後同步雲端收藏',
+  favLoginDesc: '無論處於區域網路還是外出直連模式，均可直接登入 JM 帳號瀏覽與管理收藏夾。',
+  loginNow: '立即登入',
+  favOrderTime: '收藏時間',
+  favOrderUpdate: '更新時間',
+  favLoadFailedTpl: '載入收藏失敗：{msg}',
+  favEmpty: '收藏夾暫無漫畫',
+  clearAllHistoryTitle: '清空全部閱讀歷史',
+  clearAllHistoryMsg: '確認清空全部閱讀歷史紀錄？此操作無法復原。',
+  clear: '清空',
+  emptyHistory: '暫無閱讀歷史',
+  recentHistoryCountTpl: '最近閱讀 {count} 條',
+  historyLocalPrefix: '本機 · ',
+  historyProgressTpl: '{prefix}讀至第 {page} / {total} 頁',
+  updateCheckDone: '更新檢查完成',
+  updateCheckFoundTpl: '已檢查 {checked} 部漫畫，發現 {updates} 部有新章節！',
+  updateCheckNoneTpl: '已檢查 {checked} 部漫畫，暫無新章節。',
+  checkFailed: '檢查失敗',
+  emptyTrackedHint: '暫無追漫追蹤\n在任意漫畫詳情頁右上角點擊「追漫」，即可在此集中檢測新章節',
+  trackedCountTpl: '共追蹤 {count} 部連載作品',
+  checking: '檢查中...',
+  checkAllUpdates: '檢查全部更新',
+  trackedChapterCountTpl: 'JM{id} · 已記錄 {count} 話',
+  editBookmarkNoteTitle: '編輯書籤備註',
+  bookmarkNotePlaceholder: '輸入備註說明（留空清除）',
+  emptyBookmarksHint: '暫無閱讀書籤，可在閱讀器右上角點擊書籤圖示新增',
+  bookmarkPageTpl: '{chapter}第 {page} 頁',
+  notePrefixTpl: '備註：{note}',
+  filePickerError: '無法開啟檔案選擇器',
+  preparingImportTpl: '準備匯入 {count} 個檔案...',
+  importingLocalComics: '正在匯入本機漫畫',
+  unsupportedArchiveErrTpl: '{name}：僅支援 .zip / .cbz 格式，暫不支援 .rar / .7z / .pdf',
+  cannotGetLocalPathErr: '{name}：無法取得本機檔案路徑',
+  importSummarySuccessTpl: '成功匯入 {count} 本（共 {chapters} 話 · {pages} 頁）',
+  importSummaryFailedTpl: '未匯入 ({count})：',
+  importDone: '匯入完成',
+  importFailed: '匯入失敗',
+  importPartial: '部分匯入成功',
+  exportTitleTpl: '匯出「{title}」',
+  exportDesc: '採用無壓縮快速打包（ZIP_STORED），保留頁序與中繼資料',
+  shareCbz: '分享匯出 .cbz（漫畫歸檔，推薦）',
+  shareZip: '分享匯出 .zip（通用壓縮包）',
+  saveCbz: '儲存到手機目錄 (.cbz)',
+  saveZip: '儲存到手機目錄 (.zip)',
+  packingArchive: '正在打包漫畫歸檔',
+  saveArchiveDialogTitle: '儲存漫畫歸檔',
+  exportSuccess: '匯出成功',
+  exportSavedTpl: '已儲存為 {file}',
+  exportFailed: '匯出失敗',
+  offlineChaptersPagesTpl: '{chapters} 話 · {pages} 頁',
+  folderLabelTpl: '資料夾：{name}',
+  moveFolder: '移動資料夾',
+  exportArchive: '匯出歸檔',
+  onlineDetail: '線上詳情',
+  continueOfflinePageTpl: '繼續離線閱讀（第 {page} 頁）',
+  startOfflineReading: '開始離線閱讀',
+  dlTasksCountTpl: '下載任務 ({count})',
+  cachedChaptersCountTpl: '已快取章節 ({count})',
+  chaptersDownloadingHint: '章節正在下載中，完成後即可點擊離線閱讀',
+  chapterPagesTapHintTpl: '{pages} 頁 · 點擊離線閱讀',
+  deleteWholeOfflineTitle: '刪除整本離線快取',
+  deleteWholeOfflineMsgTpl: '確定刪除「{title}」的所有本機快取圖片嗎？',
+  deleteWholeOfflineBtn: '刪除本作全部離線快取',
+  downloadedBadgeQueueTpl: '已下載 ({count} · 佇列{active})',
+  downloadedBadgeTpl: '已下載漫畫 ({count})',
+  shelfItemsTab: '書單條目',
+  shelfItemsDesc: '僅儲存作品 ID、標題與封面位址，不佔用手機儲存空間',
+  shelfDownloadedDesc: '已下載到手機本機的漫畫，支援資料夾歸類、即時進度與斷網閱讀',
+  noShelvesRightTopHint: '暫無書單條目，點擊右上角「+ 新增」',
+  emptyShelfHint: '該書單暫無作品，可在作品詳情頁加入本機書單',
+  downloadedChip: '已下載',
+  allCountTpl: '全部 ({count})',
+  uncategorizedCountTpl: '未分類 ({count})',
+  orderRecentCached: '最近快取',
+  orderByTitle: '作品名稱',
+  importZipCbz: '匯入 .zip/.cbz',
+  dlQueueHeaderTpl: '下載佇列 ({count})',
+  clearFinished: '清理已完成',
+  emptyDownloadedAllHint: '暫無已下載漫畫，可在作品詳情頁點擊「下載」，或點擊「匯入 .zip/.cbz」新增本機歸檔',
+  emptyDownloadedFolderHint: '該資料夾暫無已下載漫畫',
+  lanLibEmpty: '服務端暫無已下載漫畫',
+  scanServerDir: '掃描服務端目錄',
+  lanSearchHint: '篩選電腦書庫標題、作者或標籤...',
+  formatAll: '全部格式',
+  formatFolder: '資料夾',
+  formatZip: 'ZIP/CBZ',
+  sortLatestScan: '最新掃描',
+  sortBySize: '依體積',
+  sortByPages: '依頁數',
+  sortByTitle: '依標題',
+  lanLibNoMatch: '未找到匹配的電腦書庫作品',
+  serverDlQueueEmpty: '服務端下載佇列為空',
+  serverDlMetaTpl: '{status} · {progress}% · {done}/{total} 頁',
+  taskStatusRunningTpl: '下載中 · {pct}% ({done}/{total}頁)',
+  taskFetchingChapter: '正在取得章節圖片...',
+  taskQueuedWaiting: '排隊等待中',
+  taskPausedTpl: '已暫停 · {done}/{total}頁',
+  taskFailedTpl: '失敗: {err}',
+  taskCompleted: '已完成',
+  taskCancelled: '已取消',
+  pause: '暫停',
+  resumeAction: '繼續',
+  badgePreparing: '準備中',
+  badgeDownloadingTpl: '下載 {pct}%',
+  badgeFailed: '下載失敗',
+  badgePaused: '已暫停',
+  badgeChaptersPagesTpl: '{chapters}話 · {pages}P',
+  readerNoImagesErr: '未取得到章節圖片，請檢查網路或切換線路後重試',
+  readerAutoPaused: '已暫停自動閱讀',
+  readerAutoScrollOn: '已開啟自動捲動',
+  readerAutoFlipOn: '已開啟定時翻頁',
+  readerModeVerticalBanner: '條漫模式 · 上下連續捲動',
+  readerModeLtrBanner: '左→右模式 · 點擊右側或向左滑翻下一頁',
+  readerModeRtlBanner: '日漫模式 · 點擊左側或向右滑翻下一頁',
+  readerModeDoubleBanner: '雙頁模式 · 適合平板或橫螢幕跨頁閱讀',
+  readerFirstPageWithPrev: '已到第 1 頁 · 可切換上一話',
+  readerFirstPage: '已經是第 1 頁',
+  readerLastPageWithNext: '已到本話末頁 · 點擊「下一話」繼續',
+  readerLastPage: '已經是最後一頁',
+  readerThumbsTitleTpl: '快速跳頁 (共 {count} 頁)',
+  readerChaptersTitleTpl: '章節目錄 ({count})',
+  readerCurrent: '目前',
+  readerBookmarksTitleTpl: '本漫書籤 ({count})',
+  readerBookmarkNoteHintTpl: '為第 {page} 頁新增備註（可選）...',
+  readerBookmarkUpdated: '已更新本頁書籤備註',
+  readerBookmarkSavedTpl: '已儲存第 {page} 頁書籤',
+  readerUpdate: '更新',
+  readerEmptyBookmarks: '暫無書籤，可在上方輸入備註儲存目前頁',
+  readerSettingsTitle: '閱讀器設定',
+  readerBackdrop: '畫布背景色',
+  readerBgObsidian: '深海',
+  readerBgBlack: '純黑',
+  readerBgPaper: '暖紙',
+  readerDoubleRtl: '雙頁日漫方向 (右→左)',
+  readerDoubleCoverOffset: '雙頁封面單獨成頁',
+  readerPageGapTpl: '條漫頁間距 ({gap}px)',
+  readerAutoSpeedTpl: '自動閱讀速度 ({speed})',
+  readerAutoSpeedSub: '條漫自動捲動 / 單雙頁定時翻頁',
+  readerViewBookmarks: '查看本漫書籤與備註',
+  readerBookmarksCountUnitTpl: '{count} 條',
+  readerPreloadCount: '預載張數',
+  readerPreloadSub: '閱讀時背景提前解密後續頁面',
+  readerLoadFailed: '未能載入章節圖片',
+  readerNextChapterBarTpl: '繼續閱讀下一話：{chapter}',
+  readerNextChapterRtlTpl: '← 下一話：第 {index} 話',
+  readerNextChapterLtrTpl: '下一話：第 {index} 話 →',
+  readerBookmarkToggleRemoved: '已移除本頁書籤（長按可寫備註）',
+  readerBookmarkToggleSavedTpl: '已收藏第 {page} 頁書籤（長按可寫備註）',
+  readerPrevChapterBtn: '‹ 上一話',
+  readerTocBtnTpl: '目錄 ({count})',
+  readerNextChapterBtn: '下一話 ›',
+  readerModeVertical: '條漫',
+  readerModeLtr: '左→右',
+  readerModeRtl: '日漫',
+  readerModeDouble: '雙頁',
+  readerImageRetry: '載入失敗，點擊重試',
+  settingsTitle: '我的與設定',
+  checkinAlreadyTitle: '今日已簽到',
+  checkinSuccessTitle: '簽到成功',
+  checkinFailedTitle: '簽到失敗',
+  pinRequiredTitle: '需要 PIN 鎖驗證',
+  enterPinUnlock: '輸入 PIN 解鎖',
+  pairingSuccessTitle: '配對成功',
+  connSuccessTitle: '連線成功',
+  configImportedTitle: '已匯入設定',
+  probeResultTitle: '探測結果',
+  currentEffectiveAddrTpl: '{msg}\n目前生效位址：{url}',
+  enterLanPinTitle: '輸入區域網路 PIN 碼',
+  lanPinPromptTpl: '服務端（{url}）已開啟 PIN 鎖，請輸入 PIN 解鎖並取得存取 Token。',
+  enterPinPlaceholder: '請輸入 PIN 碼',
+  unlockAndConnect: '解鎖並連線',
+  unlockFailedTitle: '解鎖失敗',
+  pairingConnFailedTitle: '配對連線失敗',
+  pairingConnFailedMsgTpl: '無法連線到配對位址（{urls}），已保留目前位址：\n{prev}\n\n請確認手機與電腦處於同一區域網路，或電腦防火牆已放行對應連接埠。',
+  replaceWithImported: '仍替換為匯入位址',
+  keepOriginalAddr: '保留原位址',
+  importPairingTitle: '匯入區域網路配對串',
+  importPairingPlaceholder: '貼上 jmlis://connect?... 或 http://IP:8800',
+  importAndConnect: '匯入並連線',
+  invalidFormatTitle: '格式無效',
+  invalidPairingMsg: '請貼上 Web 設定頁複製的 jmlis://connect?... 配對串或完整 http 位址。',
+  alreadyLatestTitle: '已是最新版本',
+  alreadyLatestMsgTpl: '目前版本 v{cur} 已是最新（遠端最新：{tag}）。',
+  checkUpdateFailedTitle: '檢查更新失敗',
+  cannotOpenBrowserTitle: '無法開啟瀏覽器',
+  manualVisitRepoTpl: '請手動造訪專案倉庫：\n{url}',
+  statusProbing: '探測中...',
+  statusLanCompactMsTpl: '區域網路 {ms}ms',
+  statusLanCompact: '已連區域網路',
+  statusLanFullMsTpl: '已連線區域網路 · {ms}ms',
+  statusLanFull: '已連線區域網路',
+  statusNeedPin: '需 PIN 解鎖',
+  statusLanUnreachable: '區域網路未連通',
+  statusDirectCompact: '直連',
+  statusDirectFull: '手機直連中',
+  coinLabelTpl: '金幣 {coin} · {channel}',
+  channelLanSync: '區域網路同步',
+  channelDirectSession: '直連工作階段',
+  checkingIn: '簽到中...',
+  dailyCheckin: '每日簽到',
+  dailyCalendar: '簽到日曆',
+  logout: '登出',
+  notLoggedInTitle: '未登入 JM 帳號',
+  notLoggedInDesc: '支援外出直連與區域網路模式登入',
+  sectionHybridMode: '混合模式策略',
+  prefAuto: '自動切換',
+  prefLanOnly: '僅區域網路',
+  prefDirectOnly: '僅直連',
+  lanConnectedDesc: '已連線區域網路服務端（支援進度同步、發表評論與伺服器快取）',
+  lanPinDesc: '區域網路服務端已開啟 PIN 鎖，請掃碼配對或驗證 PIN Token',
+  lanUnreachableDesc: '目前強制區域網路模式，但未探測到服務端連通',
+  directPinDesc: '偵測到區域網路服務端已開啟 PIN 鎖，完成解鎖後即可切入區域網路模式',
+  directDesc: '目前為手機直連禁漫模式（外出自動直連，支援登入、收藏與簽到）',
+  sectionLanAddress: '區域網路服務端位址',
+  connectedLatencyTpl: '● 已連通 ({ms}ms)',
+  connectedNoLatency: '● 已連通',
+  addressLabel: '位址',
+  tokenLabel: 'Token',
+  tokenPlaceholder: '可選（開啟 PIN 時填寫）',
+  probingConnection: '正在探測連線...',
+  saveAndProbe: '儲存並探測連線',
+  scanPairingQr: '掃碼配對區域網路服務端',
+  scanPairingQrSub: '掃描 Web 設定頁中的配對二維碼一鍵連線',
+  pastePairingUri: '貼上配對串快速匯入',
+  pastePairingUriSub: '從 Web 設定頁複製 jmlis:// 配對串一鍵填入',
+  sectionAppProxy: 'App 網路代理（直連模式）',
+  enableAppProxy: '啟用 App 代理',
+  proxyOnSubTpl: '已開啟：{scheme}://{host}:{port}（內網自動直連）',
+  proxyReadyOffSub: '已關閉（目前直連，已填代理設定已保留）',
+  proxyIncompleteSub: '請先填寫完整代理位址與連接埠後再開啟',
+  incompleteConfigTitle: '未填寫完整設定',
+  incompleteProxyMsg: '請先填寫完整有效的代理位址與連接埠（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）後再開啟代理開關。',
+  proxyAddressLabel: '代理位址',
+  usernameLabel: '使用者名稱',
+  optionalNoAuth: '可選（無驗證留空）',
+  passwordLabel: '密碼',
+  optionalAutoEscape: '可選（自動處理特殊字元）',
+  testingProxy: '正在測試代理連通性...',
+  testProxyConn: '測試代理連通',
+  cannotTestTitle: '無法測試',
+  cannotTestProxyMsg: '請先填寫完整有效的代理位址與連接埠（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）後再測試。',
+  testPassTitle: '測試通過',
+  testFailTitle: '連通失敗',
+  saveProxyConfig: '儲存代理設定',
+  invalidProxyTitle: '代理位址格式無效',
+  invalidProxyMsg: '請使用 http://IP:連接埠 或 socks5://IP:連接埠（需包含 1-65535 有效連接埠），或 http://使用者名稱:密碼@代理IP:連接埠。',
+  proxySavedTitle: '代理設定已儲存',
+  proxySavedOnMsgTpl: '已啟用代理：{scheme}://{host}:{port}',
+  proxySavedOffMsg: '設定已儲存；目前代理開關為關閉狀態（仍走直連）。',
+  proxyFooterNote: '支援 HTTP（含 Basic/Digest 帳密驗證）與 SOCKS5 代理，也支援直接貼上 http://使用者名稱:密碼@代理IP:連接埠；關閉開關將恢復直連並保留設定。LAN 服務端與內網位址自動直連。',
+  sectionBlockedTags: '內容屏蔽詞 / 標籤黑名單',
+  blockedTagsPlaceholder: '輸入需屏蔽的標籤或關鍵字...',
+  blockedTagsEmpty: '目前未設定屏蔽詞（連入區域網路後將與電腦端自動合併同步）',
+  sectionAppearanceAndAbout: '語言、外觀與關於',
+  settingsTabAccount: '我的',
+  settingsTabAppearance: '外觀與閱讀',
+  settingsTabLan: '區域網路',
+  settingsTabProxy: '代理',
+  sectionUpdatesAndAbout: '更新與關於',
+  sectionInterfaceSettings: '介面與隱私',
+  sectionReaderDefaults: '閱讀器預設',
+  languageTitle: '介面語言',
+  langZhHans: '简中',
+  langZhHant: '繁中',
+  langEn: 'English',
+  remoteConvTitle: '漫畫內容繁轉簡',
+  remoteConvSub: '將 JM 伺服器回傳的繁體標題、簡介、標籤與評論轉為簡體中文',
+  remoteConvAuto: '跟隨語言',
+  remoteConvAlways: '始終轉簡',
+  remoteConvOff: '保持原文',
+  themeTitle: '外觀主題',
+  themeSystem: '跟隨系統',
+  themeLight: '淺色',
+  themeDark: '深色',
+  coverPrivacyTitle: '封面隱私模式',
+  coverPrivacySub: '模糊模式支援點擊封面臨時預覽',
+  coverShow: '顯示',
+  coverBlur: '模糊',
+  coverHide: '隱藏',
+  gridColumnsTitle: '作品網格欄數',
+  gridColumnsSub: '作用於列表與書架頁；3-4 欄時自動精簡卡片角標',
+  gridColumnsAuto: '自動',
+  gridColumns2: '2 欄',
+  gridColumns3: '3 欄',
+  gridColumns4: '4 欄',
+  defaultReaderModeTitle: '預設閱讀模式',
+  readerPreloadTitle: '閱讀器預載頁數',
+  readerPreloadSub: '提前下載並解密後續頁面，減少翻頁等待',
+  autoCheckUpdatesTitle: '啟動時自動檢查更新',
+  autoCheckUpdatesSub: '自動檢索 GitHub Releases 最新版本並提示更新',
+  checkAppUpdateTitle: '檢查應用程式更新',
+  checkingUpdatesSub: '正在檢索 GitHub Releases...',
+  newVersionFoundSubTpl: '發現新版本 {tag}，點擊下載並安裝',
+  checkUpdateIdleSub: '從 GitHub Releases 檢查並下載新版 APK',
+  newVersionBadge: '新版本',
+  aboutSubtitleTpl: 'v{ver} · 好用請給作者點個 Star ~',
+  starBtn: '去點 Star',
+  dailyCalendarFallback: '每日簽到日曆',
+  dailyStreakTpl: '本月已打卡 {days} 天',
+  dailyProgressTpl: '進度 {progress}',
+  daily3DaysTpl: '滿3天 +{coin}金幣/+{exp}經驗',
+  daily7DaysTpl: '滿7天 +{coin}金幣/+{exp}經驗',
+  dailyBonusChar: '獎',
+  dailyCheckedToday: '今日已完成打卡',
+  dailyCheckinNow: '立即打卡簽到',
+  qrTitle: '掃碼配對',
+  qrHint: '將鏡頭對準 Web「系統設定 → 手機 App 區域網路配對」中的二維碼',
+  qrInvalid: '未識別到 JMlis 配對二維碼，請對準 Web 設定頁中的二維碼',
+  qrImageNotFound: '所選圖片中未識別到有效的 JMlis 配對二維碼',
+  qrImageParseFailed: '解析圖片二維碼失敗，請直接對準二維碼或使用手動貼上',
+  qrNoPermissionTitle: '未獲得相機權限',
+  qrUnsupportedTitle: '目前裝置不支援相機掃碼',
+  qrFailedTitle: '相機啟動失敗',
+  qrNoPermissionMsg: '請在系統設定中允許 JMlis 存取相機，或點擊下方從相簿識別配對二維碼。',
+  qrUnsupportedMsg: '可以使用下方「從相簿識別二維碼」，或返回設定頁手動貼上配對串。',
+  qrAnalyzing: '正在識別圖片...',
+  qrPickFromAlbum: '從相簿識別二維碼',
+  updateCachedReady: '已快取新版安裝包，可直接安裝',
+  updatePartialKeptTpl: '已保留 {bytes} 進度，可繼續下載',
+  updateResuming: '正在從斷點繼續下載...',
+  updateDownloadingFromGh: '正在從 GitHub Releases 下載安裝包...',
+  updateContinueDownload: '正在繼續下載安裝包...',
+  updateRetryWaitTpl: '網路波動，{sec} 秒後自動第 {attempt}/{max} 次續傳...',
+  updateDownloadedOpening: '下載完成，正在喚起系統安裝程式...',
+  updateFailedKeptTpl: '已保留 {bytes} 進度，點擊下方按鈕可繼續下載',
+  updateCopiedLink: '無法喚起瀏覽器，已將下載連結複製到剪貼簿',
+  updateFoundTitleTpl: '發現新版本 {tag}',
+  updateVersionMetaTpl: '目前 v{cur} → 最新 {tag}',
+  updatePublishedAtTpl: '發佈於 {date}',
+  updateEmptyBody: '本次發佈暫無詳細更新說明，建議更新至最新版本以獲得更佳體驗。',
+  updateProgressPctTpl: '正在下載安裝包 {pct}%',
+  updateProgress: '正在下載安裝包...',
+  updateKeptPctTpl: '已保留下載進度 {pct}%',
+  updateKeptProgress: '已保留部分下載進度',
+  updateCancelDownload: '取消下載',
+  updateOpeningInstaller: '正在開啟安裝程式...',
+  updateInstallNow: '立即安裝更新',
+  updateResumePctTpl: '繼續下載 ({pct}%)',
+  updateResume: '繼續下載',
+  updateDownloadAndInstall: '下載並安裝',
+  updateGoGithub: '前往 GitHub 下載',
+  updateOpenInBrowser: '瀏覽器開啟',
+  updateIgnoreVersion: '忽略此版本',
+);
+
+const AppStrings _en = AppStrings(
+  tabHome: 'Discover',
+  tabExplore: 'Charts',
+  tabLibrary: 'Library',
+  tabSettings: 'Me',
+  ok: 'OK',
+  cancel: 'Cancel',
+  close: 'Close',
+  done: 'Done',
+  save: 'Save',
+  create: 'Create',
+  delete: 'Delete',
+  retry: 'Retry',
+  reload: 'Reload',
+  clearAll: 'Clear All',
+  add: 'Add',
+  back: 'Back',
+  selectPlaceholder: 'Select',
+  prevPage: 'Prev',
+  nextPage: 'Next',
+  jump: 'Go',
+  pageNumberTpl: 'Page {page}',
+  loadFailedTpl: 'Load failed: {msg}',
+  featuredComic: 'Featured',
+  anonymousReader: 'Anonymous',
+  anonymous: 'Anonymous',
+  spoiler: 'Spoiler',
+  emptyComment: '(Empty comment)',
+  viewAlbumTpl: 'View JM{id} →',
+  reply: 'Reply',
+  previewCover: 'Peek cover',
+  blurCover: 'Blur cover',
+  resume: 'Resume',
+  login: 'Sign In',
+  loginSheetTitle: 'Sign in to JM Account',
+  loginChannelLan: 'LAN Server Login',
+  loginChannelDirect: 'Direct Mobile Login',
+  loginChannelTpl: 'Channel: {channel} (cloud favorites & check-in)',
+  usernameOrEmail: 'Username or email',
+  password: 'Password',
+  enterCredentials: 'Enter username and password',
+  modeLan: 'LAN',
+  modeDirect: 'Direct',
+  homeTitle: 'Curated Gallery',
+  homeFeaturedTpl: 'Featured: {title}',
+  homeSubtitle: 'Translucent Glass Controls · Warm Reading Canvas',
+  homeSearchHint: 'Search titles, JM ID, authors, or tags...',
+  continueReading: 'Continue Reading',
+  pageShortTpl: 'p.{page}',
+  viewMore: 'See All',
+  sectionSwipeHintTpl: '{count} titles · Swipe',
+  latestUpdates: 'Latest Updates',
+  fallbackCategoryTitle: 'Category',
+  totalWorksTpl: '{count} titles',
+  noMoreOnPage: 'No more titles on this page',
+  emptyCategory: 'No titles in this category',
+  exploreTitle: 'Charts & Genres',
+  exploreTabRanking: 'Ranking',
+  exploreTabFilter: 'Filter',
+  exploreTabWeek: 'Weekly',
+  exploreTabForum: 'Forum',
+  rankDay: 'Daily',
+  rankWeek: 'Weekly',
+  rankMonth: 'Monthly',
+  rankAll: 'All-Time',
+  rankLikes: 'Most Liked',
+  rankLatest: 'Latest',
+  searchTypeAll: 'All',
+  searchTypeAuthor: 'Author',
+  searchTypeTag: 'Tag',
+  searchTypeWork: 'Series',
+  searchTypeActor: 'Character',
+  timeAll: 'All',
+  timeToday: 'Today',
+  timeWeek: 'Week',
+  timeMonth: 'Month',
+  orderMostViewed: 'Most Viewed',
+  orderMostLiked: 'Most Liked',
+  orderLatest: 'Latest',
+  orderPages: 'Pages',
+  orderRating: 'Rating',
+  orderComments: 'Comments',
+  orderViewShort: 'Views',
+  orderLikeShort: 'Likes',
+  exploreSearchHint: 'Search title, JM ID, author, tag...',
+  directAlbumJumpTpl: 'Open directly: JM{id}',
+  missingAlbumBannerTpl: 'JM{id} was not found. Showing keyword search results instead.',
+  allSubCategories: 'All Sub-tags',
+  directFilterTip: 'Direct mode uses APP API; switch to LAN mode for sub-tags and rating/comment sorting',
+  selectWeekIssue: 'Select Issue',
+  weekIssueTpl: 'Issue #{id}',
+  chooseCloudFolder: 'Choose Cloud Folder',
+  defaultCloudFolder: 'Default Folder (All)',
+  manageCloudFav: 'Manage Cloud Favorites',
+  moveToOtherCloudFolder: 'Move to another cloud folder',
+  removeFav: 'Remove Favorite',
+  chooseTargetCloudFolder: 'Select Target Cloud Folder',
+  favOpFailed: 'Favorite action failed',
+  chooseOfflineFolderTitle: 'Save to Offline Folder',
+  chooseOfflineFolderHint: 'Adjustable anytime in "Library → Shelves → Downloaded"',
+  uncategorizedDefault: 'Uncategorized (Default)',
+  uncategorized: 'Uncategorized',
+  queuedTitle: 'Added to Download Queue',
+  alreadyQueuedTitle: 'Already in Queue',
+  queuedBodyTpl: 'Added {count} chapter(s) to the offline queue. Downloads continue in background; check progress in "Library → Shelves → Downloaded".',
+  alreadyQueuedBody: 'Selected chapters are already queued or downloading.',
+  serverDlCreated: 'Server Task Created',
+  serverDlCreatedBodyTpl: 'Server download task #{id} added to queue',
+  serverDlStartedBody: 'Server download started',
+  serverDlCreateFailed: 'Failed to create download',
+  newShelfTitle: 'New Local Shelf',
+  enterShelfName: 'Enter shelf name',
+  createAndJoin: 'Create & Add',
+  renameFolder: 'Rename Folder',
+  deleteFolder: 'Delete Folder',
+  renameShelfTitle: 'Rename Local Shelf',
+  enterNewName: 'Enter new name',
+  addToLocalShelf: 'Add to Local Shelf',
+  newPlus: '+ New',
+  noShelvesHint: 'No shelves yet, tap "+ New" above',
+  worksCountTpl: '{count} titles',
+  readShelvesFailed: 'Failed to load shelves',
+  selectCacheChapterTitle: 'Select Chapter to Cache Offline',
+  chapterLabelTpl: 'Ch. {index} {name}',
+  dlComicTitle: 'Download Comic',
+  dlStatusActiveTpl: '{count} chapter(s) downloading in background (see "Library → Shelves → Downloaded")',
+  dlStatusPausedTpl: '{count} chapter(s) paused or waiting to retry',
+  dlStatusWithServer: 'Download offline to phone or queue on your LAN server',
+  dlStatusDirect: 'Download decrypted chapters to your device for offline reading',
+  pausePhoneDl: 'Pause Active Phone Downloads',
+  resumePhoneDlTpl: 'Resume / Retry Phone Downloads ({count} ch.)',
+  cancelIncompleteDl: 'Cancel Incomplete Tasks for This Title',
+  downloadToPhone: 'Download to Phone (Offline)',
+  downloadFirstChTpl: 'Download Ch. {index} to Phone',
+  selectChaptersToPhone: 'Choose Chapter to Download',
+  downloadAllToPhoneTpl: 'Download All to Phone ({count} ch.)',
+  dlServerFolder: 'Download to Server · Image Folder',
+  dlServerZip: 'Download to Server · ZIP Archive',
+  dlServerPdf: 'Download to Server · PDF Document',
+  dlServerLongImg: 'Download to Server · Long PNG',
+  directCommentUnsupported: 'Comments unavailable in Direct mode',
+  directCommentUnsupportedMsg: 'Direct mode is read-only for comments. Switch to LAN server mode to post or reply.',
+  gotIt: 'Got It',
+  replyToTpl: 'Reply @{user}',
+  postCommentTitle: 'Write a Comment',
+  commentPlaceholder: 'Write your comment (requires JM login on server)',
+  containsSpoiler: 'Spoiler',
+  send: 'Send',
+  trackOpFailed: 'Follow action failed',
+  tracking: 'Following',
+  track: 'Follow',
+  viewsCountTpl: '{count} views',
+  likesCountTpl: '{count} likes',
+  pagesUnitTpl: '{count}P',
+  pubDateTpl: 'Published {date}',
+  authorBadgeTpl: 'Author: {name}',
+  workBadgeTpl: 'Series: {name}',
+  actorBadgeTpl: 'Character: {name}',
+  introTitle: 'Synopsis',
+  noIntro: 'No synopsis available',
+  singleChapterMetaTpl: 'Single ({pages}P)',
+  multiChapterMetaTpl: '{count} ch. · {pages}P',
+  pubTimeTpl: 'Published: {date}',
+  updateTimeTpl: 'Updated: {date}',
+  relatedComics: 'Related Titles',
+  singleChapterCountTpl: '1 Chapter ({pages}P)',
+  totalChaptersTpl: '{count} Chapters',
+  viewAll: 'View All',
+  reverseOrder: 'Desc',
+  forwardOrder: 'Asc',
+  noChapters: 'No chapters',
+  pagesProgressTpl: '{done}/{total}P',
+  downloading: 'Downloading',
+  queued: 'Queued',
+  paused: 'Paused',
+  failed: 'Failed',
+  offlineCached: 'Offline',
+  singleChapterPageMetaTpl: 'Single · {pages}P',
+  lastRead: 'Last Read',
+  collapseChapters: 'Collapse',
+  viewAllChaptersTpl: 'Show All ({count} ch.)',
+  allCommentsTpl: 'All Comments ({count})',
+  writeComment: 'Comment',
+  noComments: 'No comments yet',
+  downloadBtn: 'Download',
+  chaptersDoneBatchTpl: '{done}/{total} ch.',
+  tabIntro: 'Info',
+  tabChaptersTpl: 'Chapters ({count})',
+  tabCommentsTpl: 'Comments ({count})',
+  continueReadingPageTpl: 'Resume (p.{page})',
+  startReadingPagesTpl: 'Read ({pages}P)',
+  startReading: 'Read',
+  favorited: 'Saved',
+  favorite: 'Favorite',
+  libraryTitle: 'Library',
+  libTabFav: 'Favorites',
+  libTabShelves: 'Shelves',
+  libTabTrackedCountTpl: 'Following ({count})',
+  libTabTracked: 'Following',
+  libTabBookmarks: 'Bookmarks',
+  libTabHistory: 'History',
+  libTabLanLib: 'Server Lib',
+  libTabDownloads: 'Queue',
+  newOfflineFolderTitle: 'New Offline Folder',
+  enterFolderName: 'Enter folder name',
+  deleteOfflineFolderTitle: 'Delete Offline Folder',
+  deleteOfflineFolderMsgTpl: 'Delete "{name}"? Downloaded comics inside will move back to Uncategorized.',
+  moveToFolderTitle: 'Move to Folder',
+  deleteLocalShelfTitle: 'Delete Local Shelf',
+  deleteLocalShelfMsgTpl: 'Delete "{name}"? Downloaded comic files will not be deleted.',
+  chooseOfflineFolderShort: 'Choose Offline Folder',
+  highSpeedCacheStarted: 'High-speed LAN caching started',
+  alreadyInOfflineQueue: 'Already in Offline Queue',
+  highSpeedCacheMsgTpl: 'Queued {count} chapter(s) of "{title}" via high-speed LAN transfer. Check progress in "Shelves → Downloaded".',
+  alreadyInQueueMsg: 'Chapters for this title are already queued.',
+  cacheFailed: 'Cache failed',
+  localPdfAlertMsg: 'This item is a PDF document. Please preview or export it from the Web UI.',
+  lanActionMetaTpl: '{chapters} ch. · {mb} MB',
+  cacheToPhoneHighSpeed: 'Cache Offline to Phone (LAN)',
+  viewOnlineDetail: 'View Online Details',
+  readNowSingleTpl: 'Read Now ({label})',
+  readChapterIdxTpl: 'Read Ch. {index}',
+  readChapterNameTpl: 'Read · {name}',
+  favLoginTitle: 'Sign in to Sync Cloud Favorites',
+  favLoginDesc: 'Sign in to your JM account in either LAN or Direct mode to browse and manage favorites.',
+  loginNow: 'Sign In',
+  favOrderTime: 'Date Added',
+  favOrderUpdate: 'Date Updated',
+  favLoadFailedTpl: 'Failed to load favorites: {msg}',
+  favEmpty: 'No favorite comics yet',
+  clearAllHistoryTitle: 'Clear Reading History',
+  clearAllHistoryMsg: 'Clear all reading history? This cannot be undone.',
+  clear: 'Clear',
+  emptyHistory: 'No reading history yet',
+  recentHistoryCountTpl: '{count} recent entries',
+  historyLocalPrefix: 'Local · ',
+  historyProgressTpl: '{prefix}Page {page} / {total}',
+  updateCheckDone: 'Update Check Complete',
+  updateCheckFoundTpl: 'Checked {checked} titles: {updates} have new chapters!',
+  updateCheckNoneTpl: 'Checked {checked} titles: no new chapters.',
+  checkFailed: 'Check Failed',
+  emptyTrackedHint: 'No followed titles yet.\nTap "Follow" on any comic detail page to track updates here.',
+  trackedCountTpl: 'Following {count} titles',
+  checking: 'Checking...',
+  checkAllUpdates: 'Check Updates',
+  trackedChapterCountTpl: 'JM{id} · {count} ch. recorded',
+  editBookmarkNoteTitle: 'Edit Bookmark Note',
+  bookmarkNotePlaceholder: 'Enter note (leave blank to clear)',
+  emptyBookmarksHint: 'No bookmarks yet. Tap the bookmark icon in the reader to add one.',
+  bookmarkPageTpl: '{chapter}Page {page}',
+  notePrefixTpl: 'Note: {note}',
+  filePickerError: 'Unable to open file picker',
+  preparingImportTpl: 'Preparing {count} file(s)...',
+  importingLocalComics: 'Importing Local Comics',
+  unsupportedArchiveErrTpl: '{name}: Only .zip / .cbz are supported (.rar / .7z / .pdf unsupported)',
+  cannotGetLocalPathErr: '{name}: Cannot access local file path',
+  importSummarySuccessTpl: 'Imported {count} title(s) ({chapters} ch. · {pages}P)',
+  importSummaryFailedTpl: 'Skipped ({count}):',
+  importDone: 'Import Complete',
+  importFailed: 'Import Failed',
+  importPartial: 'Partially Imported',
+  exportTitleTpl: 'Export "{title}"',
+  exportDesc: 'Fast uncompressed packaging (ZIP_STORED) preserving page order & metadata',
+  shareCbz: 'Share .cbz (Comic Archive, Recommended)',
+  shareZip: 'Share .zip (Standard Archive)',
+  saveCbz: 'Save to Device (.cbz)',
+  saveZip: 'Save to Device (.zip)',
+  packingArchive: 'Packing Comic Archive',
+  saveArchiveDialogTitle: 'Save Comic Archive',
+  exportSuccess: 'Export Successful',
+  exportSavedTpl: 'Saved as {file}',
+  exportFailed: 'Export Failed',
+  offlineChaptersPagesTpl: '{chapters} ch. · {pages}P',
+  folderLabelTpl: 'Folder: {name}',
+  moveFolder: 'Move Folder',
+  exportArchive: 'Export',
+  onlineDetail: 'Online Info',
+  continueOfflinePageTpl: 'Resume Offline (p.{page})',
+  startOfflineReading: 'Read Offline',
+  dlTasksCountTpl: 'Download Tasks ({count})',
+  cachedChaptersCountTpl: 'Cached Chapters ({count})',
+  chaptersDownloadingHint: 'Chapters are downloading and will be ready shortly',
+  chapterPagesTapHintTpl: '{pages}P · Tap to read offline',
+  deleteWholeOfflineTitle: 'Delete Offline Cache',
+  deleteWholeOfflineMsgTpl: 'Delete all locally cached images for "{title}"?',
+  deleteWholeOfflineBtn: 'Delete All Offline Cache',
+  downloadedBadgeQueueTpl: 'Downloaded ({count} · {active} active)',
+  downloadedBadgeTpl: 'Downloaded ({count})',
+  shelfItemsTab: 'Shelf Items',
+  shelfItemsDesc: 'Saves comic IDs, titles & covers only without using storage',
+  shelfDownloadedDesc: 'Locally downloaded comics with folders, live progress & offline reading',
+  noShelvesRightTopHint: 'No shelves yet, tap "+ New" above',
+  emptyShelfHint: 'This shelf is empty. Add titles from a comic detail page.',
+  downloadedChip: 'Offline',
+  allCountTpl: 'All ({count})',
+  uncategorizedCountTpl: 'Uncategorized ({count})',
+  orderRecentCached: 'Recently Cached',
+  orderByTitle: 'Title',
+  importZipCbz: 'Import .zip/.cbz',
+  dlQueueHeaderTpl: 'Download Queue ({count})',
+  clearFinished: 'Clear Finished',
+  emptyDownloadedAllHint: 'No downloaded comics yet. Tap Download on a comic or Import .zip/.cbz.',
+  emptyDownloadedFolderHint: 'No downloaded comics in this folder',
+  lanLibEmpty: 'No downloaded comics on server',
+  scanServerDir: 'Scan Server',
+  lanSearchHint: 'Filter server library by title, author, or tag...',
+  formatAll: 'All Formats',
+  formatFolder: 'Folder',
+  formatZip: 'ZIP/CBZ',
+  sortLatestScan: 'Latest Scan',
+  sortBySize: 'By Size',
+  sortByPages: 'By Pages',
+  sortByTitle: 'By Title',
+  lanLibNoMatch: 'No matching server comics found',
+  serverDlQueueEmpty: 'Server download queue is empty',
+  serverDlMetaTpl: '{status} · {progress}% · {done}/{total}P',
+  taskStatusRunningTpl: 'Downloading · {pct}% ({done}/{total}P)',
+  taskFetchingChapter: 'Fetching chapter pages...',
+  taskQueuedWaiting: 'Waiting in queue...',
+  taskPausedTpl: 'Paused · {done}/{total}P',
+  taskFailedTpl: 'Failed: {err}',
+  taskCompleted: 'Completed',
+  taskCancelled: 'Cancelled',
+  pause: 'Pause',
+  resumeAction: 'Resume',
+  badgePreparing: 'Preparing',
+  badgeDownloadingTpl: 'DL {pct}%',
+  badgeFailed: 'Failed',
+  badgePaused: 'Paused',
+  badgeChaptersPagesTpl: '{chapters}ch · {pages}P',
+  readerNoImagesErr: 'No chapter images found. Check your network or switch routes.',
+  readerAutoPaused: 'Auto-read paused',
+  readerAutoScrollOn: 'Auto-scroll enabled',
+  readerAutoFlipOn: 'Auto-flip enabled',
+  readerModeVerticalBanner: 'Webtoon · Continuous vertical scroll',
+  readerModeLtrBanner: 'L→R · Tap right or swipe left for next page',
+  readerModeRtlBanner: 'Manga · Tap left or swipe right for next page',
+  readerModeDoubleBanner: 'Double Page · Great for tablets & landscape',
+  readerFirstPageWithPrev: 'Page 1 · Switch to previous chapter',
+  readerFirstPage: 'Already on page 1',
+  readerLastPageWithNext: 'Last page · Tap "Next Ch." to continue',
+  readerLastPage: 'Already on last page',
+  readerThumbsTitleTpl: 'Quick Jump ({count} pages)',
+  readerChaptersTitleTpl: 'Chapters ({count})',
+  readerCurrent: 'Current',
+  readerBookmarksTitleTpl: 'Bookmarks ({count})',
+  readerBookmarkNoteHintTpl: 'Note for page {page} (optional)...',
+  readerBookmarkUpdated: 'Bookmark note updated',
+  readerBookmarkSavedTpl: 'Saved bookmark for page {page}',
+  readerUpdate: 'Update',
+  readerEmptyBookmarks: 'No bookmarks yet. Save the current page above.',
+  readerSettingsTitle: 'Reader Settings',
+  readerBackdrop: 'Canvas Backdrop',
+  readerBgObsidian: 'Deep Sea',
+  readerBgBlack: 'Black',
+  readerBgPaper: 'Paper',
+  readerDoubleRtl: 'Double Page RTL (Manga)',
+  readerDoubleCoverOffset: 'Separate Cover Page',
+  readerPageGapTpl: 'Webtoon Page Gap ({gap}px)',
+  readerAutoSpeedTpl: 'Auto-read Speed ({speed})',
+  readerAutoSpeedSub: 'Vertical scroll / timed page turn speed',
+  readerViewBookmarks: 'View Bookmarks & Notes',
+  readerBookmarksCountUnitTpl: '{count}',
+  readerPreloadCount: 'Preload Pages',
+  readerPreloadSub: 'Decrypt upcoming pages in background',
+  readerLoadFailed: 'Failed to load chapter images',
+  readerNextChapterBarTpl: 'Next Chapter: {chapter}',
+  readerNextChapterRtlTpl: '← Next: Ch. {index}',
+  readerNextChapterLtrTpl: 'Next: Ch. {index} →',
+  readerBookmarkToggleRemoved: 'Removed bookmark (long press for note)',
+  readerBookmarkToggleSavedTpl: 'Bookmarked page {page} (long press for note)',
+  readerPrevChapterBtn: '‹ Prev Ch.',
+  readerTocBtnTpl: 'Chapters ({count})',
+  readerNextChapterBtn: 'Next Ch. ›',
+  readerModeVertical: 'Webtoon',
+  readerModeLtr: 'L→R',
+  readerModeRtl: 'Manga',
+  readerModeDouble: 'Double',
+  readerImageRetry: 'Failed to load, tap to retry',
+  settingsTitle: 'Me & Settings',
+  checkinAlreadyTitle: 'Already Checked In',
+  checkinSuccessTitle: 'Checked In!',
+  checkinFailedTitle: 'Check-in Failed',
+  pinRequiredTitle: 'PIN Required',
+  enterPinUnlock: 'Enter PIN',
+  pairingSuccessTitle: 'Paired',
+  connSuccessTitle: 'Connected',
+  configImportedTitle: 'Config Imported',
+  probeResultTitle: 'Probe Result',
+  currentEffectiveAddrTpl: '{msg}\nActive URL: {url}',
+  enterLanPinTitle: 'Enter LAN PIN',
+  lanPinPromptTpl: 'Server ({url}) requires a PIN to unlock access token.',
+  enterPinPlaceholder: 'Enter PIN',
+  unlockAndConnect: 'Unlock & Connect',
+  unlockFailedTitle: 'Unlock Failed',
+  pairingConnFailedTitle: 'Pairing Failed',
+  pairingConnFailedMsgTpl: 'Could not reach ({urls}). Kept current URL:\n{prev}\n\nVerify both devices are on the same LAN and firewall allows the port.',
+  replaceWithImported: 'Use Imported URL Anyway',
+  keepOriginalAddr: 'Keep Current URL',
+  importPairingTitle: 'Import LAN Pairing URI',
+  importPairingPlaceholder: 'Paste jmlis://connect?... or http://IP:8800',
+  importAndConnect: 'Import & Connect',
+  invalidFormatTitle: 'Invalid Format',
+  invalidPairingMsg: 'Paste a jmlis://connect?... URI copied from Web Settings or a valid http URL.',
+  alreadyLatestTitle: 'Up to Date',
+  alreadyLatestMsgTpl: 'Current v{cur} is the latest version (remote: {tag}).',
+  checkUpdateFailedTitle: 'Update Check Failed',
+  cannotOpenBrowserTitle: 'Cannot Open Browser',
+  manualVisitRepoTpl: 'Please visit the repository manually:\n{url}',
+  statusProbing: 'Probing...',
+  statusLanCompactMsTpl: 'LAN {ms}ms',
+  statusLanCompact: 'LAN',
+  statusLanFullMsTpl: 'LAN Connected · {ms}ms',
+  statusLanFull: 'LAN Connected',
+  statusNeedPin: 'PIN Locked',
+  statusLanUnreachable: 'LAN Offline',
+  statusDirectCompact: 'Direct',
+  statusDirectFull: 'Direct Mode',
+  coinLabelTpl: 'Coins {coin} · {channel}',
+  channelLanSync: 'LAN Sync',
+  channelDirectSession: 'Direct Session',
+  checkingIn: 'Checking in...',
+  dailyCheckin: 'Check In',
+  dailyCalendar: 'Calendar',
+  logout: 'Sign Out',
+  notLoggedInTitle: 'Not Signed In',
+  notLoggedInDesc: 'Supports both Direct and LAN login',
+  sectionHybridMode: 'CONNECTION MODE',
+  prefAuto: 'Auto',
+  prefLanOnly: 'LAN Only',
+  prefDirectOnly: 'Direct Only',
+  lanConnectedDesc: 'Connected to LAN server (syncs progress, comments & server cache)',
+  lanPinDesc: 'LAN server is PIN-protected; scan QR or enter PIN to unlock',
+  lanUnreachableDesc: 'Forced LAN mode, but server is unreachable',
+  directPinDesc: 'LAN server detected with PIN lock; unlock to switch to LAN mode',
+  directDesc: 'Direct mobile connection to JM (supports login, favorites & check-in)',
+  sectionLanAddress: 'LAN SERVER ADDRESS',
+  connectedLatencyTpl: '● Connected ({ms}ms)',
+  connectedNoLatency: '● Connected',
+  addressLabel: 'URL',
+  tokenLabel: 'Token',
+  tokenPlaceholder: 'Optional (if PIN is enabled)',
+  probingConnection: 'Testing connection...',
+  saveAndProbe: 'Save & Test Connection',
+  scanPairingQr: 'Scan LAN Pairing QR',
+  scanPairingQrSub: 'Scan QR code from Web Settings to pair instantly',
+  pastePairingUri: 'Paste Pairing URI',
+  pastePairingUriSub: 'Import jmlis:// URI copied from Web Settings',
+  sectionAppProxy: 'APP PROXY (DIRECT MODE)',
+  enableAppProxy: 'Enable App Proxy',
+  proxyOnSubTpl: 'Active: {scheme}://{host}:{port} (LAN bypasses proxy)',
+  proxyReadyOffSub: 'Off (direct connection; saved proxy config retained)',
+  proxyIncompleteSub: 'Enter a valid proxy host and port first',
+  incompleteConfigTitle: 'Incomplete Configuration',
+  incompleteProxyMsg: 'Enter a valid proxy URL and port (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7891) first.',
+  proxyAddressLabel: 'Proxy URL',
+  usernameLabel: 'User',
+  optionalNoAuth: 'Optional',
+  passwordLabel: 'Pass',
+  optionalAutoEscape: 'Optional (auto-escaped)',
+  testingProxy: 'Testing proxy connectivity...',
+  testProxyConn: 'Test Proxy Connectivity',
+  cannotTestTitle: 'Cannot Test',
+  cannotTestProxyMsg: 'Enter a valid proxy URL and port first.',
+  testPassTitle: 'Test Passed',
+  testFailTitle: 'Connection Failed',
+  saveProxyConfig: 'Save Proxy Config',
+  invalidProxyTitle: 'Invalid Proxy URL',
+  invalidProxyMsg: 'Use http://host:port or socks5://host:port (port 1-65535), or http://user:pass@host:port.',
+  proxySavedTitle: 'Proxy Config Saved',
+  proxySavedOnMsgTpl: 'Proxy enabled: {scheme}://{host}:{port}',
+  proxySavedOffMsg: 'Saved; proxy switch is currently off (direct connection).',
+  proxyFooterNote: 'Supports HTTP (Basic/Digest auth) and SOCKS5, or http://user:pass@host:port. LAN server and private IPs always connect directly.',
+  sectionBlockedTags: 'BLOCKED KEYWORDS / TAGS',
+  blockedTagsPlaceholder: 'Enter tag or keyword to block...',
+  blockedTagsEmpty: 'No blocked keywords (syncs automatically with LAN server)',
+  sectionAppearanceAndAbout: 'LANGUAGE, APPEARANCE & ABOUT',
+  settingsTabAccount: 'Account',
+  settingsTabAppearance: 'Display',
+  settingsTabLan: 'LAN',
+  settingsTabProxy: 'Proxy',
+  sectionUpdatesAndAbout: 'UPDATES & ABOUT',
+  sectionInterfaceSettings: 'INTERFACE & PRIVACY',
+  sectionReaderDefaults: 'READER DEFAULTS',
+  languageTitle: 'Language',
+  langZhHans: '简中',
+  langZhHant: '繁中',
+  langEn: 'English',
+  remoteConvTitle: 'Traditional → Simplified',
+  remoteConvSub: 'Convert Traditional Chinese titles, tags & comments from JM into Simplified',
+  remoteConvAuto: 'Auto',
+  remoteConvAlways: 'Always',
+  remoteConvOff: 'Original',
+  themeTitle: 'Theme',
+  themeSystem: 'System',
+  themeLight: 'Light',
+  themeDark: 'Dark',
+  coverPrivacyTitle: 'Cover Privacy',
+  coverPrivacySub: 'Tap blurred covers to peek temporarily',
+  coverShow: 'Show',
+  coverBlur: 'Blur',
+  coverHide: 'Hide',
+  gridColumnsTitle: 'Grid Columns',
+  gridColumnsSub: 'Applies to comic grids; hides extra chips in 3-4 cols',
+  gridColumnsAuto: 'Auto',
+  gridColumns2: '2 Cols',
+  gridColumns3: '3 Cols',
+  gridColumns4: '4 Cols',
+  defaultReaderModeTitle: 'Default Reader Mode',
+  readerPreloadTitle: 'Reader Preload Pages',
+  readerPreloadSub: 'Decrypt upcoming pages in advance',
+  autoCheckUpdatesTitle: 'Auto-Check Updates on Launch',
+  autoCheckUpdatesSub: 'Check GitHub Releases automatically',
+  checkAppUpdateTitle: 'Check for App Updates',
+  checkingUpdatesSub: 'Checking GitHub Releases...',
+  newVersionFoundSubTpl: 'New version {tag} available, tap to install',
+  checkUpdateIdleSub: 'Check and download APK from GitHub Releases',
+  newVersionBadge: 'NEW',
+  aboutSubtitleTpl: 'v{ver} · Give it a Star on GitHub if you like it!',
+  starBtn: 'Star',
+  dailyCalendarFallback: 'Daily Check-in Calendar',
+  dailyStreakTpl: '{days} days checked in this month',
+  dailyProgressTpl: 'Progress {progress}',
+  daily3DaysTpl: '3 days: +{coin} Coins / +{exp} EXP',
+  daily7DaysTpl: '7 days: +{coin} Coins / +{exp} EXP',
+  dailyBonusChar: '★',
+  dailyCheckedToday: 'Checked in Today',
+  dailyCheckinNow: 'Check In Now',
+  qrTitle: 'Scan QR Code',
+  qrHint: 'Point camera at the QR code in Web "Settings → Mobile App LAN Pairing"',
+  qrInvalid: 'Not a valid JMlis pairing QR code',
+  qrImageNotFound: 'No valid JMlis pairing QR code found in the selected image',
+  qrImageParseFailed: 'Failed to decode image QR code; try camera scan or paste URI',
+  qrNoPermissionTitle: 'Camera Permission Denied',
+  qrUnsupportedTitle: 'Camera Scan Unavailable',
+  qrFailedTitle: 'Camera Error',
+  qrNoPermissionMsg: 'Allow camera access in system settings, or pick a QR image from your gallery below.',
+  qrUnsupportedMsg: 'Pick a QR image from your gallery below, or paste the pairing URI in Settings.',
+  qrAnalyzing: 'Scanning image...',
+  qrPickFromAlbum: 'Scan QR from Gallery',
+  updateCachedReady: 'Cached APK ready to install',
+  updatePartialKeptTpl: '{bytes} downloaded, ready to resume',
+  updateResuming: 'Resuming download...',
+  updateDownloadingFromGh: 'Downloading APK from GitHub Releases...',
+  updateContinueDownload: 'Continuing download...',
+  updateRetryWaitTpl: 'Network hiccup, retrying ({attempt}/{max}) in {sec}s...',
+  updateDownloadedOpening: 'Download complete, launching installer...',
+  updateFailedKeptTpl: 'Kept {bytes} progress; tap below to resume',
+  updateCopiedLink: 'Cannot open browser; download link copied to clipboard',
+  updateFoundTitleTpl: 'New Version {tag}',
+  updateVersionMetaTpl: 'Current v{cur} → Latest {tag}',
+  updatePublishedAtTpl: 'Published {date}',
+  updateEmptyBody: 'No release notes provided. Updating is recommended.',
+  updateProgressPctTpl: 'Downloading APK {pct}%',
+  updateProgress: 'Downloading APK...',
+  updateKeptPctTpl: 'Saved progress {pct}%',
+  updateKeptProgress: 'Partial download saved',
+  updateCancelDownload: 'Cancel Download',
+  updateOpeningInstaller: 'Opening installer...',
+  updateInstallNow: 'Install Update',
+  updateResumePctTpl: 'Resume ({pct}%)',
+  updateResume: 'Resume Download',
+  updateDownloadAndInstall: 'Download & Install',
+  updateGoGithub: 'Download on GitHub',
+  updateOpenInBrowser: 'Open in Browser',
+  updateIgnoreVersion: 'Ignore This Version',
+);

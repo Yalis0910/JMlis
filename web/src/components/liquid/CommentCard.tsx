@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowUpRight, MessageSquareReply, ThumbsUp } from 'lucide-react';
 import type { CommentItem } from '../../api/client';
+import { useI18n } from '../../i18n/useI18n';
 import { cleanHtmlText } from '../../utils/text';
 
 const AVATAR_PALETTES = ['#25414A', '#355B63', '#557B79', '#3E6B66', '#4A5E6D'];
@@ -20,8 +21,9 @@ export function CommentCard({
   onReply?: (comment: CommentItem) => void;
   onOpenAlbum?: (albumId: string) => void;
 }) {
-  const cleanContent = cleanHtmlText(item.content);
-  const name = item.username || '匿名读者';
+  const { t, td } = useI18n();
+  const cleanContent = td(cleanHtmlText(item.content));
+  const name = item.username ? td(item.username) : t('common.anonymousReader');
 
   return (
     <div className="liquid-solid-card p-5 space-y-2.5 flex flex-col justify-between">
@@ -42,7 +44,7 @@ export function CommentCard({
                     className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                     style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                   >
-                    {item.level_name}
+                    {td(item.level_name)}
                   </span>
                 )}
                 {item.spoiler && (
@@ -50,7 +52,7 @@ export function CommentCard({
                     className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                     style={{ backgroundColor: 'rgba(181, 117, 28, 0.14)', color: 'var(--liquid-warning)' }}
                   >
-                    剧透
+                    {t('comment.spoiler')}
                   </span>
                 )}
               </div>
@@ -71,7 +73,7 @@ export function CommentCard({
         </div>
 
         <p className="text-[14px] whitespace-pre-wrap leading-relaxed break-words">
-          {cleanContent || '（空评论）'}
+          {cleanContent || t('comment.empty')}
         </p>
 
         {item.replies.length > 0 && (
@@ -82,9 +84,9 @@ export function CommentCard({
             {item.replies.map((rep) => (
               <div key={rep.cid} className="text-[12.5px] leading-relaxed break-words">
                 <span className="font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-                  {rep.username || '匿名'}：
+                  {rep.username ? td(rep.username) : t('common.anonymous')}：
                 </span>
-                <span style={{ color: 'var(--liquid-ink)' }}>{cleanHtmlText(rep.content)}</span>
+                <span style={{ color: 'var(--liquid-ink)' }}>{td(cleanHtmlText(rep.content))}</span>
               </div>
             ))}
           </div>
@@ -100,7 +102,7 @@ export function CommentCard({
               className="min-h-[30px] inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
               style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
             >
-              查看漫画 JM{item.album_id} <ArrowUpRight className="w-3.5 h-3.5" />
+              {t('comment.viewAlbum', { id: item.album_id })} <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           )}
           {onReply && (
@@ -110,7 +112,7 @@ export function CommentCard({
               className="min-h-[30px] inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer liquid-tactile"
               style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-muted)' }}
             >
-              <MessageSquareReply className="w-3.5 h-3.5" /> 回复
+              <MessageSquareReply className="w-3.5 h-3.5" /> {t('comment.reply')}
             </button>
           )}
         </div>

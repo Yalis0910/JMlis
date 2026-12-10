@@ -7,12 +7,30 @@ import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
-import { BottomSheet, ConfirmSheet, InsetGroup, InsetRow, PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
+import {
+  BottomSheet,
+  ConfirmSheet,
+  EditorialTabBar,
+  InsetGroup,
+  InsetRow,
+  LiquidGlassDock,
+  PaginationBar,
+  PillSelect,
+  SegmentedControl,
+  SkeletonCardGrid,
+  SlidingRail,
+  SoftTag,
+  SoftTagRow,
+} from '../../components/liquid/LiquidControls';
+import { useComicGrid } from '../../utils/grid';
+import { useI18n } from '../../i18n/useI18n';
 
 export function FavoritesPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { t, td } = useI18n();
+  const { gridClass } = useComicGrid();
   const { showToast } = useAppStore();
 
   const activeTab = (params.get('tab') as 'fav' | 'shelves' | 'tracked' | 'bookmarks' | 'history') || 'fav';
@@ -103,7 +121,7 @@ export function FavoritesPage() {
   const scanLibraryMutation = useMutation({
     mutationFn: api.scanLibrary,
     onSuccess: (res) => {
-      showToast(`扫描完成，共 ${res.count} 本已下载漫画`, 'success');
+      showToast(t('fav.toastScanDone', { count: res.count }), 'success');
       queryClient.setQueryData(['library'], res.items);
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -114,7 +132,7 @@ export function FavoritesPage() {
       api.deleteLibraryItem(id, removeFiles),
     onSuccess: () => {
       setSelectedDownloaded(null);
-      showToast('已删除', 'success');
+      showToast(t('fav.toastDeleted'), 'success');
       queryClient.invalidateQueries({ queryKey: ['library'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -125,8 +143,8 @@ export function FavoritesPage() {
     onSuccess: (res) => {
       showToast(
         res.failed > 0
-          ? `批量刮削完成：成功 ${res.scraped} 本，失败 ${res.failed} 本`
-          : `批量刮削成功 ${res.scraped} 本`,
+          ? t('fav.toastBatchScrapeMixed', { ok: res.scraped, fail: res.failed })
+          : t('fav.toastBatchScrapeOk', { ok: res.scraped }),
         res.failed > 0 ? 'default' : 'success'
       );
       setSelectedLibIds([]);
@@ -139,7 +157,7 @@ export function FavoritesPage() {
   const batchDeleteLibMutation = useMutation({
     mutationFn: (ids: string[]) => api.batchDeleteLibrary(ids, true),
     onSuccess: (res) => {
-      showToast(`已移除 ${res.deleted} 本本地漫画`, 'success');
+      showToast(t('fav.toastBatchDeleted', { count: res.deleted }), 'success');
       setSelectedLibIds([]);
       setBatchLibMode(false);
       queryClient.invalidateQueries({ queryKey: ['library'] });
@@ -152,7 +170,7 @@ export function FavoritesPage() {
     onSuccess: (updated) => {
       setSelectedDownloaded(updated);
       setScrapeJmId('');
-      showToast('已从在线接口补全元信息', 'success');
+      showToast(t('fav.toastScrapeOk'), 'success');
       queryClient.invalidateQueries({ queryKey: ['library'] });
       queryClient.invalidateQueries({ queryKey: ['libraryDetail', updated.album_id] });
     },
@@ -161,20 +179,20 @@ export function FavoritesPage() {
 
   const updateDownloadedMetaMutation = useMutation({
     mutationFn: () => {
-      if (!selectedDownloaded) throw new Error('未选择漫画');
+      if (!selectedDownloaded) throw new Error(t('fav.toastNoComicSelected'));
       return api.updateLibraryMeta(selectedDownloaded.album_id, {
         title: metaTitle.trim(),
         author: metaAuthor.trim(),
         tags: metaTags
           .split(/[,，\s]+/)
-          .map((t) => t.trim())
+          .map((tag) => tag.trim())
           .filter(Boolean),
       });
     },
     onSuccess: (updated) => {
       setSelectedDownloaded(updated);
       setEditingMeta(false);
-      showToast('本地元信息已保存', 'success');
+      showToast(t('fav.toastMetaSaved'), 'success');
       queryClient.invalidateQueries({ queryKey: ['library'] });
       queryClient.invalidateQueries({ queryKey: ['libraryDetail', updated.album_id] });
     },
@@ -246,8 +264,8 @@ export function FavoritesPage() {
     onSuccess: (res) => {
       showToast(
         res.updates > 0
-          ? `检查完成，发现 ${res.updates} 部漫画有新章节`
-          : `已检查 ${res.checked} 部漫画，暂无新章节`,
+          ? t('fav.toastTrackedUpdates', { count: res.updates })
+          : t('fav.toastTrackedNoUpdates', { count: res.checked }),
         res.updates > 0 ? 'success' : 'default'
       );
       queryClient.invalidateQueries({ queryKey: ['tracked'] });
@@ -273,7 +291,7 @@ export function FavoritesPage() {
     onSuccess: () => {
       setEditingBookmark(null);
       setBookmarkNoteDraft('');
-      showToast('书签备注已保存', 'success');
+      showToast(t('fav.toastBookmarkNoteSaved'), 'success');
       queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -286,7 +304,7 @@ export function FavoritesPage() {
         'folder'
       ),
     onSuccess: (tasks) => {
-      showToast(`已将书单内 ${tasks.length} 部漫画加入下载队列`, 'success');
+      showToast(t('fav.toastShelfBatchQueued', { count: tasks.length }), 'success');
       queryClient.invalidateQueries({ queryKey: ['downloads'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -297,7 +315,7 @@ export function FavoritesPage() {
     onSuccess: (created) => {
       setNewShelfName('');
       setSelectedShelfId(created.shelf_id);
-      showToast('书单已创建', 'success');
+      showToast(t('fav.toastShelfCreated'), 'success');
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -305,13 +323,13 @@ export function FavoritesPage() {
 
   const renameShelfMutation = useMutation({
     mutationFn: () => {
-      if (!renameTarget) throw new Error('未选择书单');
+      if (!renameTarget) throw new Error(t('fav.toastNoShelfSelected'));
       return api.saveShelf({ shelf_id: renameTarget.shelf_id, name: renameValue.trim() });
     },
     onSuccess: () => {
       setRenameTarget(null);
       setRenameValue('');
-      showToast('书单已重命名', 'success');
+      showToast(t('fav.toastShelfRenamed'), 'success');
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -321,7 +339,7 @@ export function FavoritesPage() {
     mutationFn: () => api.login(username.trim(), password, impl),
     onSuccess: () => {
       setPassword('');
-      showToast('登录成功', 'success');
+      showToast(t('fav.toastLoginSuccess'), 'success');
       queryClient.invalidateQueries({ queryKey: ['userStatus'] });
       queryClient.invalidateQueries({ queryKey: ['favorites'] });
     },
@@ -331,7 +349,7 @@ export function FavoritesPage() {
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
-      showToast('已退出登录');
+      showToast(t('fav.toastLoggedOut'));
       queryClient.invalidateQueries({ queryKey: ['userStatus'] });
     },
   });
@@ -339,7 +357,14 @@ export function FavoritesPage() {
   const checkinMutation = useMutation({
     mutationFn: api.dailyCheckin,
     onSuccess: (res) => {
-      showToast(res.msg || (res.already_checked_in ? '今日已签到' : '签到成功'), 'success');
+      showToast(
+        res.msg
+          ? td(res.msg)
+          : res.already_checked_in
+            ? t('fav.toastCheckedInAlready')
+            : t('fav.toastCheckedInSuccess'),
+        'success'
+      );
       queryClient.invalidateQueries({ queryKey: ['userStatus'] });
       queryClient.invalidateQueries({ queryKey: ['dailyInfo'] });
     },
@@ -359,8 +384,8 @@ export function FavoritesPage() {
   };
 
   const folderOptions = [
-    { value: '0', label: '全部收藏夹' },
-    ...(favData?.folders || []).map((f) => ({ value: f.folder_id, label: f.name })),
+    { value: '0', label: t('fav.allFolders') },
+    ...(favData?.folders || []).map((f) => ({ value: f.folder_id, label: td(f.name) })),
   ];
 
   const expPct = Number(status?.profile?.exp_percent ?? 0);
@@ -370,21 +395,21 @@ export function FavoritesPage() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <p className="text-[12px] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--liquid-accent)' }}>
-            LIBRARY &amp; ACCOUNT
+            {t('fav.eyebrow')}
           </p>
           <h1 className="text-[32px] sm:text-[38px] font-medium tracking-[-0.03em] leading-[1.12]">
-            收藏与记录
+            {t('fav.title')}
           </h1>
         </div>
-        <SegmentedControl
+        <EditorialTabBar
           value={activeTab}
-          onChange={(t) => setParams({ tab: t })}
+          onChange={(tabVal) => setParams({ tab: tabVal })}
           options={[
-            { value: 'fav', label: '云端收藏' },
-            { value: 'shelves', label: '本地书单' },
-            { value: 'tracked', label: '追漫' },
-            { value: 'bookmarks', label: '书签' },
-            { value: 'history', label: '历史' },
+            { value: 'fav', label: t('fav.tab.fav') },
+            { value: 'shelves', label: t('fav.tab.shelves') },
+            { value: 'tracked', label: t('fav.tab.tracked') },
+            { value: 'bookmarks', label: t('fav.tab.bookmarks') },
+            { value: 'history', label: t('fav.tab.history') },
           ]}
         />
       </div>
@@ -398,16 +423,16 @@ export function FavoritesPage() {
           className="liquid-solid-card p-7 sm:p-8 max-w-md mx-auto space-y-4"
         >
           <div>
-            <h2 className="text-[22px] font-semibold tracking-tight">登录 JM 账号</h2>
+            <h2 className="text-[22px] font-semibold tracking-tight">{t('fav.loginTitle')}</h2>
             <p className="text-[13px] mt-1" style={{ color: 'var(--liquid-muted)' }}>
-              凭据仅通过 AES-256-GCM 加密保存在本地服务端
+              {t('fav.loginDesc')}
             </p>
           </div>
           <input
             type="text"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="用户名或邮箱"
+            placeholder={t('fav.usernamePlaceholder')}
             className="w-full min-h-[44px] rounded-full px-4 py-2.5 text-[15px] outline-none liquid-focus-ring"
             style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
           />
@@ -415,20 +440,20 @@ export function FavoritesPage() {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="密码"
+            placeholder={t('fav.passwordPlaceholder')}
             className="w-full min-h-[44px] rounded-full px-4 py-2.5 text-[15px] outline-none liquid-focus-ring"
             style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
           />
           <div className="flex items-center justify-between">
             <span className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-              登录通道
+              {t('fav.loginChannel')}
             </span>
             <SegmentedControl
               value={impl}
               onChange={setImpl}
               options={[
-                { value: 'api', label: 'APP 端' },
-                { value: 'html', label: '网页端' },
+                { value: 'api', label: t('fav.channelApp') },
+                { value: 'html', label: t('fav.channelWeb') },
               ]}
             />
           </div>
@@ -438,7 +463,7 @@ export function FavoritesPage() {
             className="w-full min-h-[46px] py-2.5 rounded-full text-[15px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            {loginMutation.isPending ? '登录中...' : '登录'}
+            {loginMutation.isPending ? t('fav.loggingIn') : t('fav.loginBtn')}
           </button>
         </form>
       )}
@@ -461,13 +486,13 @@ export function FavoritesPage() {
                       className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
                       style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                     >
-                      Lv.{String(status.profile?.level ?? 1)} · {String(status.profile.level_name)}
+                      Lv.{String(status.profile?.level ?? 1)} · {td(String(status.profile.level_name))}
                     </span>
                   )}
                 </div>
                 <div className="flex items-center gap-3 text-[12px]" style={{ color: 'var(--liquid-muted)' }}>
-                  <span>金币 {String(status.profile?.coin ?? 0)}</span>
-                  <span>· 通道 {status.impl.toUpperCase()}</span>
+                  <span>{t('fav.coin', { coin: String(status.profile?.coin ?? 0) })}</span>
+                  <span>{t('fav.channel', { impl: status.impl.toUpperCase() })}</span>
                   {expPct > 0 && (
                     <span className="inline-flex items-center gap-1.5">
                       <span>EXP</span>
@@ -494,7 +519,7 @@ export function FavoritesPage() {
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-60 liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-scene)' }}
               >
-                <CalendarCheck className="w-3.5 h-3.5" /> {checkinMutation.isPending ? '签到中...' : '每日签到'}
+                <CalendarCheck className="w-3.5 h-3.5" /> {checkinMutation.isPending ? t('fav.checkingIn') : t('fav.dailyCheckin')}
               </button>
               <button
                 type="button"
@@ -502,7 +527,7 @@ export function FavoritesPage() {
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
               >
-                <CalendarDays className="w-3.5 h-3.5" /> 签到日历
+                <CalendarDays className="w-3.5 h-3.5" /> {t('fav.dailyCalendar')}
               </button>
               <button
                 type="button"
@@ -510,7 +535,7 @@ export function FavoritesPage() {
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
               >
-                <Download className="w-3.5 h-3.5" /> 导出 CSV
+                <Download className="w-3.5 h-3.5" /> {t('fav.exportCsv')}
               </button>
               <button
                 type="button"
@@ -518,42 +543,50 @@ export function FavoritesPage() {
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'rgba(197, 61, 67, 0.1)', color: 'var(--liquid-danger)' }}
               >
-                <LogOut className="w-3.5 h-3.5" /> 登出
+                <LogOut className="w-3.5 h-3.5" /> {t('fav.logout')}
               </button>
             </div>
           </div>
 
-          <LiquidGlass variant="tinted" radius={24} className="p-3.5 flex flex-wrap items-center gap-3">
-            <PillSelect
-              value={folderId}
-              onChange={(v) => {
-                setFolderId(v);
-                setPage(1);
-              }}
-              options={folderOptions}
-            />
-            <SegmentedControl
-              value={orderBy}
-              onChange={(v) => {
-                setOrderBy(v);
-                setPage(1);
-              }}
-              options={[
-                { value: 'mr', label: '收藏时间' },
-                { value: 'mp', label: '更新时间' },
-              ]}
-            />
-          </LiquidGlass>
+          <LiquidGlassDock
+            rows={[
+              <SoftTagRow key="fav-folders">
+                {folderOptions.map((opt) => (
+                  <SoftTag
+                    key={opt.value}
+                    label={opt.label}
+                    active={folderId === opt.value}
+                    onClick={() => {
+                      setFolderId(opt.value);
+                      setPage(1);
+                    }}
+                  />
+                ))}
+              </SoftTagRow>,
+              <SlidingRail
+                key="fav-order"
+                value={orderBy}
+                onChange={(v) => {
+                  setOrderBy(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: 'mr', label: t('fav.orderFavTime') },
+                  { value: 'mp', label: t('fav.orderUpdateTime') },
+                ]}
+              />,
+            ]}
+          />
 
           {favLoading ? (
             <SkeletonCardGrid count={10} />
           ) : favError ? (
             <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-              加载失败：{(favError as Error).message}
+              {t('common.loadFailed', { msg: (favError as Error).message })}
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+              <div className={gridClass}>
                 {(favData?.albums || []).map((a) => (
                   <ComicCard key={a.album_id} album={a} />
                 ))}
@@ -568,112 +601,124 @@ export function FavoritesPage() {
 
       {activeTab === 'shelves' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SegmentedControl<'items' | 'downloaded'>
-              value={shelfSubTab}
-              onChange={(sub) => setParams({ tab: 'shelves', sub })}
-              options={[
-                { value: 'items', label: `书单条目 (${shelves.reduce((acc, s) => acc + s.item_count, 0)})` },
-                { value: 'downloaded', label: `已下载漫画 (${localLibrary.length})` },
-              ]}
-            />
-            <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
-              {shelfSubTab === 'items'
-                ? '仅保存作品 ID、标题与封面信息，不占用本地磁盘'
-                : '已在服务端本地下载完成的漫画文件，可直接离线阅读或导出'}
-            </span>
-          </div>
-
-          {shelfSubTab === 'items' ? (
-            <>
-              <LiquidGlass variant="tinted" radius={24} className="p-3.5">
+          <LiquidGlassDock
+            rows={[
+              <div key="shelf-sub" className="flex flex-wrap items-center justify-between gap-3">
+                <SlidingRail<'items' | 'downloaded'>
+                  value={shelfSubTab}
+                  onChange={(sub) => setParams({ tab: 'shelves', sub })}
+                  options={[
+                    {
+                      value: 'items',
+                      label: t('fav.shelfItems', { count: shelves.reduce((acc, s) => acc + s.item_count, 0) }),
+                    },
+                    { value: 'downloaded', label: t('fav.shelfDownloaded', { count: localLibrary.length }) },
+                  ]}
+                />
+                <span className="text-[12px] px-1" style={{ color: 'var(--liquid-muted)' }}>
+                  {shelfSubTab === 'items'
+                    ? t('fav.shelfItemsHint')
+                    : t('fav.shelfDownloadedHint')}
+                </span>
+              </div>,
+              shelfSubTab === 'items' && shelves.length > 0 && (
+                <SoftTagRow key="shelf-list">
+                  {shelves.map((s) => {
+                    const active = s.shelf_id === activeShelfId;
+                    return (
+                      <div
+                        key={s.shelf_id}
+                        className="inline-flex items-center rounded-full shrink-0 transition-colors"
+                        style={{
+                          backgroundColor: active ? 'var(--liquid-focus-soft)' : 'transparent',
+                          border: active ? '1px solid rgba(126, 179, 176, 0.24)' : '1px solid transparent',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedShelfId(s.shelf_id)}
+                          className="pl-3 pr-1.5 py-1.5 text-[12.5px] cursor-pointer whitespace-nowrap"
+                          style={{
+                            color: active ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
+                            fontWeight: active ? 600 : 500,
+                          }}
+                        >
+                          {s.name} ({s.item_count})
+                        </button>
+                        <button
+                          type="button"
+                          title={t('fav.renameShelf')}
+                          onClick={() => {
+                            setRenameTarget({ shelf_id: s.shelf_id, name: s.name });
+                            setRenameValue(s.name);
+                          }}
+                          className="px-1 py-1.5 cursor-pointer opacity-65 hover:opacity-100"
+                          style={{ color: active ? 'var(--liquid-accent)' : 'var(--liquid-muted)' }}
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title={t('fav.deleteShelf')}
+                          onClick={() =>
+                            setConfirmAction({ type: 'deleteShelf', shelfId: s.shelf_id, name: s.name })
+                          }
+                          className="pr-2.5 pl-0.5 py-1.5 cursor-pointer opacity-65 hover:opacity-100"
+                          style={{ color: 'var(--liquid-danger)' }}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </SoftTagRow>
+              ),
+              shelfSubTab === 'items' && (
                 <form
+                  key="new-shelf-form"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (newShelfName.trim()) createShelfMutation.mutate();
                   }}
-                  className="flex flex-wrap sm:flex-nowrap items-center gap-2.5"
+                  className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5"
                 >
                   <input
                     type="text"
                     value={newShelfName}
                     onChange={(e) => setNewShelfName(e.target.value)}
-                    placeholder="新建本地书单 / 标签（无需登录）..."
-                    className="flex-1 min-w-[180px] min-h-[42px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
+                    placeholder={t('fav.newShelfPlaceholder')}
+                    className="flex-1 min-w-[180px] min-h-[38px] rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
                     style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
                   />
                   <button
                     type="submit"
                     disabled={!newShelfName.trim() || createShelfMutation.isPending}
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
                     style={{ backgroundColor: 'var(--liquid-scene)' }}
                   >
-                    <Plus className="w-4 h-4" /> 新建书单
+                    <Plus className="w-3.5 h-3.5" /> {t('fav.createShelf')}
                   </button>
                 </form>
-              </LiquidGlass>
+              ),
+            ]}
+          />
 
+          {shelfSubTab === 'items' ? (
+            <>
               {shelves.length === 0 ? (
                 <div className="liquid-solid-card p-10 text-center space-y-2">
                   <FolderHeart className="w-9 h-9 mx-auto opacity-30" />
-                  <p className="text-[15px] font-semibold">暂无书单条目文件夹</p>
+                  <p className="text-[15px] font-semibold">{t('fav.emptyShelves')}</p>
                   <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-                    可在上方新建书单，并在任意漫画详情页点击「加书单」分类收藏作品链接
+                    {t('fav.emptyShelvesHint')}
                   </p>
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {shelves.map((s) => {
-                      const active = s.shelf_id === activeShelfId;
-                      return (
-                        <div
-                          key={s.shelf_id}
-                          className="inline-flex items-center rounded-full overflow-hidden"
-                          style={{
-                            backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-solid)',
-                            border: active ? '1px solid transparent' : '1px solid var(--liquid-separator)',
-                          }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedShelfId(s.shelf_id)}
-                            className="min-h-[38px] pl-4 pr-2 py-1.5 text-[13px] font-medium cursor-pointer"
-                            style={{ color: active ? '#ffffff' : 'var(--liquid-ink)' }}
-                          >
-                            {s.name} ({s.item_count})
-                          </button>
-                          <button
-                            type="button"
-                            title="重命名书单"
-                            onClick={() => {
-                              setRenameTarget({ shelf_id: s.shelf_id, name: s.name });
-                              setRenameValue(s.name);
-                            }}
-                            className="px-1.5 py-1.5 cursor-pointer opacity-75 hover:opacity-100"
-                            style={{ color: active ? '#ffffff' : 'var(--liquid-muted)' }}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="删除书单"
-                            onClick={() =>
-                              setConfirmAction({ type: 'deleteShelf', shelfId: s.shelf_id, name: s.name })
-                            }
-                            className="pr-3 pl-1 py-1.5 cursor-pointer opacity-70 hover:opacity-100"
-                            style={{ color: active ? '#ffffff' : 'var(--liquid-danger)' }}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
 
                   {shelfItems.length === 0 ? (
                     <div className="liquid-solid-card p-10 text-center text-[13.5px]" style={{ color: 'var(--liquid-muted)' }}>
-                      该书单暂无作品，可在漫画详情页点击「加书单」添加
+                      {t('fav.emptyShelfItems')}
                     </div>
                   ) : (
                     <div className="space-y-4">
@@ -691,15 +736,15 @@ export function FavoritesPage() {
                         >
                           <Download className="w-3.5 h-3.5" />
                           {batchDownloadShelfMutation.isPending
-                            ? '正在入队...'
-                            : `批量下载书单 (${shelfItems.length})`}
+                            ? t('fav.queueing')
+                            : t('fav.batchDownloadShelf', { count: shelfItems.length })}
                         </button>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                      <div className={gridClass}>
                         {shelfItems.map((item) => (
                           <div key={item.album_id} className="relative group/shelf">
                             <ComicCard
-                              badge={downloadedIds.has(String(item.album_id)) ? '已下载' : undefined}
+                              badge={downloadedIds.has(String(item.album_id)) ? t('fav.downloadedBadge') : undefined}
                               album={{
                                 album_id: item.album_id,
                                 title: item.title,
@@ -710,7 +755,7 @@ export function FavoritesPage() {
                             />
                             <button
                               type="button"
-                              title="从书单移除"
+                              title={t('fav.removeFromShelf')}
                               onClick={async (e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -718,9 +763,9 @@ export function FavoritesPage() {
                                   await api.removeShelfItem(activeShelfId, item.album_id);
                                   queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
                                   queryClient.invalidateQueries({ queryKey: ['shelves'] });
-                                  showToast('已从书单移除');
+                                  showToast(t('album.toastShelfRemoved'));
                                 } catch (err) {
-                                  showToast((err as Error).message || '移除失败', 'error');
+                                  showToast((err as Error).message || t('fav.toastRemoveFailed'), 'error');
                                 }
                               }}
                               className="absolute bottom-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-85 sm:opacity-0 sm:group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
@@ -741,7 +786,7 @@ export function FavoritesPage() {
                 <div className="liquid-solid-card p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[13.5px] font-semibold">
-                      下载队列任务 ({activeDownloadTasks.length})
+                      {t('fav.dlQueueTasks', { count: activeDownloadTasks.length })}
                     </span>
                     <button
                       type="button"
@@ -749,26 +794,28 @@ export function FavoritesPage() {
                       className="text-[12.5px] font-semibold cursor-pointer"
                       style={{ color: 'var(--liquid-accent)' }}
                     >
-                      前往下载队列 →
+                      {t('fav.goDlQueue')}
                     </button>
                   </div>
                   <div className="space-y-2">
-                    {activeDownloadTasks.slice(0, 4).map((t) => (
-                      <div key={t.task_id} className="space-y-1">
+                    {activeDownloadTasks.slice(0, 4).map((task) => (
+                      <div key={task.task_id} className="space-y-1">
                         <div className="flex items-center justify-between text-[12px] gap-2">
-                          <span className="truncate font-medium">{t.title || `JM${t.album_id}`}</span>
-                          <span className="tabular-nums shrink-0" style={{ color: t.status === 'failed' ? 'var(--liquid-danger)' : 'var(--liquid-muted)' }}>
-                            {t.status === 'failed'
-                              ? '失败'
-                              : `${t.progress}% (${t.completed_count}/${t.total_count})`}
+                          <span className="truncate font-medium">
+                            {task.title ? td(task.title) : `JM${task.album_id}`}
+                          </span>
+                          <span className="tabular-nums shrink-0" style={{ color: task.status === 'failed' ? 'var(--liquid-danger)' : 'var(--liquid-muted)' }}>
+                            {task.status === 'failed'
+                              ? t('fav.failed')
+                              : `${task.progress}% (${task.completed_count}/${task.total_count})`}
                           </span>
                         </div>
                         <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
                           <div
                             className="h-full rounded-full transition-all"
                             style={{
-                              width: `${Math.min(100, t.progress)}%`,
-                              backgroundColor: t.status === 'failed' ? 'var(--liquid-danger)' : 'var(--liquid-focus)',
+                              width: `${Math.min(100, task.progress)}%`,
+                              backgroundColor: task.status === 'failed' ? 'var(--liquid-danger)' : 'var(--liquid-focus)',
                             }}
                           />
                         </div>
@@ -787,7 +834,7 @@ export function FavoritesPage() {
                         type="search"
                         value={downloadedFilter}
                         onChange={(e) => setDownloadedFilter(e.target.value)}
-                        placeholder="筛选已下载漫画..."
+                        placeholder={t('fav.filterDownloadedPlaceholder')}
                         className="flex-1 bg-transparent text-[13.5px] outline-none"
                         style={{ color: 'var(--liquid-ink)' }}
                       />
@@ -808,7 +855,7 @@ export function FavoritesPage() {
                           color: 'var(--liquid-accent)',
                         }}
                       >
-                        {batchLibMode ? '退出批量' : '批量管理'}
+                        {batchLibMode ? t('fav.exitBatch') : t('fav.batchManage')}
                       </button>
                     )}
                     <button
@@ -819,14 +866,14 @@ export function FavoritesPage() {
                       style={{ backgroundColor: 'var(--liquid-scene)' }}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${scanLibraryMutation.isPending ? 'animate-spin' : ''}`} />
-                      扫描本地目录
+                      {t('fav.scanLocalDir')}
                     </button>
                   </div>
                 </div>
                 {batchLibMode && (
                   <LiquidGlass variant="tinted" radius={20} className="p-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13px] font-medium px-2" style={{ color: 'var(--liquid-ink)' }}>
-                      已选择 <strong className="tabular-nums">{selectedLibIds.length}</strong> 本
+                      {t('fav.selectedCount')} <strong className="tabular-nums">{selectedLibIds.length}</strong> {t('fav.unitVolumes')}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -841,7 +888,7 @@ export function FavoritesPage() {
                         className="min-h-[34px] px-3 py-1 rounded-full text-[12.5px] font-semibold cursor-pointer"
                         style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
                       >
-                        {selectedLibIds.length === filteredDownloaded.length ? '取消全选' : '全选当前'}
+                        {selectedLibIds.length === filteredDownloaded.length ? t('fav.unselectAll') : t('fav.selectAllCurrent')}
                       </button>
                       <button
                         type="button"
@@ -854,10 +901,10 @@ export function FavoritesPage() {
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         {batchScrapeMutation.isPending
-                          ? '刮削中...'
+                          ? t('fav.scraping')
                           : selectedLibIds.length > 0
-                            ? `批量刮削 (${selectedLibIds.length})`
-                            : '一键刮削缺信息项'}
+                            ? t('fav.batchScrapeCount', { count: selectedLibIds.length })
+                            : t('fav.scrapeMissing')}
                       </button>
                       <button
                         type="button"
@@ -868,45 +915,57 @@ export function FavoritesPage() {
                         className="min-h-[34px] inline-flex items-center gap-1 px-3.5 py-1 rounded-full text-[12.5px] font-semibold cursor-pointer disabled:opacity-45"
                         style={{ backgroundColor: 'rgba(197, 61, 67, 0.14)', color: 'var(--liquid-danger)' }}
                       >
-                        <Trash2 className="w-3.5 h-3.5" /> 批量删除
+                        <Trash2 className="w-3.5 h-3.5" /> {t('fav.batchDelete')}
                       </button>
                     </div>
                   </LiquidGlass>
                 )}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SegmentedControl<'all' | 'unread' | 'reading' | 'finished'>
-                      value={downloadedReadFilter}
-                      onChange={setDownloadedReadFilter}
-                      options={[
-                        { value: 'all', label: '全部状态' },
-                        { value: 'unread', label: '未读' },
-                        { value: 'reading', label: '在读' },
-                        { value: 'finished', label: '已读完' },
-                      ]}
-                    />
-                    <PillSelect<'all' | 'folder' | 'zip' | 'pdf'>
-                      value={downloadedFormat}
-                      onChange={setDownloadedFormat}
-                      options={[
-                        { value: 'all', label: '全部格式' },
-                        { value: 'folder', label: '文件夹' },
-                        { value: 'zip', label: 'ZIP/CBZ' },
-                        { value: 'pdf', label: 'PDF' },
-                      ]}
-                    />
-                  </div>
-                  <PillSelect<'scanned_at' | 'size_bytes' | 'page_count' | 'title'>
-                    value={downloadedSortBy}
-                    onChange={setDownloadedSortBy}
-                    options={[
-                      { value: 'scanned_at', label: '按最新扫描' },
-                      { value: 'size_bytes', label: '按体积大小' },
-                      { value: 'page_count', label: '按页数最多' },
-                      { value: 'title', label: '按标题排序' },
-                    ]}
-                  />
-                </div>
+                <LiquidGlassDock
+                  rows={[
+                    <div key="dl-top" className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <SlidingRail<'all' | 'unread' | 'reading' | 'finished'>
+                          value={downloadedReadFilter}
+                          onChange={setDownloadedReadFilter}
+                          options={[
+                            { value: 'all', label: t('fav.readFilterAll') },
+                            { value: 'unread', label: t('fav.readFilterUnread') },
+                            { value: 'reading', label: t('fav.readFilterReading') },
+                            { value: 'finished', label: t('fav.readFilterFinished') },
+                          ]}
+                        />
+                      </div>
+                      <PillSelect<'scanned_at' | 'size_bytes' | 'page_count' | 'title'>
+                        value={downloadedSortBy}
+                        onChange={setDownloadedSortBy}
+                        options={[
+                          { value: 'scanned_at', label: t('fav.sortScanned') },
+                          { value: 'size_bytes', label: t('fav.sortSize') },
+                          { value: 'page_count', label: t('fav.sortPages') },
+                          { value: 'title', label: t('fav.sortTitle') },
+                        ]}
+                      />
+                    </div>,
+                    <SoftTagRow key="dl-format">
+                      {(
+                        [
+                          { value: 'all', label: t('fav.formatAll') },
+                          { value: 'folder', label: t('fav.formatFolder') },
+                          { value: 'zip', label: t('fav.formatZip') },
+                          { value: 'pdf', label: t('fav.formatPdf') },
+                        ] as const
+                      ).map((fmt) => (
+                        <SoftTag
+                          key={fmt.value}
+                          compact
+                          label={fmt.label}
+                          active={downloadedFormat === fmt.value}
+                          onClick={() => setDownloadedFormat(fmt.value)}
+                        />
+                      ))}
+                    </SoftTagRow>,
+                  ]}
+                />
               </div>
 
               {libraryLoading ? (
@@ -914,13 +973,13 @@ export function FavoritesPage() {
               ) : filteredDownloaded.length === 0 ? (
                 <div className="liquid-solid-card p-10 text-center space-y-2">
                   <HardDrive className="w-9 h-9 mx-auto opacity-30" />
-                  <p className="text-[15px] font-semibold">暂无已下载漫画</p>
+                  <p className="text-[15px] font-semibold">{t('fav.emptyDownloaded')}</p>
                   <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-                    在作品详情页点击下载，或前往「下载队列」创建任务后，已下载漫画会自动显示在这里
+                    {t('fav.emptyDownloadedHint')}
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                <div className={gridClass}>
                   {filteredDownloaded.map((item) => {
                     const isChecked = selectedLibIds.includes(item.album_id);
                     return (
@@ -945,7 +1004,7 @@ export function FavoritesPage() {
                           badge={
                             item.format === 'zip'
                               ? item.chapter_count > 1
-                                ? `ZIP · ${item.chapter_count}话`
+                                ? t('fav.zipChaptersBadge', { count: item.chapter_count })
                                 : 'ZIP'
                               : item.format === 'pdf'
                                 ? 'PDF'
@@ -985,7 +1044,7 @@ export function FavoritesPage() {
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <span className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-              共追踪 {tracked.length} 部连载作品
+              {t('fav.trackedSummary', { count: tracked.length })}
             </span>
             <button
               type="button"
@@ -995,38 +1054,40 @@ export function FavoritesPage() {
               style={{ backgroundColor: 'var(--liquid-scene)' }}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkTrackedMutation.isPending ? 'animate-spin' : ''}`} />
-              {checkTrackedMutation.isPending ? '检查中...' : '检查全部更新'}
+              {checkTrackedMutation.isPending ? t('fav.checkingUpdates') : t('fav.checkAllUpdates')}
             </button>
           </div>
 
           {tracked.length === 0 ? (
             <div className="liquid-solid-card p-10 text-center space-y-2">
               <BellRing className="w-9 h-9 mx-auto opacity-30" />
-              <p className="text-[15px] font-semibold">暂无追漫追踪</p>
+              <p className="text-[15px] font-semibold">{t('fav.emptyTracked')}</p>
               <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-                在任意漫画详情页点击「追漫」，即可在此集中检测新章节更新
+                {t('fav.emptyTrackedHint')}
               </p>
             </div>
           ) : (
-            <InsetGroup title={`追漫列表 (${tracked.length})`}>
-              {tracked.map((t, idx) => {
-                const hasNew = Boolean(t.has_update);
+            <InsetGroup title={t('fav.trackedListTitle', { count: tracked.length })}>
+              {tracked.map((track, idx) => {
+                const hasNew = Boolean(track.has_update);
                 return (
                   <div
-                    key={t.album_id}
+                    key={track.album_id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => navigate(`/album/${t.album_id}`)}
+                    onClick={() => navigate(`/album/${track.album_id}`)}
                     className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
                       idx < tracked.length - 1 ? 'liquid-hairline-b' : ''
                     }`}
                   >
                     <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={t.cover_url || `/api/v2/media/cover/${t.album_id}`} alt={t.title} />
+                      <CoverImage src={track.cover_url || `/api/v2/media/cover/${track.album_id}`} alt={td(track.title)} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-[14.5px] font-semibold truncate">{t.title || `JM${t.album_id}`}</span>
+                        <span className="text-[14.5px] font-semibold truncate">
+                          {track.title ? td(track.title) : `JM${track.album_id}`}
+                        </span>
                         {hasNew && (
                           <span
                             className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0"
@@ -1037,20 +1098,22 @@ export function FavoritesPage() {
                         )}
                       </div>
                       <div className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
-                        JM{t.album_id} · 已记录 {t.known_chapter_count} 话
-                        {t.last_checked_at ? ` · 上次检查 ${new Date(t.last_checked_at).toLocaleString()}` : ''}
+                        {t('fav.trackedChapters', { id: track.album_id, count: track.known_chapter_count })}
+                        {track.last_checked_at
+                          ? t('fav.lastChecked', { time: new Date(track.last_checked_at).toLocaleString() })
+                          : ''}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {hasNew && t.latest_photo_id && (
+                      {hasNew && track.latest_photo_id && (
                         <button
                           type="button"
                           onClick={async (e) => {
                             e.stopPropagation();
                             try {
-                              await api.createDownload(t.album_id, 'folder', t.latest_photo_id);
-                              await api.ackTrackedUpdate(t.album_id, t.remote_chapter_count, t.latest_photo_id);
-                              showToast('已入队最新章节下载并消除红点', 'success');
+                              await api.createDownload(track.album_id, 'folder', track.latest_photo_id);
+                              await api.ackTrackedUpdate(track.album_id, track.remote_chapter_count, track.latest_photo_id);
+                              showToast(t('fav.toastTrackedAck'), 'success');
                               queryClient.invalidateQueries({ queryKey: ['tracked'] });
                               queryClient.invalidateQueries({ queryKey: ['downloads'] });
                             } catch (err: any) {
@@ -1060,16 +1123,16 @@ export function FavoritesPage() {
                           className="min-h-[34px] px-3 py-1 rounded-full text-[12px] font-semibold text-white cursor-pointer liquid-tactile"
                           style={{ backgroundColor: 'var(--liquid-scene)' }}
                         >
-                          下最新话
+                          {t('fav.downloadLatest')}
                         </button>
                       )}
                       {hasNew && (
                         <button
                           type="button"
-                          title="标记已读"
+                          title={t('fav.markRead')}
                           onClick={async (e) => {
                             e.stopPropagation();
-                            await api.ackTrackedUpdate(t.album_id, t.remote_chapter_count, t.latest_photo_id);
+                            await api.ackTrackedUpdate(track.album_id, track.remote_chapter_count, track.latest_photo_id);
                             queryClient.invalidateQueries({ queryKey: ['tracked'] });
                           }}
                           className="p-2 cursor-pointer"
@@ -1080,10 +1143,10 @@ export function FavoritesPage() {
                       )}
                       <button
                         type="button"
-                        title="取消追踪"
+                        title={t('fav.untrack')}
                         onClick={async (e) => {
                           e.stopPropagation();
-                          await api.untrackComic(t.album_id);
+                          await api.untrackComic(track.album_id);
                           queryClient.invalidateQueries({ queryKey: ['tracked'] });
                         }}
                         className="p-2 cursor-pointer opacity-65 hover:opacity-100"
@@ -1105,13 +1168,13 @@ export function FavoritesPage() {
           {bookmarks.length === 0 ? (
             <div className="liquid-solid-card p-10 text-center space-y-2">
               <Bookmark className="w-9 h-9 mx-auto opacity-30" />
-              <p className="text-[15px] font-semibold">暂无阅读书签</p>
+              <p className="text-[15px] font-semibold">{t('fav.emptyBookmarks')}</p>
               <p className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-                阅读任意漫画时点击右上角书签按钮即可标记重要页码
+                {t('fav.emptyBookmarksHint')}
               </p>
             </div>
           ) : (
-            <InsetGroup title={`全部书签 (${bookmarks.length})`}>
+            <InsetGroup title={t('fav.allBookmarks', { count: bookmarks.length })}>
               {bookmarks.map((b, idx) => (
                 <div
                   key={b.bookmark_id}
@@ -1123,32 +1186,34 @@ export function FavoritesPage() {
                   }`}
                 >
                   <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                    <CoverImage src={b.cover_url || `/api/v2/media/cover/${b.album_id}`} alt={b.title} />
+                    <CoverImage src={b.cover_url || `/api/v2/media/cover/${b.album_id}`} alt={td(b.title)} />
                   </div>
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-[14.5px] font-semibold truncate">{b.title || `JM${b.album_id}`}</span>
+                      <span className="text-[14.5px] font-semibold truncate">
+                        {b.title ? td(b.title) : `JM${b.album_id}`}
+                      </span>
                       {b.source === 'local' && (
                         <span
                           className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0"
                           style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                         >
-                          本地
+                          {t('common.local')}
                         </span>
                       )}
                     </div>
                     <div className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
-                      {b.chapter_title ? `${b.chapter_title} · ` : ''}第 {b.page_index + 1} 页 · {new Date(b.updated_at).toLocaleString()}
+                      {b.chapter_title ? `${td(b.chapter_title)} · ` : ''}{t('common.pageOnly', { page: b.page_index + 1 })} · {new Date(b.updated_at).toLocaleString()}
                     </div>
                     {b.note && (
                       <div className="text-[12.5px] truncate" style={{ color: 'var(--liquid-ink)' }}>
-                        备注：{b.note}
+                        {t('fav.notePrefix', { note: b.note })}
                       </div>
                     )}
                   </div>
                   <button
                     type="button"
-                    title="编辑书签备注"
+                    title={t('fav.editBookmarkNote')}
                     onClick={(e) => {
                       e.stopPropagation();
                       setEditingBookmark(b);
@@ -1188,17 +1253,17 @@ export function FavoritesPage() {
                 className="min-h-[38px] px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'rgba(197, 61, 67, 0.1)', color: 'var(--liquid-danger)' }}
               >
-                清空全部记录
+                {t('fav.clearAllHistory')}
               </button>
             </div>
           )}
 
           {history.length === 0 ? (
             <div className="liquid-solid-card p-10 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
-              暂无阅读记录
+              {t('fav.emptyHistory')}
             </div>
           ) : (
-            <InsetGroup title={`最近阅读 (${history.length})`}>
+            <InsetGroup title={t('fav.recentHistory', { count: history.length })}>
               {history.map((h, idx) => {
                 const pct = h.total_pages
                   ? Math.min(100, Math.round(((h.page_index + 1) / h.total_pages) * 100))
@@ -1220,22 +1285,24 @@ export function FavoritesPage() {
                     }`}
                   >
                     <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={h.cover_url || `/api/v2/media/cover/${h.album_id}`} alt={h.title} />
+                      <CoverImage src={h.cover_url || `/api/v2/media/cover/${h.album_id}`} alt={td(h.title)} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center gap-2">
-                        <span className="text-[14.5px] font-semibold truncate">{h.title || `JM${h.album_id}`}</span>
+                        <span className="text-[14.5px] font-semibold truncate">
+                          {h.title ? td(h.title) : `JM${h.album_id}`}
+                        </span>
                         {h.source === 'local' && (
                           <span
                             className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0"
                             style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                           >
-                            本地
+                            {t('common.local')}
                           </span>
                         )}
                       </div>
                       <div className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
-                        第 {h.page_index + 1} / {h.total_pages || '?'} 页 ({pct}%) · {new Date(h.updated_at).toLocaleString()}
+                        {t('common.pageOf', { page: h.page_index + 1, total: h.total_pages || '?' })} ({pct}%) · {new Date(h.updated_at).toLocaleString()}
                       </div>
                       <div className="h-1.5 w-full max-w-xs rounded-full overflow-hidden" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
                         <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: 'var(--liquid-focus)' }} />
@@ -1250,7 +1317,7 @@ export function FavoritesPage() {
                       className="min-h-[34px] px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'var(--liquid-scene)' }}
                     >
-                      续读
+                      {t('common.resume')}
                     </button>
                     <button
                       type="button"
@@ -1273,28 +1340,32 @@ export function FavoritesPage() {
       )}
 
       {/* 签到日历 Sheet */}
-      <BottomSheet open={dailyOpen} onClose={() => setDailyOpen(false)} title={dailyInfo?.event_name || '每日签到日历'}>
+      <BottomSheet
+        open={dailyOpen}
+        onClose={() => setDailyOpen(false)}
+        title={dailyInfo?.event_name ? td(dailyInfo.event_name) : t('fav.dailyTitleFallback')}
+      >
         {dailyLoading ? (
           <div className="py-10 text-center text-[13.5px]" style={{ color: 'var(--liquid-muted)' }}>
-            正在获取签到日历...
+            {t('fav.dailyLoading')}
           </div>
         ) : dailyError ? (
           <div className="py-8 text-center text-[13.5px]" style={{ color: 'var(--liquid-danger)' }}>
-            获取失败：{(dailyError as Error).message}
+            {t('fav.dailyFetchFailed', { msg: (dailyError as Error).message })}
           </div>
         ) : dailyInfo ? (
           <div className="space-y-5">
             <div className="liquid-solid-card p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[14px] font-semibold">
-                  本月累计打卡 <span className="tabular-nums">{dailyInfo.streak_days}</span> 天
+                  {t('fav.dailyStreak')} <span className="tabular-nums">{dailyInfo.streak_days}</span> {t('fav.dailyDaysUnit')}
                 </span>
                 {dailyInfo.progress_text && (
                   <span
                     className="px-2.5 py-0.5 rounded-full text-[11.5px] font-semibold tabular-nums"
                     style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                   >
-                    进度 {dailyInfo.progress_text}
+                    {t('fav.dailyProgress', { text: dailyInfo.progress_text })}
                   </span>
                 )}
               </div>
@@ -1303,13 +1374,19 @@ export function FavoritesPage() {
                   {dailyInfo.rewards.three_days_coin && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
                       <Sparkles className="w-3 h-3" style={{ color: 'var(--liquid-accent)' }} />
-                      满3天：+{dailyInfo.rewards.three_days_coin} 金币 / +{dailyInfo.rewards.three_days_exp} EXP
+                      {t('fav.daily3Days', {
+                        coin: dailyInfo.rewards.three_days_coin,
+                        exp: dailyInfo.rewards.three_days_exp,
+                      })}
                     </span>
                   )}
                   {dailyInfo.rewards.seven_days_coin && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
                       <Sparkles className="w-3 h-3" style={{ color: 'var(--liquid-accent)' }} />
-                      满7天：+{dailyInfo.rewards.seven_days_coin} 金币 / +{dailyInfo.rewards.seven_days_exp} EXP
+                      {t('fav.daily7Days', {
+                        coin: dailyInfo.rewards.seven_days_coin,
+                        exp: dailyInfo.rewards.seven_days_exp,
+                      })}
                     </span>
                   )}
                 </div>
@@ -1340,7 +1417,7 @@ export function FavoritesPage() {
                     {isSigned ? (
                       <Check className="w-3 h-3" />
                     ) : d.bonus ? (
-                      <span className="text-[9px]" style={{ color: 'var(--liquid-accent)' }}>奖励</span>
+                      <span className="text-[9px]" style={{ color: 'var(--liquid-accent)' }}>{t('fav.dailyBonus')}</span>
                     ) : null}
                   </div>
                 );
@@ -1354,7 +1431,11 @@ export function FavoritesPage() {
               className="w-full min-h-[44px] rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-55 liquid-tactile"
               style={{ backgroundColor: 'var(--liquid-scene)' }}
             >
-              {dailyInfo.checked_in_today ? '今日已完成打卡' : checkinMutation.isPending ? '签到中...' : '立即打卡签到'}
+              {dailyInfo.checked_in_today
+                ? t('fav.dailyCheckedToday')
+                : checkinMutation.isPending
+                  ? t('fav.checkingIn')
+                  : t('fav.dailySignNow')}
             </button>
           </div>
         ) : null}
@@ -1364,7 +1445,7 @@ export function FavoritesPage() {
       <BottomSheet
         open={!!renameTarget}
         onClose={() => setRenameTarget(null)}
-        title={`重命名书单：${renameTarget?.name || ''}`}
+        title={t('fav.renameShelfTitle', { name: renameTarget?.name || '' })}
       >
         <form
           onSubmit={(e) => {
@@ -1377,7 +1458,7 @@ export function FavoritesPage() {
             type="text"
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}
-            placeholder="输入新的书单名称"
+            placeholder={t('fav.renameShelfPlaceholder')}
             className="w-full min-h-[44px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
             style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
           />
@@ -1387,7 +1468,7 @@ export function FavoritesPage() {
             className="w-full min-h-[44px] rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            {renameShelfMutation.isPending ? '保存中...' : '保存新名称'}
+            {renameShelfMutation.isPending ? t('common.saving') : t('fav.saveNewName')}
           </button>
         </form>
       </BottomSheet>
@@ -1395,7 +1476,7 @@ export function FavoritesPage() {
       <BottomSheet
         open={!!editingBookmark}
         onClose={() => setEditingBookmark(null)}
-        title="编辑书签备注"
+        title={t('fav.editBookmarkNote')}
       >
         <form
           onSubmit={(e) => {
@@ -1408,7 +1489,7 @@ export function FavoritesPage() {
             type="text"
             value={bookmarkNoteDraft}
             onChange={(e) => setBookmarkNoteDraft(e.target.value)}
-            placeholder="输入备注说明（如名场面/剧情节点）..."
+            placeholder={t('fav.bookmarkNotePlaceholder')}
             className="w-full min-h-[44px] rounded-full px-4 py-2 text-[14.5px] outline-none liquid-focus-ring"
             style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
           />
@@ -1418,7 +1499,7 @@ export function FavoritesPage() {
             className="w-full min-h-[44px] rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            {saveBookmarkNoteMutation.isPending ? '保存中...' : '保存备注'}
+            {saveBookmarkNoteMutation.isPending ? t('common.saving') : t('fav.saveNote')}
           </button>
         </form>
       </BottomSheet>
@@ -1427,13 +1508,13 @@ export function FavoritesPage() {
       <BottomSheet
         open={!!selectedDownloaded}
         onClose={() => setSelectedDownloaded(null)}
-        title={selectedDownloaded?.title || '已下载漫画'}
+        title={selectedDownloaded?.title ? td(selectedDownloaded.title) : t('fav.downloadedSheetTitle')}
       >
         {selectedDownloaded && (
           <div className="space-y-4">
             <div className="text-[12.5px] break-all px-1 space-y-1" style={{ color: 'var(--liquid-muted)' }}>
-              {selectedDownloaded.author && <div>作者：{selectedDownloaded.author}</div>}
-              <div>路径：{selectedDownloaded.path}</div>
+              {selectedDownloaded.author && <div>{t('fav.authorLabel', { author: td(selectedDownloaded.author) })}</div>}
+              <div>{t('fav.pathLabel', { path: selectedDownloaded.path })}</div>
             </div>
             {selectedDownloadedHistory &&
               selectedDownloadedHistory.source === 'local' &&
@@ -1447,18 +1528,18 @@ export function FavoritesPage() {
                 className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-scene)' }}
               >
-                <BookOpen className="w-4 h-4" /> 继续阅读（第 {selectedDownloadedHistory.page_index + 1} 页）
+                <BookOpen className="w-4 h-4" /> {t('album.continueReadingPage', { page: selectedDownloadedHistory.page_index + 1 })}
               </button>
             )}
             {selectedDownloaded.format === 'pdf' ? (
-              <InsetGroup title="PDF 文档">
+              <InsetGroup title={t('fav.pdfGroupTitle')}>
                 <InsetRow
-                  label="在浏览器中打开 PDF"
+                  label={t('fav.openPdfBrowser')}
                   onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, true), '_blank')}
                   right={<BookOpen className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
                 />
                 <InsetRow
-                  label="下载 PDF 到本机"
+                  label={t('fav.downloadPdfLocal')}
                   isLast
                   onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id), '_blank')}
                   right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
@@ -1466,14 +1547,14 @@ export function FavoritesPage() {
               </InsetGroup>
             ) : (
               <>
-                <InsetGroup title={`章节 (${selectedDownloadedDetail?.chapters?.length || selectedDownloaded.chapter_count})`}>
+                <InsetGroup title={t('fav.chaptersGroup', { count: selectedDownloadedDetail?.chapters?.length || selectedDownloaded.chapter_count })}>
                   {(selectedDownloadedDetail?.chapters || [
                     { chapter_id: '1', index: 1, name: selectedDownloaded.title, page_count: selectedDownloaded.page_count },
                   ]).map((ch, idx, arr) => (
                     <InsetRow
                       key={ch.chapter_id}
-                      label={ch.name}
-                      sublabel={`${ch.page_count} 页`}
+                      label={td(ch.name)}
+                      sublabel={t('common.pagesCount', { count: ch.page_count })}
                       isLast={idx === arr.length - 1}
                       onClick={() => {
                         setSelectedDownloaded(null);
@@ -1481,28 +1562,28 @@ export function FavoritesPage() {
                       }}
                       right={
                         <span className="text-[13px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-                          阅读
+                          {t('common.read')}
                         </span>
                       }
                     />
                   ))}
                 </InsetGroup>
-                <InsetGroup title="导出与元信息">
+                <InsetGroup title={t('fav.exportAndMeta')}>
                   <InsetRow
-                    label="导出打包下载 (.zip)"
-                    sublabel="标准 ZIP 压缩包"
+                    label={t('fav.exportZip')}
+                    sublabel={t('fav.exportZipDesc')}
                     onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, false, 'zip'), '_blank')}
                     right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
                   />
                   <InsetRow
-                    label="导出漫画归档 (.cbz)"
-                    sublabel="适用于第三方专业漫画阅读器"
+                    label={t('fav.exportCbz')}
+                    sublabel={t('fav.exportCbzDesc')}
                     onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, false, 'cbz'), '_blank')}
                     right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
                   />
                   <InsetRow
-                    label="编辑标题 / 作者 / 标签"
-                    sublabel="保存至 .jmlis-meta.json 持久化"
+                    label={t('fav.editMeta')}
+                    sublabel={t('fav.editMetaDesc')}
                     isLast
                     onClick={() => setEditingMeta((v) => !v)}
                     right={<Pencil className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
@@ -1512,14 +1593,18 @@ export function FavoritesPage() {
                 <div className="liquid-solid-card p-3.5 space-y-2.5">
                   <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--liquid-accent)' }} />
-                    在线刮削补全信息
+                    {t('fav.onlineScrape')}
                   </div>
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
                       value={scrapeJmId}
                       onChange={(e) => setScrapeJmId(e.target.value)}
-                      placeholder={/^\d+$/.test(selectedDownloaded.album_id) ? `留空则用 JM${selectedDownloaded.album_id}` : '输入纯数字 JM ID...'}
+                      placeholder={
+                        /^\d+$/.test(selectedDownloaded.album_id)
+                          ? t('fav.scrapePlaceholderAuto', { id: selectedDownloaded.album_id })
+                          : t('fav.scrapePlaceholderManual')
+                      }
                       className="flex-1 min-h-[38px] rounded-full px-3.5 py-1 text-[13px] outline-none liquid-focus-ring"
                       style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
                     />
@@ -1535,7 +1620,7 @@ export function FavoritesPage() {
                       className="min-h-[38px] px-4 py-1 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
                       style={{ backgroundColor: 'var(--liquid-scene)' }}
                     >
-                      {scrapeDownloadedMutation.isPending ? '刮削中...' : '刮削'}
+                      {scrapeDownloadedMutation.isPending ? t('fav.scraping') : t('fav.scrape')}
                     </button>
                   </div>
                 </div>
@@ -1552,7 +1637,7 @@ export function FavoritesPage() {
                       type="text"
                       value={metaTitle}
                       onChange={(e) => setMetaTitle(e.target.value)}
-                      placeholder="作品标题"
+                      placeholder={t('fav.metaTitlePlaceholder')}
                       className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
                       style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
                     />
@@ -1560,7 +1645,7 @@ export function FavoritesPage() {
                       type="text"
                       value={metaAuthor}
                       onChange={(e) => setMetaAuthor(e.target.value)}
-                      placeholder="作者"
+                      placeholder={t('fav.metaAuthorPlaceholder')}
                       className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
                       style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
                     />
@@ -1568,7 +1653,7 @@ export function FavoritesPage() {
                       type="text"
                       value={metaTags}
                       onChange={(e) => setMetaTags(e.target.value)}
-                      placeholder="标签（逗号或空格分隔）"
+                      placeholder={t('fav.metaTagsPlaceholder')}
                       className="w-full min-h-[38px] rounded-full px-3.5 py-1 text-[13.5px] outline-none liquid-focus-ring"
                       style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
                     />
@@ -1578,7 +1663,7 @@ export function FavoritesPage() {
                       className="w-full min-h-[38px] rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'var(--liquid-scene)' }}
                     >
-                      {updateDownloadedMetaMutation.isPending ? '保存中...' : '保存元信息'}
+                      {updateDownloadedMetaMutation.isPending ? t('common.saving') : t('fav.saveMeta')}
                     </button>
                   </form>
                 )}
@@ -1586,8 +1671,8 @@ export function FavoritesPage() {
             )}
             <InsetGroup>
               <InsetRow
-                label="删除本地漫画文件"
-                sublabel="从磁盘永久移除该目录或压缩包"
+                label={t('fav.deleteLocalFile')}
+                sublabel={t('fav.deleteLocalFileDesc')}
                 destructive
                 isLast
                 onClick={() =>
@@ -1609,23 +1694,23 @@ export function FavoritesPage() {
         onClose={() => setConfirmAction(null)}
         title={
           confirmAction?.type === 'deleteShelf'
-            ? '删除本地书单'
+            ? t('fav.confirmDeleteShelfTitle')
             : confirmAction?.type === 'clearHistory'
-              ? '清空全部阅读历史'
-              : '从磁盘永久删除本地漫画'
+              ? t('fav.confirmClearHistoryTitle')
+              : t('fav.confirmDeleteLocalTitle')
         }
         message={
           confirmAction?.type === 'deleteShelf'
-            ? `确认删除书单「${confirmAction.name}」？书单内条目不会删除本地已下载文件。`
+            ? t('fav.confirmDeleteShelfMsg', { name: confirmAction.name })
             : confirmAction?.type === 'clearHistory'
-              ? '确认清空全部阅读历史记录？此操作不可撤销。'
+              ? t('fav.confirmClearHistoryMsg')
               : confirmAction?.type === 'batchDeleteLocal'
-                ? `确认将选中的 ${confirmAction.ids.length} 部本地漫画从磁盘永久删除？此操作不可恢复。`
+                ? t('fav.confirmBatchDeleteMsg', { count: confirmAction.ids.length })
                 : confirmAction?.type === 'deleteLocal'
-                  ? `确认从磁盘永久删除「${confirmAction.title}」？此操作不可恢复。`
+                  ? t('fav.confirmDeleteLocalMsg', { title: td(confirmAction.title) })
                   : ''
         }
-        confirmLabel="确认删除"
+        confirmLabel={t('common.confirmDelete')}
         destructive
         loading={confirmLoading}
         onConfirm={async () => {
@@ -1636,11 +1721,11 @@ export function FavoritesPage() {
               await api.deleteShelf(confirmAction.shelfId);
               if (selectedShelfId === confirmAction.shelfId) setSelectedShelfId('');
               queryClient.invalidateQueries({ queryKey: ['shelves'] });
-              showToast('书单已删除', 'success');
+              showToast(t('fav.toastShelfDeleted'), 'success');
             } else if (confirmAction.type === 'clearHistory') {
               await api.clearHistory();
               queryClient.invalidateQueries({ queryKey: ['history'] });
-              showToast('阅读历史已清空', 'success');
+              showToast(t('fav.toastHistoryCleared'), 'success');
             } else if (confirmAction.type === 'batchDeleteLocal') {
               await batchDeleteLibMutation.mutateAsync(confirmAction.ids);
             } else if (confirmAction.type === 'deleteLocal') {
@@ -1648,7 +1733,7 @@ export function FavoritesPage() {
             }
             setConfirmAction(null);
           } catch (err) {
-            showToast((err as Error).message || '操作失败', 'error');
+            showToast((err as Error).message || t('fav.toastOpFailed'), 'error');
           } finally {
             setConfirmLoading(false);
           }

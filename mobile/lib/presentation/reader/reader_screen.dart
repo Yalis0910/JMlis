@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -528,7 +529,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           setState(() {
             _images = const [];
             _loading = false;
-            _loadError = '未获取到章节图片，请检查网络或切换线路后重试';
+            _loadError = ref.read(appI18nProvider).s.readerNoImagesErr;
           });
           return;
         }
@@ -1271,12 +1272,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   void _toggleAutoPlay() {
+    final i18n = ref.read(appI18nProvider);
     if (_autoPlay) {
       _stopAutoPlay();
-      _showModeBanner('已暂停自动阅读');
+      _showModeBanner(i18n.s.readerAutoPaused);
     } else {
       _startAutoPlay();
-      _showModeBanner(_mode == MobileReaderMode.vertical ? '已开启自动滚动' : '已开启定时翻页');
+      _showModeBanner(_mode == MobileReaderMode.vertical ? i18n.s.readerAutoScrollOn : i18n.s.readerAutoFlipOn);
     }
   }
 
@@ -1352,18 +1354,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _suppressVerticalScrollSync = false;
     }
 
+    final i18n = ref.read(appI18nProvider);
     switch (next) {
       case MobileReaderMode.vertical:
-        _showModeBanner('条漫模式 · 上下连续滚动');
+        _showModeBanner(i18n.s.readerModeVerticalBanner);
         break;
       case MobileReaderMode.singleLtr:
-        _showModeBanner('左→右模式 · 点击右侧或向左滑翻下一页');
+        _showModeBanner(i18n.s.readerModeLtrBanner);
         break;
       case MobileReaderMode.singleRtl:
-        _showModeBanner('日漫模式 · 点击左侧或向右滑翻下一页');
+        _showModeBanner(i18n.s.readerModeRtlBanner);
         break;
       case MobileReaderMode.doublePage:
-        _showModeBanner('双页模式 · 适合平板或横屏跨页阅读');
+        _showModeBanner(i18n.s.readerModeDoubleBanner);
         break;
     }
     if (wasAutoPlaying) {
@@ -1375,16 +1378,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _stepPage(int delta) {
     if (_images.isEmpty) return;
+    final i18n = ref.read(appI18nProvider);
     if (_mode == MobileReaderMode.doublePage) {
       final spreads = _computeDoubleSpreads(ref.read(hybridControllerProvider).settings);
       final curSpread = _spreadIndexForPage(_currentPage, spreads);
       final targetSpread = curSpread + delta;
       if (targetSpread < 0) {
-        _showModeBanner(_prevEpisode != null ? '已到第 1 页 · 可切换上一话' : '已经是第 1 页');
+        _showModeBanner(_prevEpisode != null ? i18n.s.readerFirstPageWithPrev : i18n.s.readerFirstPage);
         return;
       }
       if (targetSpread >= spreads.length) {
-        _showModeBanner(_nextEpisode != null ? '已到本话末页 · 点击「下一话」继续' : '已经是最后一页');
+        _showModeBanner(_nextEpisode != null ? i18n.s.readerLastPageWithNext : i18n.s.readerLastPage);
         return;
       }
       if (_pageCtrl.hasClients) {
@@ -1398,11 +1402,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
     final target = _currentPage + delta;
     if (target < 0) {
-      _showModeBanner(_prevEpisode != null ? '已到第 1 页 · 可切换上一话' : '已经是第 1 页');
+      _showModeBanner(_prevEpisode != null ? i18n.s.readerFirstPageWithPrev : i18n.s.readerFirstPage);
       return;
     }
     if (target >= _images.length) {
-      _showModeBanner(_nextEpisode != null ? '已到本话末页 · 点击「下一话」继续' : '已经是最后一页');
+      _showModeBanner(_nextEpisode != null ? i18n.s.readerLastPageWithNext : i18n.s.readerLastPage);
       return;
     }
     if (_pageCtrl.hasClients) {
@@ -1469,7 +1473,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text('快速跳页 (共 ${_images.length} 页)', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                    Text(
+                      ref.read(appI18nProvider).fmt(ref.read(appI18nProvider).s.readerThumbsTitleTpl, {'count': _images.length}),
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                    ),
                     const SizedBox(height: 12),
                     Expanded(
                       child: GridView.builder(
@@ -1579,7 +1586,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            '章节目录 (${_episodes.length})',
+                            ref.read(appI18nProvider).fmt(ref.read(appI18nProvider).s.readerChaptersTitleTpl, {'count': _episodes.length}),
                             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                           ),
                           GestureDetector(
@@ -1595,7 +1602,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 border: Border.all(color: LiquidTokens.separator(ctx)),
                               ),
                               child: Text(
-                                _epReverse ? '倒序' : '正序',
+                                _epReverse
+                                    ? ref.read(appI18nProvider).s.reverseOrder
+                                    : ref.read(appI18nProvider).s.forwardOrder,
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
@@ -1616,13 +1625,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             separatorBuilder: (_, __) =>
                                 Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             itemBuilder: (_, idx) {
+                              final i18n = ref.read(appI18nProvider);
                               final ep = ordered[idx];
                               final active = ep.photoId == _photoId;
                               return Container(
                                 color: active ? LiquidTokens.accentSoft(ctx) : null,
                                 child: CupertinoListTile(
                                   title: Text(
-                                    '第 ${ep.index} 话 ${ep.name}'.trim(),
+                                    i18n.fmt(i18n.s.chapterLabelTpl, {'index': ep.index, 'name': i18n.td(ep.name)}).trim(),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -1632,7 +1642,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                   ),
                                   trailing: active
                                       ? Text(
-                                          '当前',
+                                          i18n.s.readerCurrent,
                                           style: TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w600,
@@ -1680,6 +1690,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       context: context,
       builder: (ctx) => Consumer(
         builder: (ctx, modalRef, _) {
+          final i18n = modalRef.watch(appI18nProvider);
           final all = modalRef.watch(hybridControllerProvider).bookmarks;
           final albumBms = all.where((b) => b.albumId == widget.albumId && !b.deleted).toList();
           final curEp = _currentEpisode;
@@ -1710,7 +1721,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        '本漫书签 (${albumBms.length})',
+                        i18n.fmt(i18n.s.readerBookmarksTitleTpl, {'count': albumBms.length}),
                         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 12),
@@ -1719,7 +1730,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                           Expanded(
                             child: CupertinoTextField(
                               controller: noteCtrl,
-                              placeholder: '为第 ${_currentPage + 1} 页添加备注（可选）...',
+                              placeholder: i18n.fmt(i18n.s.readerBookmarkNoteHintTpl, {'page': _currentPage + 1}),
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                               decoration: BoxDecoration(
                                 color: LiquidTokens.solid(ctx),
@@ -1746,11 +1757,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     note: noteCtrl.text.trim(),
                                   );
                               if (ctx.mounted) {
-                                _showModeBanner(hasCurrent ? '已更新本页书签备注' : '已保存第 ${_currentPage + 1} 页书签');
+                                _showModeBanner(
+                                  hasCurrent
+                                      ? i18n.s.readerBookmarkUpdated
+                                      : i18n.fmt(i18n.s.readerBookmarkSavedTpl, {'page': _currentPage + 1}),
+                                );
                               }
                             },
                             child: Text(
-                              hasCurrent ? '更新' : '保存',
+                              hasCurrent ? i18n.s.readerUpdate : i18n.s.save,
                               style: const TextStyle(color: CupertinoColors.white, fontSize: 13.5),
                             ),
                           ),
@@ -1761,7 +1776,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         child: albumBms.isEmpty
                             ? Center(
                                 child: Text(
-                                  '暂无书签，可在上方输入备注保存当前页',
+                                  i18n.s.readerEmptyBookmarks,
                                   style: TextStyle(color: LiquidTokens.muted(ctx), fontSize: 13),
                                 ),
                               )
@@ -1776,12 +1791,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     final b = albumBms[idx];
                                     return CupertinoListTile(
                                       title: Text(
-                                        '${b.chapterTitle.isNotEmpty ? '${b.chapterTitle} · ' : ''}第 ${b.pageIndex + 1} 页',
+                                        '${b.chapterTitle.isNotEmpty ? '${i18n.td(b.chapterTitle)} · ' : ''}${i18n.fmt(i18n.s.bookmarkPageTpl, {'page': b.pageIndex + 1})}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                       subtitle: b.note.isNotEmpty
-                                          ? Text('备注：${b.note}', maxLines: 2, overflow: TextOverflow.ellipsis)
+                                          ? Text(
+                                              i18n.fmt(i18n.s.notePrefixTpl, {'note': b.note}),
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                            )
                                           : null,
                                       trailing: CupertinoButton(
                                         padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -1842,6 +1861,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       builder: (ctx) => Consumer(
         builder: (ctx, modalRef, _) {
           final settings = modalRef.watch(hybridControllerProvider).settings;
+          final i18n = modalRef.watch(appI18nProvider);
           final albumBookmarkCount = modalRef
               .watch(hybridControllerProvider.select((s) => s.bookmarks))
               .where((b) => b.albumId == widget.albumId && !b.deleted)
@@ -1871,7 +1891,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      const Text('阅读器设置', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      Text(i18n.s.readerSettingsTitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 14),
                       LiquidSolidCard(
                         padding: EdgeInsets.zero,
@@ -1882,14 +1902,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('画布背景色', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                                  Text(i18n.s.readerBackdrop, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
                                   const SizedBox(height: 8),
                                   LiquidSegmentedPill<ReaderBackdropMode>(
                                     value: settings.readerBackdrop,
-                                    items: const [
-                                      (value: ReaderBackdropMode.obsidian, label: '深海'),
-                                      (value: ReaderBackdropMode.black, label: '纯黑'),
-                                      (value: ReaderBackdropMode.paper, label: '暖纸'),
+                                    items: [
+                                      (value: ReaderBackdropMode.obsidian, label: i18n.s.readerBgObsidian),
+                                      (value: ReaderBackdropMode.black, label: i18n.s.readerBgBlack),
+                                      (value: ReaderBackdropMode.paper, label: i18n.s.readerBgPaper),
                                     ],
                                     onChanged: (bg) => ctrl.updateSettings(settings.copyWith(readerBackdrop: bg)),
                                   ),
@@ -1898,7 +1918,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: const Text('双页日漫方向 (右→左)'),
+                              title: Text(i18n.s.readerDoubleRtl),
                               trailing: CupertinoSwitch(
                                 activeTrackColor: LiquidTokens.accent(ctx),
                                 value: settings.doublePageRtl,
@@ -1907,7 +1927,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: const Text('双页封面单独成页'),
+                              title: Text(i18n.s.readerDoubleCoverOffset),
                               trailing: CupertinoSwitch(
                                 activeTrackColor: LiquidTokens.accent(ctx),
                                 value: settings.doublePageCoverOffset,
@@ -1916,7 +1936,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: Text('条漫页间距 (${settings.readerPageGap}px)'),
+                              title: Text(i18n.fmt(i18n.s.readerPageGapTpl, {'px': settings.readerPageGap})),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -1951,8 +1971,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: Text('自动阅读速度 (${settings.autoScrollSpeed})'),
-                              subtitle: const Text('条漫自动滚动 / 单双页定时翻页'),
+                              title: Text(i18n.fmt(i18n.s.readerAutoSpeedTpl, {'speed': settings.autoScrollSpeed})),
+                              subtitle: Text(i18n.s.readerAutoSpeedSub),
                               trailing: SizedBox(
                                 width: 132,
                                 child: CupertinoSlider(
@@ -1968,12 +1988,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: const Text('查看本漫书签与备注'),
+                              title: Text(i18n.s.readerViewBookmarks),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    '$albumBookmarkCount 条',
+                                    i18n.fmt(i18n.s.readerBookmarksCountUnitTpl, {'count': albumBookmarkCount}),
                                     style: TextStyle(fontSize: 13, color: LiquidTokens.accentStrong(ctx)),
                                   ),
                                   const SizedBox(width: 4),
@@ -1987,8 +2007,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: const Text('预加载张数'),
-                              subtitle: const Text('阅读时后台提前解密后续页面'),
+                              title: Text(i18n.s.readerPreloadCount),
+                              subtitle: Text(i18n.s.readerPreloadSub),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -2043,6 +2063,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     ref.listen<ActiveMode>(
       hybridControllerProvider.select((s) => s.activeMode),
       (prev, next) {
@@ -2108,7 +2129,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
-                                  _loadError ?? '未能加载章节图片',
+                                  _loadError ?? i18n.s.readerLoadFailed,
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     color: stageFgColor.withValues(alpha: 0.85),
@@ -2124,7 +2145,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     _chapterImagesCache.remove(_photoId);
                                     _loadChapter();
                                   },
-                                  child: const Text('重新加载', style: TextStyle(color: CupertinoColors.white)),
+                                  child: Text(i18n.s.reload, style: const TextStyle(color: CupertinoColors.white)),
                                 ),
                               ],
                             ),
@@ -2161,7 +2182,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                               borderRadius: BorderRadius.circular(999),
                                             ),
                                             child: Text(
-                                              '继续阅读下一话：第 ${nextEp.index} 话 ${nextEp.name}'.trim(),
+                                              i18n.fmt(i18n.s.readerNextChapterBarTpl, {
+                                                'index': nextEp.index,
+                                                'name': i18n.td(nextEp.name),
+                                              }).trim(),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
@@ -2293,8 +2317,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                       child: Text(
                         _mode == MobileReaderMode.singleRtl
-                            ? '← 下一话：第 ${nextEp.index} 话'
-                            : '下一话：第 ${nextEp.index} 话 →',
+                            ? i18n.fmt(i18n.s.readerNextChapterRtlTpl, {'index': nextEp.index})
+                            : i18n.fmt(i18n.s.readerNextChapterLtrTpl, {'index': nextEp.index}),
                         style: const TextStyle(
                           color: LiquidTokens.lightIce,
                           fontSize: 13,
@@ -2374,7 +2398,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
-                                  widget.title,
+                                  i18n.td(widget.title),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -2385,7 +2409,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 ),
                                 if (curEp != null)
                                   Text(
-                                    '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                    i18n.fmt(i18n.s.chapterLabelTpl, {'index': curEp.index, 'name': i18n.td(curEp.name)}).trim(),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -2435,7 +2459,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                           coverUrl: widget.coverUrl,
                                           pageIndex: pageIdx,
                                         );
-                                    _showModeBanner(isBookmarked ? '已移除本页书签（长按可写备注）' : '已收藏第 ${pageIdx + 1} 页书签（长按可写备注）');
+                                    _showModeBanner(
+                                      isBookmarked
+                                          ? i18n.s.readerBookmarkToggleRemoved
+                                          : i18n.fmt(i18n.s.readerBookmarkToggleSavedTpl, {'page': pageIdx + 1}),
+                                    );
                                   },
                                   child: Container(
                                     width: 34,
@@ -2600,9 +2628,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                           color: CupertinoColors.white.withValues(alpha: 0.12),
                                           borderRadius: BorderRadius.circular(999),
                                         ),
-                                        child: const Text(
-                                          '‹ 上一话',
-                                          style: TextStyle(
+                                        child: Text(
+                                          i18n.s.readerPrevChapterBtn,
+                                          style: const TextStyle(
                                             color: CupertinoColors.white,
                                             fontSize: 12.5,
                                             fontWeight: FontWeight.w600,
@@ -2624,7 +2652,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                       borderRadius: BorderRadius.circular(999),
                                     ),
                                     child: Text(
-                                      '目录 (${_episodes.length})',
+                                      i18n.fmt(i18n.s.readerTocBtnTpl, {'count': _episodes.length}),
                                       style: const TextStyle(
                                         color: LiquidTokens.lightIce,
                                         fontSize: 12.5,
@@ -2646,9 +2674,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                           color: CupertinoColors.white.withValues(alpha: 0.12),
                                           borderRadius: BorderRadius.circular(999),
                                         ),
-                                        child: const Text(
-                                          '下一话 ›',
-                                          style: TextStyle(
+                                        child: Text(
+                                          i18n.s.readerNextChapterBtn,
+                                          style: const TextStyle(
                                             color: CupertinoColors.white,
                                             fontSize: 12.5,
                                             fontWeight: FontWeight.w600,
@@ -2665,11 +2693,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                           LiquidSegmentedPill<MobileReaderMode>(
                             onDarkScene: true,
                             value: _mode,
-                            items: const [
-                              (value: MobileReaderMode.vertical, label: '条漫'),
-                              (value: MobileReaderMode.singleLtr, label: '左→右'),
-                              (value: MobileReaderMode.singleRtl, label: '日漫'),
-                              (value: MobileReaderMode.doublePage, label: '双页'),
+                            items: [
+                              (value: MobileReaderMode.vertical, label: i18n.s.readerModeVertical),
+                              (value: MobileReaderMode.singleLtr, label: i18n.s.readerModeLtr),
+                              (value: MobileReaderMode.singleRtl, label: i18n.s.readerModeRtl),
+                              (value: MobileReaderMode.doublePage, label: i18n.s.readerModeDouble),
                             ],
                             onChanged: _setReaderMode,
                           ),
@@ -2729,7 +2757,7 @@ class _VerticalReaderItemState extends State<_VerticalReaderItem> {
   Widget build(BuildContext context) => widget.child;
 }
 
-class ReaderPageImage extends StatefulWidget {
+class ReaderPageImage extends ConsumerStatefulWidget {
   final Future<ImageProvider?> Function(bool Function() isActive) loader;
   final Future<ImageProvider?> Function(bool Function() isActive)? retryLoader;
   final ImageProvider? initialProvider;
@@ -2750,10 +2778,10 @@ class ReaderPageImage extends StatefulWidget {
   });
 
   @override
-  State<ReaderPageImage> createState() => _ReaderPageImageState();
+  ConsumerState<ReaderPageImage> createState() => _ReaderPageImageState();
 }
 
-class _ReaderPageImageState extends State<ReaderPageImage> {
+class _ReaderPageImageState extends ConsumerState<ReaderPageImage> {
   ImageProvider? _resolvedProvider;
   Future<ImageProvider?>? _future;
   bool _reportedAspect = false;
@@ -2813,7 +2841,7 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
         _resolvedProvider = null;
         _future = (widget.retryLoader ?? widget.loader)(_isActive);
       }),
-      child: const Text('加载失败，点击重试'),
+      child: Text(ref.watch(appI18nProvider).s.readerImageRetry),
     );
     if (widget.fit == BoxFit.fitWidth) {
       return SizedBox(height: 260, child: Center(child: btn));

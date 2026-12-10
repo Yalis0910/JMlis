@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../theme/liquid_glass_theme.dart';
@@ -163,14 +164,21 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     ref.listen<HybridState>(hybridControllerProvider, (prev, next) {
       if (prev != null && prev.activeMode != next.activeMode) {
         _load();
       }
     });
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final visibleItems = filterBlockedComics(_items, blockedTags);
-    final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
+    final displayTitle = widget.kind == SectionListKind.latest
+        ? i18n.s.latestUpdates
+        : (widget.title == '分类作品'
+            ? i18n.s.fallbackCategoryTitle
+            : i18n.td(widget.title));
+    final gridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
     final showPagination = _page > 1 || (_pageCount != null && _pageCount! > 1) || _hasNext;
 
     return CupertinoPageScaffold(
@@ -181,11 +189,11 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: Text(
-              widget.title,
+              displayTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            previousPageTitle: '探索',
+            previousPageTitle: i18n.s.tabHome,
             backgroundColor: LiquidTokens.tintedGlassFill(context),
             border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
             trailing: _total > 0
@@ -196,7 +204,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      '共 $_total 部',
+                      i18n.fmt(i18n.s.totalWorksTpl, {'total': _total}),
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
@@ -219,7 +227,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('加载失败：$_error', textAlign: TextAlign.center),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}), textAlign: TextAlign.center),
                       const SizedBox(height: 14),
                       LiquidSpringControl(
                         onTap: _load,
@@ -229,9 +237,9 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                             color: LiquidTokens.scene(context),
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
-                            '重试',
-                            style: TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
+                          child: Text(
+                            i18n.s.retry,
+                            style: const TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
@@ -250,7 +258,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        _page > 1 ? '本页暂无更多作品' : '该分类下暂无作品',
+                        _page > 1 ? i18n.s.noMoreOnPage : i18n.s.emptyCategory,
                         style: TextStyle(color: LiquidTokens.muted(context), fontSize: 14),
                       ),
                       if (_page > 1) ...[
@@ -272,10 +280,10 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverGrid(
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: crossCount,
-                  mainAxisSpacing: 14,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 0.60,
+                  crossAxisCount: gridMetrics.crossAxisCount,
+                  mainAxisSpacing: gridMetrics.mainAxisSpacing,
+                  crossAxisSpacing: gridMetrics.crossAxisSpacing,
+                  childAspectRatio: gridMetrics.childAspectRatio,
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (ctx, idx) {

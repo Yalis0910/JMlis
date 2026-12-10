@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../core/network/app_updater.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/liquid_glass.dart';
@@ -22,7 +24,7 @@ Future<void> showAppUpdateSheet(
   );
 }
 
-class _AppUpdateSheet extends StatefulWidget {
+class _AppUpdateSheet extends ConsumerStatefulWidget {
   final AppReleaseInfo release;
   final Future<void> Function(String tagName)? onIgnoreVersion;
 
@@ -32,12 +34,13 @@ class _AppUpdateSheet extends StatefulWidget {
   });
 
   @override
-  State<_AppUpdateSheet> createState() => _AppUpdateSheetState();
+  ConsumerState<_AppUpdateSheet> createState() => _AppUpdateSheetState();
 }
 
-class _AppUpdateSheetState extends State<_AppUpdateSheet> {
+class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
   bool _downloading = false;
   bool _installing = false;
+  bool _retrying = false;
   int _received = 0;
   int _total = 0;
   File? _downloadedApk;
@@ -62,10 +65,11 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
     try {
       final cached = await AppUpdater.instance.findCachedApk(widget.release);
       if (!mounted) return;
+      final i18n = ref.read(appI18nProvider);
       if (cached != null) {
         setState(() {
           _downloadedApk = cached;
-          _statusNote = '已缓存新版安装包，可直接安装';
+          _statusNote = i18n.s.updateCachedReady;
         });
         return;
       }
@@ -77,7 +81,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
           if (widget.release.apkSizeBytes > 0) {
             _total = widget.release.apkSizeBytes;
           }
-          _statusNote = '已保留 ${formatBytes(partialBytes)} 进度，可继续下载';
+          _statusNote = i18n.fmt(i18n.s.updatePartialKeptTpl, {'bytes': formatBytes(partialBytes)});
         });
       }
     } catch (_) {}
@@ -97,9 +101,11 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
     } catch (_) {}
     if (!mounted) return;
 
+    final i18n = ref.read(appI18nProvider);
     final token = CancelToken();
     setState(() {
       _downloading = true;
+      _retrying = false;
       _cancelToken = token;
       _received = initialReceived;
       if (widget.release.apkSizeBytes > 0) {
@@ -107,8 +113,8 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
       }
       _error = null;
       _statusNote = initialReceived > 0
-          ? '正在从断点继续下载...'
-          : '正在从 GitHub Releases 下载安装包...';
+          ? i18n.s.updateResuming
+          : i18n.s.updateDownloadingFromGh;
     });
 
     try {
@@ -120,8 +126,9 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
           setState(() {
             _received = received;
             if (total > 0) _total = total;
-            if (_statusNote != null && _statusNote!.startsWith('网络波动')) {
-              _statusNote = '正在继续下载安装包...';
+            if (_retrying) {
+              _retrying = false;
+              _statusNote = i18n.s.updateContinueDownload;
             }
           });
         },
@@ -129,16 +136,22 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
           if (!mounted) return;
           final seconds = delay.inSeconds < 1 ? 1 : delay.inSeconds;
           setState(() {
-            _statusNote = '网络波动，$seconds 秒后自动第 $attempt/$maxAttempts 次续传...';
+            _retrying = true;
+            _statusNote = i18n.fmt(i18n.s.updateRetryWaitTpl, {
+              'attempt': attempt,
+              'max': maxAttempts,
+              'sec': seconds,
+            });
           });
         },
       );
       if (!mounted) return;
       setState(() {
         _downloading = false;
+        _retrying = false;
         _cancelToken = null;
         _downloadedApk = file;
-        _statusNote = '下载完成，正在拉起系统安装器...';
+        _statusNote = i18n.s.updateDownloadedOpening;
       });
       await _installFile(file);
     } catch (e) {
@@ -150,11 +163,12 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
       if (!mounted) return;
       setState(() {
         _downloading = false;
+        _retrying = false;
         _cancelToken = null;
         _received = savedBytes;
         _error = '$e'.replaceFirst('Exception: ', '');
         _statusNote = savedBytes > 0
-            ? '已保留 ${formatBytes(savedBytes)} 进度，点击下方按钮可继续下载'
+            ? i18n.fmt(i18n.s.updateFailedKeptTpl, {'bytes': formatBytes(savedBytes)})
             : null;
       });
     }
@@ -200,7 +214,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
     if (!ok && mounted) {
       await Clipboard.setData(ClipboardData(text: target));
       setState(() {
-        _statusNote = '无法调起浏览器，已将下载链接复制到剪贴板';
+        _statusNote = ref.read(appI18nProvider).s.updateCopiedLink;
       });
     }
   }
@@ -216,6 +230,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     final release = widget.release;
     final progress = (_total > 0 && _received > 0)
         ? (_received / _total).clamp(0.0, 1.0)
@@ -225,7 +240,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
     final sizeText = formatBytes(release.apkSizeBytes);
     final metaParts = [
       if (release.apkSizeBytes > 0) sizeText,
-      if (dateText.isNotEmpty) '发布于 $dateText',
+      if (dateText.isNotEmpty) i18n.fmt(i18n.s.updatePublishedAtTpl, {'date': dateText}),
     ];
     final hasCached = _downloadedApk != null;
 
@@ -261,7 +276,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '发现新版本 ${release.tagName}',
+                          i18n.fmt(i18n.s.updateFoundTitleTpl, {'tag': release.tagName}),
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w700,
@@ -269,8 +284,8 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '当前 v$kAppVersion → 最新 ${release.tagName}'
-                          '${metaParts.isNotEmpty ? " · ${metaParts.join(' · ')}" : ""}',
+                          i18n.fmt(i18n.s.updateVersionMetaTpl, {'cur': kAppVersion, 'tag': release.tagName}) +
+                              (metaParts.isNotEmpty ? ' · ${metaParts.join(' · ')}' : ''),
                           style: TextStyle(
                             fontSize: 12,
                             color: LiquidTokens.muted(context),
@@ -283,7 +298,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                     padding: EdgeInsets.zero,
                     minimumSize: const Size(32, 32),
                     onPressed: _downloading ? null : () => Navigator.of(context).pop(),
-                    child: const Text('关闭'),
+                    child: Text(i18n.s.close),
                   ),
                 ],
               ),
@@ -311,7 +326,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                         Text(
                           release.body.isNotEmpty
                               ? release.body
-                              : '本次发布暂无详细更新说明，建议更新至最新版本以获得更佳体验。',
+                              : i18n.s.updateEmptyBody,
                           style: TextStyle(
                             fontSize: 13,
                             height: 1.5,
@@ -330,8 +345,12 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                   children: [
                     Text(
                       _downloading
-                          ? (_total > 0 ? '正在下载安装包 $pct%' : '正在下载安装包...')
-                          : (_total > 0 ? '已保留下载进度 $pct%' : '已保留部分下载进度'),
+                          ? (_total > 0
+                              ? i18n.fmt(i18n.s.updateProgressPctTpl, {'pct': pct})
+                              : i18n.s.updateProgress)
+                          : (_total > 0
+                              ? i18n.fmt(i18n.s.updateKeptPctTpl, {'pct': pct})
+                              : i18n.s.updateKeptProgress),
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -401,9 +420,9 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     alignment: Alignment.center,
-                    child: const Text(
-                      '取消下载',
-                      style: TextStyle(
+                    child: Text(
+                      i18n.s.updateCancelDownload,
+                      style: const TextStyle(
                         color: CupertinoColors.systemRed,
                         fontWeight: FontWeight.w600,
                         fontSize: 14.5,
@@ -423,12 +442,14 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                     alignment: Alignment.center,
                     child: Text(
                       _installing
-                          ? '正在打开安装器...'
+                          ? i18n.s.updateOpeningInstaller
                           : (hasCached
-                              ? '立即安装更新'
+                              ? i18n.s.updateInstallNow
                               : (_received > 0
-                                  ? (_total > 0 ? '继续下载 ($pct%)' : '继续下载')
-                                  : '下载并安装')),
+                                  ? (_total > 0
+                                      ? i18n.fmt(i18n.s.updateResumePctTpl, {'pct': pct})
+                                      : i18n.s.updateResume)
+                                  : i18n.s.updateDownloadAndInstall)),
                       style: const TextStyle(
                         color: CupertinoColors.white,
                         fontWeight: FontWeight.w600,
@@ -447,9 +468,9 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     alignment: Alignment.center,
-                    child: const Text(
-                      '前往 GitHub 下载',
-                      style: TextStyle(
+                    child: Text(
+                      i18n.s.updateGoGithub,
+                      style: const TextStyle(
                         color: CupertinoColors.white,
                         fontWeight: FontWeight.w600,
                         fontSize: 14.5,
@@ -472,7 +493,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                           ),
                           alignment: Alignment.center,
                           child: Text(
-                            '浏览器打开',
+                            i18n.s.updateOpenInBrowser,
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
@@ -500,7 +521,7 @@ class _AppUpdateSheetState extends State<_AppUpdateSheet> {
                             ),
                             alignment: Alignment.center,
                             child: Text(
-                              '忽略此版本',
+                              i18n.s.updateIgnoreVersion,
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w600,

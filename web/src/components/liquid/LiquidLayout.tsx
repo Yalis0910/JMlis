@@ -13,22 +13,23 @@ import {
   X,
 } from 'lucide-react';
 import { api, getPanelToken } from '../../api/client';
+import { useI18n } from '../../i18n/useI18n';
 import { useAppStore } from '../../stores/useAppStore';
 import { lookupComicById } from '../../utils/albumJump';
 import { LiquidGlass } from './LiquidGlass';
 
 const DESKTOP_NAV = [
-  { to: '/', label: '探索', icon: Compass, end: true },
-  { to: '/explore', label: '排行分类', icon: LayoutGrid },
-  { to: '/downloads', label: '下载队列', icon: Download },
-  { to: '/favorites', label: '我的收藏', icon: FolderHeart },
+  { to: '/', labelKey: 'nav.discover' as const, icon: Compass, end: true },
+  { to: '/explore', labelKey: 'nav.explore' as const, icon: LayoutGrid },
+  { to: '/downloads', labelKey: 'nav.downloads' as const, icon: Download },
+  { to: '/favorites', labelKey: 'nav.favorites' as const, icon: FolderHeart },
 ];
 
 const MOBILE_TABS = [
-  { to: '/', label: '探索', icon: Compass, end: true },
-  { to: '/explore', label: '分类', icon: LayoutGrid },
-  { to: '/downloads', label: '下载', icon: Download },
-  { to: '/favorites', label: '我的', icon: FolderHeart },
+  { to: '/', labelKey: 'nav.discover' as const, icon: Compass, end: true },
+  { to: '/explore', labelKey: 'nav.exploreShort' as const, icon: LayoutGrid },
+  { to: '/downloads', labelKey: 'nav.downloadsShort' as const, icon: Download },
+  { to: '/favorites', labelKey: 'nav.favoritesShort' as const, icon: FolderHeart },
 ];
 
 function BrandLogo({ size = 32 }: { size?: number }) {
@@ -55,6 +56,7 @@ function BrandLogo({ size = 32 }: { size?: number }) {
 }
 
 function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t, td } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { recentSearches, quickTags, addRecentSearch } = useAppStore();
@@ -123,14 +125,14 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
               type="search"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索作品标题、JM 车号、作者或 +包含 -排除..."
+              placeholder={t('nav.quickSearchPlaceholder')}
               className="flex-1 bg-transparent text-[15px] outline-none placeholder:opacity-60"
               style={{ color: 'var(--liquid-ink)' }}
             />
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭搜索"
+              aria-label={t('nav.closeSearch')}
               className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer liquid-focus-ring"
               style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-muted)' }}
             >
@@ -147,14 +149,18 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
                 className="w-full min-h-[42px] px-4 py-2 rounded-full flex items-center justify-between text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-70 liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-scene)' }}
               >
-                <span>{lookingUp ? `正在查找 JM${directIdMatch[1]}...` : `直达车号详情：JM${directIdMatch[1]}`}</span>
-                <span>前往 →</span>
+                <span>
+                  {lookingUp
+                    ? t('nav.lookingUpId', { id: directIdMatch[1] })
+                    : t('nav.directJumpId', { id: directIdMatch[1] })}
+                </span>
+                <span>{t('nav.go')}</span>
               </button>
             )}
             {recentSearches.length > 0 && (
               <div className="space-y-2">
                 <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--liquid-muted)' }}>
-                  最近搜索
+                  {t('nav.recentSearches')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {recentSearches.slice(0, 8).map((item) => (
@@ -178,7 +184,7 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
 
             <div className="space-y-2">
               <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--liquid-muted)' }}>
-                热门标签
+                {t('nav.hotTags')}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {quickTags.map((tag) => (
@@ -192,14 +198,14 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
                       color: 'var(--liquid-accent)',
                     }}
                   >
-                    #{tag}
+                    #{td(tag)}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="flex items-center justify-between pt-1 text-[12px]" style={{ color: 'var(--liquid-muted)' }}>
-              <span>回车直接全站检索，或前往高级筛选页</span>
+              <span>{t('nav.quickSearchHint')}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -209,7 +215,7 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
                 className="font-semibold cursor-pointer"
                 style={{ color: 'var(--liquid-accent)' }}
               >
-                打开搜索页 →
+                {t('nav.openSearchPage')}
               </button>
             </div>
           </div>
@@ -220,6 +226,7 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
 }
 
 export function LiquidLayout() {
+  const { language, t, td } = useI18n();
   const { theme, setTheme, toast } = useAppStore();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -309,7 +316,7 @@ export function LiquidLayout() {
     updatePill();
     window.addEventListener('resize', updatePill);
     return () => window.removeEventListener('resize', updatePill);
-  }, [activeNavIdx, location.pathname, runningCount]);
+  }, [activeNavIdx, location.pathname, runningCount, language]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -350,14 +357,14 @@ export function LiquidLayout() {
           typeof Notification !== 'undefined' &&
           Notification.permission === 'granted'
         ) {
-          const title = updated.title || `JM${updated.album_id}`;
+          const title = td(updated.title) || `JM${updated.album_id}`;
           new Notification(
-            updated.status === 'completed' ? 'JMlis 下载完成' : 'JMlis 下载失败',
+            updated.status === 'completed' ? t('nav.dlDoneTitle') : t('nav.dlFailTitle'),
             {
               body:
                 updated.status === 'completed'
-                  ? `${title} 已保存至「本地书单 · 已下载漫画」`
-                  : `${title}：${updated.error || '请检查网络或代理设置'}`,
+                  ? t('nav.dlDoneBody', { title })
+                  : t('nav.dlFailBody', { title, err: updated.error || t('nav.dlFailFallback') }),
               icon: '/icon.png',
               tag: `jmlis-dl-${updated.task_id}-${updated.status}`,
             }
@@ -405,7 +412,7 @@ export function LiquidLayout() {
                 </button>
 
                 {/* Primary Floating Nav Pills with Spring Sliding Thumb */}
-                <nav aria-label="主导航" className="relative flex items-center gap-0.5">
+                <nav aria-label={t('nav.mainNavAria')} className="relative flex items-center gap-0.5">
                   {activePill.width > 0 && (
                     <span
                       aria-hidden="true"
@@ -436,7 +443,7 @@ export function LiquidLayout() {
                         })}
                       >
                         <Icon className="w-4 h-4" strokeWidth={1.9} />
-                        <span>{item.label}</span>
+                        <span>{t(item.labelKey)}</span>
                         {item.to === '/downloads' && runningCount > 0 && (
                           <span
                             className="px-1.5 py-0.5 text-[10.5px] rounded-full text-white tabular-nums font-semibold"
@@ -471,7 +478,7 @@ export function LiquidLayout() {
                     }}
                   >
                     <Search className="w-3.5 h-3.5" />
-                    <span className="hidden lg:inline">搜索</span>
+                    <span className="hidden lg:inline">{t('nav.search')}</span>
                     <kbd
                       className="hidden xl:inline px-1.5 py-0.5 rounded text-[10px] font-mono"
                       style={{ backgroundColor: 'var(--liquid-solid)', color: 'var(--liquid-ink)' }}
@@ -483,7 +490,7 @@ export function LiquidLayout() {
                   <button
                     type="button"
                     onClick={toggleDark}
-                    aria-label="切换深浅主题"
+                    aria-label={t('nav.toggleTheme')}
                     className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
                     style={{
                       backgroundColor: 'var(--liquid-fill-soft)',
@@ -496,7 +503,7 @@ export function LiquidLayout() {
 
                   <NavLink
                     to="/settings"
-                    aria-label="系统设置"
+                    aria-label={t('nav.settings')}
                     className="w-9 h-9 rounded-full flex items-center justify-center liquid-tactile liquid-focus-ring"
                     style={({ isActive }) => ({
                       backgroundColor: isActive ? 'var(--liquid-solid-elevated)' : 'var(--liquid-fill-soft)',
@@ -510,13 +517,13 @@ export function LiquidLayout() {
                   <button
                     type="button"
                     onClick={() => navigate('/favorites')}
-                    title={userStatus?.is_logged_in ? userStatus.username : '登录 JM 账号'}
+                    title={userStatus?.is_logged_in ? userStatus.username : t('nav.loginAccount')}
                     className="w-9 h-9 rounded-full flex items-center justify-center text-[13px] font-semibold text-white cursor-pointer liquid-tactile liquid-focus-ring"
                     style={{
                       backgroundColor: userStatus?.is_logged_in ? 'var(--liquid-scene)' : 'var(--liquid-focus)',
                     }}
                   >
-                    {userStatus?.is_logged_in ? (userStatus.username || 'J').slice(0, 1).toUpperCase() : '登'}
+                    {userStatus?.is_logged_in ? (userStatus.username || 'J').slice(0, 1).toUpperCase() : t('nav.loginBadge')}
                   </button>
                 </div>
               </div>
@@ -544,7 +551,7 @@ export function LiquidLayout() {
                 <button
                   type="button"
                   onClick={() => setQuickSearchOpen(true)}
-                  aria-label="搜索"
+                  aria-label={t('nav.search')}
                   className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
                   style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
                 >
@@ -553,7 +560,7 @@ export function LiquidLayout() {
                 <button
                   type="button"
                   onClick={toggleDark}
-                  aria-label="切换主题"
+                  aria-label={t('nav.toggleThemeShort')}
                   className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
                   style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
                 >
@@ -562,7 +569,7 @@ export function LiquidLayout() {
                 <button
                   type="button"
                   onClick={() => navigate('/settings')}
-                  aria-label="设置"
+                  aria-label={t('nav.settingsShort')}
                   className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
                   style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
                 >
@@ -583,7 +590,7 @@ export function LiquidLayout() {
       <div className="md:hidden fixed bottom-0 inset-x-0 z-30 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pointer-events-none">
         <div className="pointer-events-auto max-w-md mx-auto">
           <LiquidGlass variant="clear" radius={999} bezelWidth={16} refraction={14} draggable className="px-2 py-1.5">
-            <nav aria-label="移动端底部导航" className="flex items-center justify-around">
+            <nav aria-label={t('nav.mobileNavAria')} className="flex items-center justify-around">
               {MOBILE_TABS.map((tab) => {
                 const Icon = tab.icon;
                 return (
@@ -599,7 +606,7 @@ export function LiquidLayout() {
                     })}
                   >
                     <Icon className="w-[19px] h-[19px]" strokeWidth={1.9} />
-                    <span>{tab.label}</span>
+                    <span>{t(tab.labelKey)}</span>
                     {tab.to === '/downloads' && runningCount > 0 && (
                       <span
                         className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] text-white flex items-center justify-center tabular-nums font-semibold"

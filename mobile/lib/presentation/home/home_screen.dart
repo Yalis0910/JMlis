@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -64,7 +65,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
-  Widget _buildMoreButton({required VoidCallback onTap}) {
+  Widget _buildMoreButton({required String label, required VoidCallback onTap}) {
     return LiquidSpringControl(
       onTap: onTap,
       child: Container(
@@ -77,7 +78,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '查看更多',
+              label,
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
@@ -98,6 +99,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     ref.listen<HybridState>(hybridControllerProvider, (prev, next) {
       if (prev != null && prev.activeMode != next.activeMode) {
         _load();
@@ -110,7 +112,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final visibleLatestAlbums = filterBlockedComics(_latestAlbums, blockedTags);
     final isLan = activeMode == ActiveMode.lanServer;
-    final modeText = isLan ? '局域网' : '直连';
+    final modeText = isLan ? i18n.s.modeLan : i18n.s.modeDirect;
     final modeDot = isLan ? LiquidTokens.successDark : LiquidTokens.darkIce;
     final featured = _sections.isNotEmpty && _sections.first.albums.isNotEmpty
         ? _sections.first.albums.first
@@ -259,9 +261,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             ],
                           ),
                           const SizedBox(height: 16),
-                          const Text(
-                            '探索精选画廊',
-                            style: TextStyle(
+                          Text(
+                            i18n.s.homeTitle,
+                            style: const TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.w600,
                               letterSpacing: -0.6,
@@ -271,8 +273,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           const SizedBox(height: 4),
                           Text(
                             featured != null
-                                ? '当期精选：${featured.title}'
-                                : '清透玻璃操作层 · 暖纸实体阅读面',
+                                ? i18n.fmt(i18n.s.homeFeaturedTpl, {'title': i18n.td(featured.title)})
+                                : i18n.s.homeSubtitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -298,7 +300,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
-                                      '搜索漫画名、JM 车号、作者或标签...',
+                                      i18n.s.homeSearchHint,
                                       style: TextStyle(
                                         fontSize: 13.5,
                                         color: CupertinoColors.white.withValues(alpha: 0.80),
@@ -345,7 +347,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       ),
                                       alignment: Alignment.center,
                                       child: Text(
-                                        '#$tag',
+                                        '#${i18n.td(tag)}',
                                         style: const TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.w500,
@@ -374,7 +376,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '继续阅读',
+                      i18n.s.continueReading,
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w600,
@@ -436,7 +438,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     ),
                                     const SizedBox(height: 7),
                                     Text(
-                                      h.title.isEmpty ? 'JM${h.albumId}' : h.title,
+                                      h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
@@ -446,7 +448,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            '第 ${h.pageIndex + 1} 页',
+                                            i18n.fmt(i18n.s.pageShortTpl, {'page': h.pageIndex + 1}),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
@@ -463,21 +465,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                             coverUrl: h.coverUrl,
                                             initialPage: h.pageIndex,
                                           ),
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                            decoration: BoxDecoration(
-                                              color: LiquidTokens.scene(ctx),
-                                              borderRadius: BorderRadius.circular(999),
-                                            ),
-                                            child: const Text(
-                                              '续读',
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
-                                                color: CupertinoColors.white,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                              decoration: BoxDecoration(
+                                                color: LiquidTokens.scene(ctx),
+                                                borderRadius: BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                i18n.s.resume,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: CupertinoColors.white,
+                                                ),
                                               ),
                                             ),
-                                          ),
                                         ),
                                       ],
                                     ),
@@ -505,7 +507,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('加载失败: $_error', textAlign: TextAlign.center),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}), textAlign: TextAlign.center),
                       const SizedBox(height: 14),
                       LiquidSpringControl(
                         onTap: _load,
@@ -515,9 +517,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             color: LiquidTokens.scene(context),
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
-                            '重试',
-                            style: TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
+                          child: Text(
+                            i18n.s.retry,
+                            style: const TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
@@ -540,7 +542,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              sec.title,
+                              i18n.td(sec.title),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -554,6 +556,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           const SizedBox(width: 8),
                           if (sec.supportsMore)
                             _buildMoreButton(
+                              label: i18n.s.viewMore,
                               onTap: () => Navigator.of(context).push(
                                 CupertinoPageRoute(
                                   builder: (_) => SectionListScreen.fromPromoteSection(sec),
@@ -562,7 +565,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             )
                           else
                             Text(
-                              '${secAlbums.length} 部 · 左右滑动',
+                              i18n.fmt(i18n.s.sectionSwipeHintTpl, {'count': secAlbums.length}),
                               style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
                             ),
                         ],
@@ -602,7 +605,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   children: [
                     Expanded(
                       child: Text(
-                        '最新更新',
+                        i18n.s.latestUpdates,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -615,11 +618,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                     const SizedBox(width: 8),
                     _buildMoreButton(
+                      label: i18n.s.viewMore,
                       onTap: () => Navigator.of(context).push(
                         CupertinoPageRoute(
-                          builder: (_) => const SectionListScreen(
+                          builder: (_) => SectionListScreen(
                             kind: SectionListKind.latest,
-                            title: '最新更新',
+                            title: i18n.s.latestUpdates,
                           ),
                         ),
                       ),

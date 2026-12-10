@@ -33,6 +33,11 @@ const queryClient = new QueryClient({
 
 function ThemeWatcher() {
   const theme = useAppStore((s) => s.theme);
+  const language = useAppStore((s) => s.language);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
 
   useEffect(() => {
     const apply = () => {

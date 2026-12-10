@@ -5,10 +5,20 @@ import { api } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CommentCard } from '../../components/liquid/CommentCard';
-import { LiquidGlass } from '../../components/liquid/LiquidGlass';
-import { PillSelect, PaginationBar, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
-import { resolveCategories, resolveSubCategories } from '../../utils/categories';
+import {
+  EditorialTabBar,
+  LiquidGlassDock,
+  PaginationBar,
+  PillSelect,
+  SkeletonCardGrid,
+  SlidingRail,
+  SoftTag,
+  SoftTagRow,
+} from '../../components/liquid/LiquidControls';
+import { localizeCategoryLabel, localizeSubCategoryLabel, resolveCategories, resolveSubCategories } from '../../utils/categories';
 import { filterBlockedAlbums } from '../../utils/filter';
+import { useComicGrid } from '../../utils/grid';
+import { useI18n } from '../../i18n/useI18n';
 
 type ExploreTab = 'ranking' | 'filter' | 'week' | 'forum';
 type RankType = 'day' | 'week' | 'month' | 'all' | 'likes' | 'latest';
@@ -19,11 +29,13 @@ const VALID_RANKS = new Set<RankType>(['day', 'week', 'month', 'all', 'likes', '
 export function ExplorePage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const { language, convertRemote, t, td } = useI18n();
+  const { gridClass } = useComicGrid();
 
   const rawTab = params.get('tab') as ExploreTab | null;
   const tab: ExploreTab = rawTab && VALID_TABS.has(rawTab) ? rawTab : 'ranking';
   const rawRank = params.get('rank') as RankType | null;
-  const rankType: RankType = rawRank && VALID_RANKS.has(rawRank) ? rawRank : 'day';
+  const rankType: RankType = rawRank && VALID_RANKS.has(rawRank) ? rawRank : 'latest';
   const category = params.get('cat') || '0';
   const subCategory = params.get('sub') || '';
   const orderBy = params.get('order') || 'mv';
@@ -142,174 +154,160 @@ export function ExplorePage() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <p className="text-[12px] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--liquid-accent)' }}>
-            CHARTS &amp; GENRES
+            {t('explore.eyebrow')}
           </p>
           <h1 className="text-[32px] sm:text-[38px] font-medium tracking-[-0.03em] leading-[1.12]">
-            排行与分类
+            {t('explore.title')}
           </h1>
         </div>
-        <SegmentedControl
+        <EditorialTabBar
           value={tab}
           onChange={(v) => updateParams({ tab: v, page: 1 })}
           options={[
-            { value: 'ranking', label: '排行榜' },
-            { value: 'filter', label: '分类筛选' },
-            { value: 'week', label: '每周必看' },
-            { value: 'forum', label: '讨论区' },
+            { value: 'ranking', label: t('explore.tab.ranking') },
+            { value: 'filter', label: t('explore.tab.filter') },
+            { value: 'week', label: t('explore.tab.week') },
+            { value: 'forum', label: t('explore.tab.forum') },
           ]}
         />
       </div>
 
-      {/* L2 Tinted Glass 筛选控制栏 */}
+      {/* L2 Tinted Glass Dock 筛选控制舱 */}
       {tab === 'ranking' && (
-        <LiquidGlass variant="tinted" radius={24} className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-3 overflow-x-auto no-scrollbar">
-            <SegmentedControl
+        <LiquidGlassDock
+          rows={[
+            <SlidingRail
+              key="rank"
               value={rankType}
               onChange={(v) => updateParams({ rank: v, page: 1 })}
               options={[
-                { value: 'day', label: '日榜' },
-                { value: 'week', label: '周榜' },
-                { value: 'month', label: '月榜' },
-                { value: 'all', label: '总榜' },
-                { value: 'likes', label: '最多爱心' },
-                { value: 'latest', label: '最新' },
+                { value: 'latest', label: t('explore.rank.latest') },
+                { value: 'likes', label: t('explore.rank.likes') },
+                { value: 'day', label: t('explore.rank.day') },
+                { value: 'week', label: t('explore.rank.week') },
+                { value: 'month', label: t('explore.rank.month') },
+                { value: 'all', label: t('explore.rank.all') },
               ]}
-            />
-          </div>
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {categories.map((c) => {
-              const active = category === c.value;
-              return (
-                <button
+            />,
+            <SoftTagRow key="cats">
+              {categories.map((c) => (
+                <SoftTag
                   key={c.value}
-                  type="button"
+                  label={localizeCategoryLabel(c.value, c.label, language, convertRemote)}
+                  active={category === c.value}
                   onClick={() => handleSelectCategory(c.value)}
-                  className="min-h-[38px] px-4 py-1.5 rounded-full text-[13px] font-medium cursor-pointer shrink-0 liquid-tactile liquid-focus-ring"
-                  style={{
-                    backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-solid)',
-                    color: active ? '#ffffff' : 'var(--liquid-ink)',
-                    border: active ? '1px solid transparent' : '1px solid var(--liquid-separator)',
-                  }}
-                >
-                  {c.label}
-                </button>
-              );
-            })}
-          </div>
-        </LiquidGlass>
+                />
+              ))}
+            </SoftTagRow>,
+          ]}
+        />
       )}
 
       {tab === 'filter' && (
-        <LiquidGlass variant="tinted" radius={24} className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <SegmentedControl
+        <LiquidGlassDock
+          rows={[
+            <SlidingRail
+              key="order"
               value={orderBy}
               onChange={(v) => updateParams({ order: v, page: 1 })}
               options={[
-                { value: 'mv', label: '最多观看' },
-                { value: 'tf', label: '最多点赞' },
-                { value: 'mr', label: '最新' },
-                { value: 'mp', label: '页数' },
-                { value: 'tr', label: '评分' },
-                { value: 'md', label: '评论' },
+                { value: 'mv', label: t('explore.order.mv') },
+                { value: 'tf', label: t('explore.order.tf') },
+                { value: 'mr', label: t('explore.order.mr') },
+                { value: 'mp', label: t('explore.order.mp') },
+                { value: 'tr', label: t('explore.order.tr') },
+                { value: 'md', label: t('explore.order.md') },
               ]}
-            />
-            <SegmentedControl
-              value={timeRange}
-              onChange={(v) => updateParams({ time: v, page: 1 })}
-              options={[
-                { value: 'a', label: '全部' },
-                { value: 't', label: '今天' },
-                { value: 'w', label: '本周' },
-                { value: 'm', label: '本月' },
-              ]}
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {categories.map((c) => {
-              const active = category === c.value;
-              return (
-                <button
+            />,
+            <SoftTagRow key="time-cat">
+              {[
+                { value: 'a', label: t('explore.time.a') },
+                { value: 't', label: t('explore.time.t') },
+                { value: 'w', label: t('explore.time.w') },
+                { value: 'm', label: t('explore.time.m') },
+              ].map((tm) => (
+                <SoftTag
+                  key={tm.value}
+                  compact
+                  label={tm.label}
+                  active={timeRange === tm.value}
+                  onClick={() => updateParams({ time: tm.value, page: 1 })}
+                />
+              ))}
+              <span
+                aria-hidden="true"
+                className="w-px h-3.5 mx-1.5 shrink-0"
+                style={{ backgroundColor: 'var(--liquid-separator)' }}
+              />
+              {categories.map((c) => (
+                <SoftTag
                   key={c.value}
-                  type="button"
+                  label={localizeCategoryLabel(c.value, c.label, language, convertRemote)}
+                  active={category === c.value}
                   onClick={() => handleSelectCategory(c.value)}
-                  className="min-h-[38px] px-4 py-1.5 rounded-full text-[13px] font-medium cursor-pointer shrink-0 liquid-tactile liquid-focus-ring"
-                  style={{
-                    backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-solid)',
-                    color: active ? '#ffffff' : 'var(--liquid-ink)',
-                    border: active ? '1px solid transparent' : '1px solid var(--liquid-separator)',
-                  }}
-                >
-                  {c.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* 第3层：条件展开的二级副分类胶囊条（仅选中含子类目的主类时出现） */}
-          {subCategories.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
-              <span className="text-[11.5px] font-semibold pr-1 shrink-0" style={{ color: 'var(--liquid-muted)' }}>
-                子分类
-              </span>
-              <button
-                type="button"
-                onClick={() => updateParams({ sub: undefined, page: 1 })}
-                className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer shrink-0 liquid-tactile"
-                style={{
-                  backgroundColor: subCategory === '' ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
-                  color: subCategory === '' ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
-                }}
-              >
-                全部
-              </button>
-              {subCategories.map((sc) => {
-                const active = subCategory === sc.slug;
-                return (
-                  <button
+                />
+              ))}
+            </SoftTagRow>,
+            subCategories.length > 0 && (
+              <SoftTagRow key="subcats">
+                <span className="text-[11.5px] font-semibold pr-1 shrink-0" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('explore.subCategories')}
+                </span>
+                <SoftTag
+                  compact
+                  label={t('common.all')}
+                  active={subCategory === ''}
+                  onClick={() => updateParams({ sub: undefined, page: 1 })}
+                />
+                {subCategories.map((sc) => (
+                  <SoftTag
                     key={sc.slug}
-                    type="button"
+                    compact
+                    label={localizeSubCategoryLabel(sc.slug, sc.name, language, convertRemote)}
+                    active={subCategory === sc.slug}
                     onClick={() => updateParams({ sub: sc.slug, page: 1 })}
-                    className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer shrink-0 liquid-tactile"
-                    style={{
-                      backgroundColor: active ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
-                      color: active ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
-                    }}
-                  >
-                    {sc.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </LiquidGlass>
+                  />
+                ))}
+              </SoftTagRow>
+            ),
+          ]}
+        />
       )}
 
       {tab === 'week' && weekMetaQuery.data && (
-        <LiquidGlass variant="tinted" radius={24} className="p-4 flex flex-wrap items-center gap-3">
-          <PillSelect
-            value={activeWeekId}
-            onChange={(v) => updateParams({ weekCat: v })}
-            options={weekMetaQuery.data.categories.map((c) => ({
-              value: c.id,
-              label: c.title || c.time || `第${c.id}期`,
-            }))}
-          />
-          <SegmentedControl
-            value={weekTypeId}
-            onChange={(v) => updateParams({ weekType: v })}
-            options={
-              weekMetaQuery.data.types.length > 0
-                ? weekMetaQuery.data.types.map((t) => ({
-                    value: t.id,
-                    label: t.title || (t.id === 'hanman' ? '韩漫' : t.id),
-                  }))
-                : [{ value: 'manga', label: '日漫' }]
-            }
-          />
-        </LiquidGlass>
+        <LiquidGlassDock
+          rows={[
+            <div key="week-controls" className="flex flex-wrap items-center gap-3">
+              <PillSelect
+                value={activeWeekId}
+                onChange={(v) => updateParams({ weekCat: v })}
+                options={weekMetaQuery.data.categories.map((c) => ({
+                  value: c.id,
+                  label: c.title ? td(c.title) : c.time ? td(c.time) : t('explore.weekIssue', { id: c.id }),
+                }))}
+              />
+              <div className="min-w-0 flex-1">
+                <SlidingRail
+                  value={weekTypeId}
+                  onChange={(v) => updateParams({ weekType: v })}
+                  options={
+                    weekMetaQuery.data.types.length > 0
+                      ? weekMetaQuery.data.types.map((tItem) => ({
+                          value: tItem.id,
+                          label:
+                            tItem.id === 'hanman'
+                              ? localizeCategoryLabel('hanman', '韩漫', language, convertRemote)
+                              : tItem.title
+                                ? td(tItem.title)
+                                : tItem.id,
+                        }))
+                      : [{ value: 'manga', label: t('explore.mangaDefault') }]
+                  }
+                />
+              </div>
+            </div>,
+          ]}
+        />
       )}
 
       {isLoading ? (
@@ -317,7 +315,7 @@ export function ExplorePage() {
       ) : error ? (
         <div className="liquid-solid-card p-8 text-center space-y-3">
           <p className="text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-            加载失败：{(error as Error).message}
+            {t('common.loadFailed', { msg: (error as Error).message })}
           </p>
           <button
             type="button"
@@ -325,7 +323,7 @@ export function ExplorePage() {
             className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            重新加载
+            {t('common.reload')}
           </button>
         </div>
       ) : tab === 'forum' ? (
@@ -341,7 +339,7 @@ export function ExplorePage() {
           </div>
           {(forumQuery.data?.comments?.length || 0) === 0 && (
             <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
-              暂无讨论内容
+              {t('explore.emptyForum')}
             </div>
           )}
           <PaginationBar
@@ -355,15 +353,17 @@ export function ExplorePage() {
         <>
           {hiddenCount > 0 && (
             <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
-              已按屏蔽词隐藏 {hiddenCount} 部作品
+              {t('explore.hiddenCount', { count: hiddenCount })}
             </div>
           )}
           {albums.length === 0 ? (
             <div className="liquid-solid-card p-10 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
-              {hiddenCount > 0 ? `当前页 ${hiddenCount} 部作品均已被屏蔽词隐藏` : '暂无符合条件的作品'}
+              {hiddenCount > 0
+                ? t('explore.allHiddenOnPage', { count: hiddenCount })
+                : t('explore.emptyAlbums')}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+            <div className={gridClass}>
               {albums.map((a, idx) => (
                 <ComicCard
                   key={a.album_id}

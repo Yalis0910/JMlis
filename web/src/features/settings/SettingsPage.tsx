@@ -1,9 +1,30 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Download, Eye, EyeOff, Plus, QrCode, ShieldBan, Star, Upload, X } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  HardDrive,
+  Palette,
+  Plus,
+  QrCode,
+  ShieldBan,
+  ShieldCheck,
+  Star,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api, getPanelToken, setPanelToken } from '../../api/client';
-import { useAppStore, type CoverPrivacyMode, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
+import { useAppStore, type CoverPrivacyMode, type GridDensity, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
 import { ConfirmSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
+import { useI18n } from '../../i18n/useI18n';
+import type { AppLanguage, RemoteConversionMode } from '../../utils/opencc';
+import { SettingsNav, type SettingsSectionId, type SettingsSectionItem } from './SettingsNav';
+
+const VALID_SECTIONS = new Set<SettingsSectionId>(['general', 'server', 'network', 'security', 'data']);
 
 const SUPPORTED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:', 'socks4:']);
 
@@ -50,6 +71,8 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { language, setLanguage, remoteConversionMode, setRemoteConversionMode, t } = useI18n();
   const {
     theme,
     setTheme,
@@ -63,6 +86,8 @@ export function SettingsPage() {
     setShowThumbStrip,
     coverPrivacyMode,
     setCoverPrivacyMode,
+    gridDensity,
+    setGridDensity,
     doublePageRtl,
     setDoublePageRtl,
     doublePageCoverOffset,
@@ -198,9 +223,9 @@ export function SettingsPage() {
       a.download = `jmlis-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast('已导出阅读数据备份', 'success');
+      showToast(t('settings.toastBackupExported'), 'success');
     } catch (err: any) {
-      showToast(err.message || '导出失败', 'error');
+      showToast(err.message || t('settings.toastExportFailed'), 'error');
     }
   };
 
@@ -213,7 +238,12 @@ export function SettingsPage() {
       const parsed = JSON.parse(text);
       const res = await api.restoreBackup(parsed);
       showToast(
-        `已恢复：历史 ${res.imported_history}、书签 ${res.imported_bookmarks}、书单 ${res.imported_shelves}、追漫 ${res.imported_tracked}`,
+        t('settings.toastBackupRestored', {
+          history: res.imported_history,
+          bookmarks: res.imported_bookmarks,
+          shelves: res.imported_shelves,
+          tracked: res.imported_tracked,
+        }),
         'success'
       );
       queryClient.invalidateQueries({ queryKey: ['history'] });
@@ -221,7 +251,10 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
       queryClient.invalidateQueries({ queryKey: ['tracked'] });
     } catch (err: any) {
-      showToast(`导入失败：${err.message || 'JSON 格式无效'}`, 'error');
+      showToast(
+        t('settings.toastImportFailed', { msg: err.message || t('settings.toastInvalidJson') }),
+        'error'
+      );
     }
   };
 
@@ -239,7 +272,7 @@ export function SettingsPage() {
         image_cache_max_size_mb: cacheMaxMb,
       }),
     onSuccess: () => {
-      showToast('服务端设置已保存并立即生效', 'success');
+      showToast(t('settings.toastServerSaved'), 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -251,7 +284,7 @@ export function SettingsPage() {
     const cleanProxy = proxyUrl.trim();
     const cleanUser = proxyUsername.trim();
     if (nextEnabled && !isValidProxyAddress(cleanProxy)) {
-      throw new Error('请先填写完整有效的代理地址与端口后再开启');
+      throw new Error(t('settings.toastProxyInvalid'));
     }
     const res = await api.updateSettings({
       proxy_enabled: nextEnabled && Boolean(cleanProxy),
@@ -260,7 +293,7 @@ export function SettingsPage() {
       proxy_password: proxyPassword,
     });
     if (!res?.panel || !('proxy_url' in res.panel)) {
-      throw new Error('当前后端进程仍是旧版本，请先重启后端服务后再保存代理设置');
+      throw new Error(t('settings.toastOldBackend'));
     }
     await api.updateOption({
       client: {
@@ -275,7 +308,7 @@ export function SettingsPage() {
       if (!proxyConfigReady && proxyEnabled) {
         setProxyEnabled(false);
       }
-      showToast('网络与代理配置已保存并同步至 option.yml', 'success');
+      showToast(t('settings.toastProxySaved'), 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -285,7 +318,7 @@ export function SettingsPage() {
     mutationFn: (enabled: boolean) => saveNetworkConfig(enabled),
     onSuccess: (_, enabled) => {
       setProxyEnabled(enabled);
-      showToast(enabled ? '已开启代理并立即生效' : '已关闭代理，当前使用直连', 'success');
+      showToast(enabled ? t('settings.toastProxyEnabled') : t('settings.toastProxyDisabled'), 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -294,7 +327,7 @@ export function SettingsPage() {
   const testProxyMutation = useMutation({
     mutationFn: () => {
       if (!proxyConfigReady) {
-        throw new Error('请先填写完整有效的代理地址与端口后再测试');
+        throw new Error(t('settings.toastProxyTestInvalid'));
       }
       return api.testProxy({
         proxy_url: proxyUrl.trim(),
@@ -315,10 +348,10 @@ export function SettingsPage() {
   const clearCacheMutation = useMutation({
     mutationFn: api.clearCache,
     onSuccess: () => {
-      showToast('图片磁盘缓存已清空', 'success');
+      showToast(t('settings.toastCacheCleared'), 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
-    onError: (err: Error) => showToast(err.message || '清空缓存失败', 'error'),
+    onError: (err: Error) => showToast(err.message || t('settings.toastCacheClearFailed'), 'error'),
   });
 
   const pinMutation = useMutation({
@@ -327,7 +360,7 @@ export function SettingsPage() {
       setPanelToken(vars.enabled ? res?.token || '' : '');
       setPinEnabled(vars.enabled);
       setNewPin('');
-      showToast(vars.enabled ? '局域网 PIN 保护已开启' : '已关闭 PIN 保护', 'success');
+      showToast(vars.enabled ? t('settings.toastPinEnabled') : t('settings.toastPinDisabled'), 'success');
       queryClient.invalidateQueries({ queryKey: ['settings'] });
       queryClient.invalidateQueries({ queryKey: ['health'] });
       queryClient.invalidateQueries({ queryKey: ['networkInfo'] });
@@ -337,801 +370,763 @@ export function SettingsPage() {
 
   const cacheStats = settingsData?.cache;
 
+  const rawSection = searchParams.get('section') as SettingsSectionId | null;
+  const activeSection: SettingsSectionId =
+    rawSection && VALID_SECTIONS.has(rawSection) ? rawSection : 'general';
+
+  const handleSectionChange = (next: SettingsSectionId) => {
+    setSearchParams({ section: next }, { replace: true });
+  };
+
+  const sections = useMemo<SettingsSectionItem[]>(
+    () => [
+      {
+        id: 'general',
+        label: t('settings.tab.general'),
+        desc: t('settings.tab.generalDesc'),
+        icon: Palette,
+      },
+      {
+        id: 'server',
+        label: t('settings.tab.server'),
+        desc: t('settings.tab.serverDesc'),
+        icon: HardDrive,
+      },
+      {
+        id: 'network',
+        label: t('settings.tab.network'),
+        desc: t('settings.tab.networkDesc'),
+        icon: Globe,
+        badgeActive: proxyEnabled && proxyConfigReady,
+      },
+      {
+        id: 'security',
+        label: t('settings.tab.security'),
+        desc: t('settings.tab.securityDesc'),
+        icon: ShieldCheck,
+        badgeActive: pinEnabled,
+      },
+      {
+        id: 'data',
+        label: t('settings.tab.data'),
+        desc: t('settings.tab.dataDesc'),
+        icon: QrCode,
+      },
+    ],
+    [t, proxyEnabled, proxyConfigReady, pinEnabled]
+  );
+
   return (
-    <div className="space-y-7 max-w-3xl">
+    <div className="space-y-6 max-w-5xl">
       <div>
         <p className="text-[12px] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--liquid-accent)' }}>
-          PREFERENCES · JMLIS
+          {t('settings.eyebrow')}
         </p>
         <h1 className="text-[32px] sm:text-[38px] font-medium tracking-[-0.03em] leading-[1.12]">
-          系统设置
+          {t('settings.title')}
         </h1>
       </div>
 
-      <InsetGroup title="外观与阅读器（本地即时生效）">
-        <InsetRow
-          label="外观主题"
-          right={
-            <SegmentedControl<ThemeMode>
-              value={theme}
-              onChange={setTheme}
-              options={[
-                { value: 'system', label: '系统' },
-                { value: 'light', label: '浅色' },
-                { value: 'dark', label: '深色' },
-              ]}
-            />
-          }
+      <div className="flex flex-col md:flex-row md:items-start gap-6 lg:gap-8">
+        <SettingsNav
+          sections={sections}
+          activeSection={activeSection}
+          onChange={handleSectionChange}
         />
-        <InsetRow
-          label="默认阅读模式"
-          right={
-            <SegmentedControl<ReaderMode>
-              value={readerMode}
-              onChange={setReaderMode}
-              options={[
-                { value: 'vertical', label: '条漫' },
-                { value: 'single-ltr', label: '单页' },
-                { value: 'single-rtl', label: '日漫' },
-                { value: 'double', label: '双页' },
-              ]}
-            />
-          }
-        />
-        <InsetRow
-          label="图片宽度自适应"
-          right={<LiquidSwitch checked={fitWidth} onChange={setFitWidth} />}
-        />
-        <InsetRow
-          label="显示缩略图导航"
-          right={<LiquidSwitch checked={showThumbStrip} onChange={setShowThumbStrip} />}
-        />
-        <InsetRow
-          label="封面隐私模式"
-          sublabel="模糊模式支持点击封面临时预览"
-          right={
-            <SegmentedControl<CoverPrivacyMode>
-              value={coverPrivacyMode || 'show'}
-              onChange={setCoverPrivacyMode}
-              options={[
-                { value: 'show', label: '显示' },
-                { value: 'blur', label: '模糊' },
-                { value: 'hide', label: '隐藏' },
-              ]}
-            />
-          }
-        />
-        <InsetRow
-          label="双页日漫方向 (右→左)"
-          right={<LiquidSwitch checked={doublePageRtl} onChange={setDoublePageRtl} />}
-        />
-        <InsetRow
-          label="双页封面单独成页"
-          sublabel="防止跨页拆错偶/奇数页"
-          right={<LiquidSwitch checked={doublePageCoverOffset} onChange={setDoublePageCoverOffset} />}
-        />
-        <InsetRow
-          label="预加载页数"
-          isLast
-          right={
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={preloadCount}
-              onChange={(e) => setPreloadCount(Number(e.target.value))}
-              className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-      </InsetGroup>
 
-      <InsetGroup title="服务端与下载配置" footer="更改后将自动同步至 option.yml 并重建客户端池。">
-        <InsetRow
-          label="协议通道"
-          sublabel="APP 端接口信息更全；HTML 端支持副分类检索"
-          right={
-            <SegmentedControl<'api' | 'html'>
-              value={clientImpl}
-              onChange={setClientImpl}
-              options={[
-                { value: 'api', label: 'APP 端' },
-                { value: 'html', label: '网页端' },
-              ]}
-            />
-          }
-        />
-        <InsetRow
-          label="下载目录"
-          right={
-            <input
-              type="text"
-              value={downloadDir}
-              onChange={(e) => setDownloadDir(e.target.value)}
-              className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="目录规则"
-          right={
-            <input
-              type="text"
-              value={dirRule}
-              onChange={(e) => setDirRule(e.target.value)}
-              className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="下载图片并发数"
-          right={
-            <input
-              type="number"
-              min={1}
-              max={16}
-              value={threadCount}
-              onChange={(e) => setThreadCount(Number(e.target.value))}
-              className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="下载队列最大并行任务数"
-          sublabel="超出部分将进入排队等待"
-          right={
-            <input
-              type="number"
-              min={1}
-              max={5}
-              value={maxConcurrentDownloads}
-              onChange={(e) => setMaxConcurrentDownloads(Number(e.target.value))}
-              className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="下载失败自动重试次数"
-          sublabel="网络波动时按指数退避重试 (0-3)"
-          right={
-            <input
-              type="number"
-              min={0}
-              max={3}
-              value={downloadAutoRetry}
-              onChange={(e) => setDownloadAutoRetry(Number(e.target.value))}
-              className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="缓存上限 (MB / 文件数)"
-          sublabel={
-            cacheStats
-              ? `当前占用 ${cacheStats.size_mb} MB（${cacheStats.file_count} 个文件）`
-              : undefined
-          }
-          right={
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                value={cacheMaxMb}
-                onChange={(e) => setCacheMaxMb(Number(e.target.value))}
-                className="w-20 rounded-full px-3 py-1.5 text-right text-[13.5px] tabular-nums outline-none liquid-focus-ring"
-                style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-              />
-              <input
-                type="number"
-                value={cacheMaxFiles}
-                onChange={(e) => setCacheMaxFiles(Number(e.target.value))}
-                className="w-20 rounded-full px-3 py-1.5 text-right text-[13.5px] tabular-nums outline-none liquid-focus-ring"
-                style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-              />
-              <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-          }
-        />
-        <InsetRow
-          label="保存服务端配置"
-          onClick={() => saveServerMutation.mutate()}
-          right={
-            <span className="text-[14px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-              {saveServerMutation.isPending ? '保存中...' : '保存'}
-            </span>
-          }
-        />
-        <InsetRow
-          label="清空图片磁盘缓存"
-          destructive
-          isLast
-          onClick={() => setConfirmClearCacheOpen(true)}
-          right={
-            clearCacheMutation.isPending ? (
-              <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
-                清理中...
-              </span>
-            ) : undefined
-          }
-        />
-      </InsetGroup>
+        <div className="flex-1 min-w-0 space-y-6">
+          {activeSection === 'general' && (
+            <>
+              <InsetGroup title={t('settings.groupInterface')}>
+                <InsetRow
+                  label={t('settings.language')}
+                  right={
+                    <SegmentedControl<AppLanguage>
+                      value={language}
+                      onChange={setLanguage}
+                      options={[
+                        { value: 'zh-Hans', label: t('settings.lang.zhHans') },
+                        { value: 'zh-Hant', label: t('settings.lang.zhHant') },
+                        { value: 'en', label: t('settings.lang.en') },
+                      ]}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.remoteConversion')}
+                  sublabel={t('settings.remoteConversionDesc')}
+                  right={
+                    <SegmentedControl<RemoteConversionMode>
+                      value={remoteConversionMode}
+                      onChange={setRemoteConversionMode}
+                      options={[
+                        { value: 'auto', label: t('settings.conv.auto') },
+                        { value: 'always', label: t('settings.conv.always') },
+                        { value: 'off', label: t('settings.conv.off') },
+                      ]}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.theme')}
+                  right={
+                    <SegmentedControl<ThemeMode>
+                      value={theme}
+                      onChange={setTheme}
+                      options={[
+                        { value: 'system', label: t('settings.theme.system') },
+                        { value: 'light', label: t('settings.theme.light') },
+                        { value: 'dark', label: t('settings.theme.dark') },
+                      ]}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.coverPrivacy')}
+                  sublabel={t('settings.coverPrivacyDesc')}
+                  right={
+                    <SegmentedControl<CoverPrivacyMode>
+                      value={coverPrivacyMode || 'show'}
+                      onChange={setCoverPrivacyMode}
+                      options={[
+                        { value: 'show', label: t('settings.cover.show') },
+                        { value: 'blur', label: t('settings.cover.blur') },
+                        { value: 'hide', label: t('settings.cover.hide') },
+                      ]}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.gridDensity')}
+                  sublabel={t('settings.gridDensityDesc')}
+                  isLast
+                  right={
+                    <SegmentedControl<GridDensity>
+                      value={gridDensity || 'auto'}
+                      onChange={setGridDensity}
+                      options={[
+                        { value: 'auto', label: t('settings.grid.auto') },
+                        { value: 'comfortable', label: t('settings.grid.comfortable') },
+                        { value: 'compact', label: t('settings.grid.compact') },
+                        { value: 'dense', label: t('settings.grid.dense') },
+                      ]}
+                    />
+                  }
+                />
+              </InsetGroup>
 
-      <InsetGroup
-        title="局域网访问保护 (PIN 锁)"
-        footer="开启后局域网内浏览器与 App 均需输入 PIN 解锁接口，默认关闭。"
-      >
-        <InsetRow
-          label="PIN 锁状态"
-          sublabel={pinEnabled ? '已启用（已保护所有业务接口）' : '未启用'}
-          right={
-            pinEnabled ? (
-              <button
-                type="button"
-                onClick={() => pinMutation.mutate({ enabled: false })}
-                className="text-[14px] font-medium cursor-pointer"
-                style={{ color: 'var(--liquid-danger)' }}
-              >
-                关闭保护
-              </button>
-            ) : undefined
-          }
-        />
-        <div className="px-5 py-3.5 flex items-center gap-2.5">
-          <input
-            type="password"
-            inputMode="numeric"
-            value={newPin}
-            onChange={(e) => setNewPin(e.target.value)}
-            placeholder="设置至少 4 位数字 PIN..."
-            className="flex-1 min-h-[42px] rounded-full px-4 py-2 text-[14px] outline-none liquid-focus-ring"
-            style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-          />
-          <button
-            type="button"
-            disabled={newPin.length < 4}
-            onClick={() => pinMutation.mutate({ enabled: true, pin: newPin })}
-            className="min-h-[42px] px-5 py-2 rounded-full text-[14px] font-medium text-white cursor-pointer disabled:opacity-40 liquid-tactile"
-            style={{ backgroundColor: 'var(--liquid-scene)' }}
-          >
-            {pinEnabled ? '修改 PIN' : '开启'}
-          </button>
-          <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-      </InsetGroup>
+              <InsetGroup title={t('settings.groupReader')}>
+                <InsetRow
+                  label={t('settings.defaultReaderMode')}
+                  right={
+                    <SegmentedControl<ReaderMode>
+                      value={readerMode}
+                      onChange={setReaderMode}
+                      options={[
+                        { value: 'vertical', label: t('reader.mode.vertical') },
+                        { value: 'single-ltr', label: t('reader.mode.singleShort') },
+                        { value: 'single-rtl', label: t('reader.mode.singleRtl') },
+                        { value: 'double', label: t('reader.mode.double') },
+                      ]}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.fitWidth')}
+                  right={<LiquidSwitch checked={fitWidth} onChange={setFitWidth} />}
+                />
+                <InsetRow
+                  label={t('settings.showThumbStrip')}
+                  right={<LiquidSwitch checked={showThumbStrip} onChange={setShowThumbStrip} />}
+                />
+                <InsetRow
+                  label={t('settings.doubleRtl')}
+                  right={<LiquidSwitch checked={doublePageRtl} onChange={setDoublePageRtl} />}
+                />
+                <InsetRow
+                  label={t('settings.doubleCoverOffset')}
+                  sublabel={t('settings.doubleCoverOffsetDesc')}
+                  right={<LiquidSwitch checked={doublePageCoverOffset} onChange={setDoublePageCoverOffset} />}
+                />
+                <InsetRow
+                  label={t('settings.preloadCount')}
+                  isLast
+                  right={
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={preloadCount}
+                      onChange={(e) => setPreloadCount(Number(e.target.value))}
+                      className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                  }
+                />
+              </InsetGroup>
+            </>
+          )}
 
-      <InsetGroup
-        title="网络与代理配置 (option.yml)"
-        footer="填写完整代理地址与端口后才能开启开关；开启后经代理访问，关闭则恢复直连并保留已填配置。支持 http://127.0.0.1:7890、socks5://127.0.0.1:7891 或 http://用户名:密码@代理IP:端口。"
-      >
-        <InsetRow
-          label="启用服务端代理"
-          sublabel={
-            proxyEnabled && proxyConfigReady
-              ? `已开启：${proxyUrl.trim()}`
-              : proxyConfigReady
-                ? '已关闭（当前直连，开启后走上方所填代理）'
-                : '请先填写有效代理地址与端口后方可开启'
-          }
-          right={
-            <LiquidSwitch
-              checked={proxyEnabled}
-              disabled={(!proxyConfigReady && !proxyEnabled) || toggleProxyMutation.isPending}
-              onChange={(next) => {
-                if (next && !proxyConfigReady) {
-                  showToast('请先填写完整有效的代理地址与端口后再开启', 'error');
-                  return;
+          {activeSection === 'server' && (
+            <InsetGroup title={t('settings.groupServer')} footer={t('settings.groupServerFooter')}>
+              <InsetRow
+                label={t('settings.protocol')}
+                sublabel={t('settings.protocolDesc')}
+                right={
+                  <SegmentedControl<'api' | 'html'>
+                    value={clientImpl}
+                    onChange={setClientImpl}
+                    options={[
+                      { value: 'api', label: t('settings.channelApp') },
+                      { value: 'html', label: t('settings.channelHtml') },
+                    ]}
+                  />
                 }
-                toggleProxyMutation.mutate(next);
-              }}
-            />
-          }
-        />
-        <InsetRow
-          label="HTTP / SOCKS 代理地址"
-          right={
-            <input
-              type="text"
-              value={proxyUrl}
-              onChange={(e) => {
-                const val = e.target.value;
-                setProxyUrl(val);
-                setProxyTestMsg(null);
-                if (!isValidProxyAddress(val) && proxyEnabled) {
-                  setProxyEnabled(false);
-                }
-              }}
-              placeholder="http://127.0.0.1:7890"
-              className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="代理用户名（可选）"
-          right={
-            <input
-              type="text"
-              value={proxyUsername}
-              onChange={(e) => {
-                setProxyUsername(e.target.value);
-                setProxyTestMsg(null);
-              }}
-              placeholder="无认证可留空"
-              autoComplete="off"
-              className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="代理密码（可选）"
-          sublabel="单独填写可自动转义 @、: 等特殊字符"
-          right={
-            <div className="flex items-center gap-1.5">
-              <input
-                type={showProxyPassword ? 'text' : 'password'}
-                value={proxyPassword}
-                onChange={(e) => {
-                  setProxyPassword(e.target.value);
-                  setProxyTestMsg(null);
-                }}
-                placeholder="无认证可留空"
-                autoComplete="new-password"
-                className="w-40 sm:w-64 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
-                style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
               />
-              <button
-                type="button"
-                aria-label={showProxyPassword ? '隐藏代理密码' : '显示代理密码'}
-                onClick={() => setShowProxyPassword((v) => !v)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full cursor-pointer liquid-tactile"
-                style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-muted)' }}
+              <InsetRow
+                label={t('settings.downloadDir')}
+                right={
+                  <input
+                    type="text"
+                    value={downloadDir}
+                    onChange={(e) => setDownloadDir(e.target.value)}
+                    className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  />
+                }
+              />
+              <InsetRow
+                label={t('settings.dirRule')}
+                right={
+                  <input
+                    type="text"
+                    value={dirRule}
+                    onChange={(e) => setDirRule(e.target.value)}
+                    className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  />
+                }
+              />
+              <InsetRow
+                label={t('settings.imageThreads')}
+                right={
+                  <input
+                    type="number"
+                    min={1}
+                    max={16}
+                    value={threadCount}
+                    onChange={(e) => setThreadCount(Number(e.target.value))}
+                    className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  />
+                }
+              />
+              <InsetRow
+                label={t('settings.maxConcurrentDl')}
+                sublabel={t('settings.maxConcurrentDlDesc')}
+                right={
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={maxConcurrentDownloads}
+                    onChange={(e) => setMaxConcurrentDownloads(Number(e.target.value))}
+                    className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  />
+                }
+              />
+              <InsetRow
+                label={t('settings.dlRetry')}
+                sublabel={t('settings.dlRetryDesc')}
+                right={
+                  <input
+                    type="number"
+                    min={0}
+                    max={3}
+                    value={downloadAutoRetry}
+                    onChange={(e) => setDownloadAutoRetry(Number(e.target.value))}
+                    className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  />
+                }
+              />
+              <InsetRow
+                label={t('settings.cacheLimit')}
+                sublabel={
+                  cacheStats
+                    ? t('settings.cacheStats', { mb: cacheStats.size_mb, files: cacheStats.file_count })
+                    : undefined
+                }
+                right={
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={cacheMaxMb}
+                      onChange={(e) => setCacheMaxMb(Number(e.target.value))}
+                      className="w-20 rounded-full px-3 py-1.5 text-right text-[13.5px] tabular-nums outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <input
+                      type="number"
+                      value={cacheMaxFiles}
+                      onChange={(e) => setCacheMaxFiles(Number(e.target.value))}
+                      className="w-20 rounded-full px-3 py-1.5 text-right text-[13.5px] tabular-nums outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                  </div>
+                }
+              />
+              <InsetRow
+                label={t('settings.saveServer')}
+                onClick={() => saveServerMutation.mutate()}
+                right={
+                  <span className="text-[14px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
+                    {saveServerMutation.isPending ? t('common.saving') : t('common.save')}
+                  </span>
+                }
+              />
+              <InsetRow
+                label={t('settings.clearCache')}
+                destructive
+                isLast
+                onClick={() => setConfirmClearCacheOpen(true)}
+                right={
+                  clearCacheMutation.isPending ? (
+                    <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                      {t('settings.clearing')}
+                    </span>
+                  ) : undefined
+                }
+              />
+            </InsetGroup>
+          )}
+
+          {activeSection === 'network' && (
+            <>
+              <InsetGroup
+                title={t('settings.groupProxy')}
+                footer={t('settings.groupProxyFooter')}
               >
-                {showProxyPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-              <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-          }
-        />
-        <InsetRow
-          label="请求重试次数"
-          right={
-            <input
-              type="number"
-              min={0}
-              max={10}
-              value={retryTimes}
-              onChange={(e) => setRetryTimes(Number(e.target.value))}
-              className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-          }
-        />
-        <InsetRow
-          label="测试代理连通性"
-          sublabel={
-            proxyTestMsg
-              ? proxyTestMsg.text
-              : '验证所填代理能否经服务端访问禁漫接口'
-          }
-          onClick={() => {
-            if (!testProxyMutation.isPending) {
-              testProxyMutation.mutate();
-            }
-          }}
-          right={
-            <span
-              className="text-[14px] font-semibold"
-              style={{
-                color: !proxyConfigReady
-                  ? 'var(--liquid-muted)'
-                  : proxyTestMsg
-                    ? proxyTestMsg.ok
-                      ? 'var(--liquid-accent)'
-                      : 'var(--liquid-danger)'
-                    : 'var(--liquid-accent)',
-              }}
-            >
-              {testProxyMutation.isPending ? '测试中...' : '测试连通'}
-            </span>
-          }
-        />
-        <InsetRow
-          label="保存网络与代理配置"
-          isLast
-          onClick={() => saveOptionMutation.mutate()}
-          right={
-            <span className="text-[14px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-              {saveOptionMutation.isPending ? '保存中...' : '保存'}
-            </span>
-          }
-        />
-      </InsetGroup>
-
-      {domains && (
-        <InsetGroup title="当前生效域名">
-          <InsetRow label="APP API 域名" sublabel={domains.api_domains.join(', ')} />
-          <InsetRow label="HTML 域名" sublabel={domains.html_domains.join(', ')} />
-          <InsetRow
-            label="重新获取最新可用域名"
-            isLast
-            onClick={() => refetchDomains()}
-            right={
-              <span className="text-[13.5px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-                {domainsFetching ? '检测中...' : '刷新'}
-              </span>
-            }
-          />
-        </InsetGroup>
-      )}
-
-      <InsetGroup
-        title="内容屏蔽词 / 标签黑名单"
-        footer="命中关键词或标签的漫画将在探索、排行和搜索列表中自动隐藏，并同步至服务端与手机端。"
-      >
-        <div className="px-5 py-3.5 space-y-3">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const clean = blockInput.trim();
-              if (clean) {
-                addBlockedTag(clean);
-                setBlockInput('');
-                const next = useAppStore.getState().blockedTags;
-                api.updatePreferences({ blocked_tags: next }).catch(() => {});
-              }
-            }}
-            className="flex items-center gap-2"
-          >
-            <input
-              type="text"
-              value={blockInput}
-              onChange={(e) => setBlockInput(e.target.value)}
-              placeholder="输入需要屏蔽的标签或标题关键词..."
-              className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[14px] outline-none liquid-focus-ring"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
-            />
-            <button
-              type="submit"
-              disabled={!blockInput.trim()}
-              className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-40 liquid-tactile"
-              style={{ backgroundColor: 'var(--liquid-scene)' }}
-            >
-              <Plus className="w-4 h-4" /> 添加
-            </button>
-          </form>
-          {blockedTags.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {blockedTags.map((tag) => (
-                <span
-                  key={tag}
-                  className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 rounded-full text-[12.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--liquid-fill-soft)',
-                    border: '1px solid var(--liquid-separator)',
+                <InsetRow
+                  label={t('settings.proxyEnable')}
+                  sublabel={
+                    proxyEnabled && proxyConfigReady
+                      ? t('settings.proxyOnDesc', { url: proxyUrl.trim() })
+                      : proxyConfigReady
+                        ? t('settings.proxyReadyOffDesc')
+                        : t('settings.proxyIncompleteDesc')
+                  }
+                  right={
+                    <LiquidSwitch
+                      checked={proxyEnabled}
+                      disabled={(!proxyConfigReady && !proxyEnabled) || toggleProxyMutation.isPending}
+                      onChange={(next) => {
+                        if (next && !proxyConfigReady) {
+                          showToast(t('settings.toastProxyInvalid'), 'error');
+                          return;
+                        }
+                        toggleProxyMutation.mutate(next);
+                      }}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.proxyUrlLabel')}
+                  right={
+                    <input
+                      type="text"
+                      value={proxyUrl}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setProxyUrl(val);
+                        setProxyTestMsg(null);
+                        if (!isValidProxyAddress(val) && proxyEnabled) {
+                          setProxyEnabled(false);
+                        }
+                      }}
+                      placeholder="http://127.0.0.1:7890"
+                      className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.proxyUserLabel')}
+                  right={
+                    <input
+                      type="text"
+                      value={proxyUsername}
+                      onChange={(e) => {
+                        setProxyUsername(e.target.value);
+                        setProxyTestMsg(null);
+                      }}
+                      placeholder={t('settings.proxyOptionalAuth')}
+                      autoComplete="off"
+                      className="w-48 sm:w-72 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.proxyPassLabel')}
+                  sublabel={t('settings.proxyPassDesc')}
+                  right={
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type={showProxyPassword ? 'text' : 'password'}
+                        value={proxyPassword}
+                        onChange={(e) => {
+                          setProxyPassword(e.target.value);
+                          setProxyTestMsg(null);
+                        }}
+                        placeholder={t('settings.proxyOptionalAuth')}
+                        autoComplete="new-password"
+                        className="w-40 sm:w-64 rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+                        style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                      />
+                      <button
+                        type="button"
+                        aria-label={showProxyPassword ? t('settings.hideProxyPass') : t('settings.showProxyPass')}
+                        onClick={() => setShowProxyPassword((v) => !v)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full cursor-pointer liquid-tactile"
+                        style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-muted)' }}
+                      >
+                        {showProxyPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  }
+                />
+                <InsetRow
+                  label={t('settings.retryTimes')}
+                  right={
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={retryTimes}
+                      onChange={(e) => setRetryTimes(Number(e.target.value))}
+                      className="w-20 rounded-full px-3 py-1.5 text-right text-[14px] tabular-nums outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                  }
+                />
+                <InsetRow
+                  label={t('settings.testProxy')}
+                  sublabel={
+                    proxyTestMsg
+                      ? proxyTestMsg.text
+                      : t('settings.testProxyDesc')
+                  }
+                  onClick={() => {
+                    if (!testProxyMutation.isPending) {
+                      testProxyMutation.mutate();
+                    }
                   }}
-                >
-                  <ShieldBan className="w-3 h-3 opacity-60" />
-                  {tag}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      removeBlockedTag(tag);
-                      const next = useAppStore.getState().blockedTags;
-                      api.updatePreferences({ blocked_tags: next }).catch(() => {});
-                    }}
-                    className="opacity-65 hover:opacity-100 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </span>
-              ))}
-              <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-          ) : (
-            <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
-              当前未设置屏蔽词
-              <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-          )}
-          <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-      </InsetGroup>
+                  right={
+                    <span
+                      className="text-[14px] font-semibold"
+                      style={{
+                        color: !proxyConfigReady
+                          ? 'var(--liquid-muted)'
+                          : proxyTestMsg
+                            ? proxyTestMsg.ok
+                              ? 'var(--liquid-accent)'
+                              : 'var(--liquid-danger)'
+                            : 'var(--liquid-accent)',
+                      }}
+                    >
+                      {testProxyMutation.isPending ? t('settings.testing') : t('settings.testConnect')}
+                    </span>
+                  }
+                />
+                <InsetRow
+                  label={t('settings.saveProxy')}
+                  isLast
+                  onClick={() => saveOptionMutation.mutate()}
+                  right={
+                    <span className="text-[14px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
+                      {saveOptionMutation.isPending ? t('common.saving') : t('common.save')}
+                    </span>
+                  }
+                />
+              </InsetGroup>
 
-      {netInfo && (
-        <InsetGroup
-          title="手机 App 局域网配对"
-          footer="同一 Wi-Fi 下在手机 App 设置页填入下方地址，或扫码 / 复制配对串一键导入。"
-        >
-          <InsetRow
-            label="本机局域网服务地址"
-            sublabel={activeNetUrl || netInfo.urls.join(' · ')}
-            right={
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await copyTextWithFallback(activeNetUrl || netInfo.urls[0] || '');
-                  showToast(ok ? '已复制局域网地址' : '复制失败，请长按地址手动复制', ok ? 'success' : 'error');
-                }}
-                className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer"
-                style={{ color: 'var(--liquid-accent)' }}
+              {domains && (
+                <InsetGroup title={t('settings.groupDomains')}>
+                  <InsetRow label={t('settings.apiDomains')} sublabel={domains.api_domains.join(', ')} />
+                  <InsetRow label={t('settings.htmlDomains')} sublabel={domains.html_domains.join(', ')} />
+                  <InsetRow
+                    label={t('settings.refreshDomains')}
+                    isLast
+                    onClick={() => refetchDomains()}
+                    right={
+                      <span className="text-[13.5px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
+                        {domainsFetching ? t('common.checking') : t('common.refresh')}
+                      </span>
+                    }
+                  />
+                </InsetGroup>
+              )}
+            </>
+          )}
+
+          {activeSection === 'security' && (
+            <>
+              <InsetGroup
+                title={t('settings.groupPin')}
+                footer={t('settings.groupPinFooter')}
               >
-                <Copy className="w-3.5 h-3.5" /> 复制
-              </button>
-            }
-          />
-          {netInfo.urls.length > 1 && (
-            <div className="px-5 py-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px] mr-1" style={{ color: 'var(--liquid-muted)' }}>
-                切换网卡地址：
-              </span>
-              {netInfo.urls.map((u) => {
-                const active = u === activeNetUrl;
-                return (
+                <InsetRow
+                  label={t('settings.pinStatus')}
+                  sublabel={pinEnabled ? t('settings.pinEnabledDesc') : t('settings.pinDisabledDesc')}
+                  right={
+                    pinEnabled ? (
+                      <button
+                        type="button"
+                        onClick={() => pinMutation.mutate({ enabled: false })}
+                        className="text-[14px] font-medium cursor-pointer"
+                        style={{ color: 'var(--liquid-danger)' }}
+                      >
+                        {t('settings.pinDisable')}
+                      </button>
+                    ) : undefined
+                  }
+                />
+                <div className="px-5 py-3.5 flex items-center gap-2.5">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value)}
+                    placeholder={t('settings.pinPlaceholder')}
+                    className="flex-1 min-h-[42px] rounded-full px-4 py-2 text-[14px] outline-none liquid-focus-ring"
+                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                  />
                   <button
-                    key={u}
                     type="button"
-                    onClick={() => setSelectedNetUrl(u)}
-                    className="px-2.5 py-1 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
-                    style={{
-                      backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-fill-soft)',
-                      color: active ? '#fff' : 'var(--liquid-ink)',
-                    }}
+                    disabled={newPin.length < 4}
+                    onClick={() => pinMutation.mutate({ enabled: true, pin: newPin })}
+                    className="min-h-[42px] px-5 py-2 rounded-full text-[14px] font-medium text-white cursor-pointer disabled:opacity-40 liquid-tactile"
+                    style={{ backgroundColor: 'var(--liquid-scene)' }}
                   >
-                    {u}
+                    {pinEnabled ? t('settings.pinUpdate') : t('settings.pinEnable')}
                   </button>
-                );
-              })}
-              <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-          )}
-          <InsetRow
-            label="复制手机 App 配对配置串"
-            sublabel={
-              netInfo.pin_enabled
-                ? '已包含当前选定地址与 PIN 解锁 Token'
-                : '包含当前选定服务端地址与备用地址'
-            }
-            onClick={async () => {
-              const ok = await copyTextWithFallback(activePairingUri);
-              showToast(
-                ok ? '已复制 jmlis:// 配对串，可粘贴到手机 App 设置页导入' : '复制失败，请显示二维码扫码或手动复制',
-                ok ? 'success' : 'error'
-              );
-            }}
-            right={<Copy className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
-          />
-          <InsetRow
-            label={showQr ? '收起配对二维码' : '显示配对二维码'}
-            isLast={!showQr}
-            onClick={() => setShowQr((v) => !v)}
-            right={<QrCode className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
-          />
-          {showQr && qrSvg && (
-            <div className="px-5 py-4 flex flex-col items-center gap-2">
-              <div className="p-3 rounded-[18px] bg-white">
-                <img src={qrSvg} alt="局域网配对二维码" className="w-44 h-44 block" />
-                <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-              <span className="text-[11.5px] break-all text-center" style={{ color: 'var(--liquid-muted)' }}>
-                {activePairingUri}
-              </span>
-              <ConfirmSheet
-        open={confirmClearCacheOpen}
-        onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
-        destructive
-        loading={clearCacheMutation.isPending}
-        onConfirm={async () => {
-          try {
-            await clearCacheMutation.mutateAsync();
-          } catch {
-            // handled by mutation onError
-          } finally {
-            setConfirmClearCacheOpen(false);
-          }
-        }}
-      />
-    </div>
-          )}
-        </InsetGroup>
-      )}
+                </div>
+              </InsetGroup>
 
-      <InsetGroup
-        title="数据备份与迁移"
-        footer="备份包仅含阅读历史、书签、本地书单与追漫列表，不包含 JM 账号密码或 PIN 密钥。"
-      >
-        <InsetRow
-          label="导出阅读数据备份 (.json)"
-          sublabel="保存到本机用于重装或迁移恢复"
-          onClick={handleExportBackup}
-          right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
-        />
-        <InsetRow
-          label="从备份文件恢复 (.json)"
-          sublabel="按时间合并，不会覆盖更新的阅读进度"
-          isLast
-          onClick={() => restoreInputRef.current?.click()}
-          right={<Upload className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
-        />
-        <input
-          ref={restoreInputRef}
-          type="file"
-          accept=".json,application/json"
-          onChange={handleImportBackup}
-          className="hidden"
-        />
-      </InsetGroup>
+              <InsetGroup
+                title={t('settings.groupBlocked')}
+                footer={t('settings.groupBlockedFooter')}
+              >
+                <div className="px-5 py-3.5 space-y-3">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = blockInput.trim();
+                      if (clean) {
+                        addBlockedTag(clean);
+                        setBlockInput('');
+                        const next = useAppStore.getState().blockedTags;
+                        api.updatePreferences({ blocked_tags: next }).catch(() => {});
+                      }
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={blockInput}
+                      onChange={(e) => setBlockInput(e.target.value)}
+                      placeholder={t('settings.blockedPlaceholder')}
+                      className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[14px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!blockInput.trim()}
+                      className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-40 liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      <Plus className="w-4 h-4" /> {t('common.add')}
+                    </button>
+                  </form>
+                  {blockedTags.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {blockedTags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 rounded-full text-[12.5px] font-medium"
+                          style={{
+                            backgroundColor: 'var(--liquid-fill-soft)',
+                            border: '1px solid var(--liquid-separator)',
+                          }}
+                        >
+                          <ShieldBan className="w-3 h-3 opacity-60" />
+                          {tag}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              removeBlockedTag(tag);
+                              const next = useAppStore.getState().blockedTags;
+                              api.updatePreferences({ blocked_tags: next }).catch(() => {});
+                            }}
+                            className="opacity-65 hover:opacity-100 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                      {t('settings.blockedEmpty')}
+                    </div>
+                  )}
+                </div>
+              </InsetGroup>
+            </>
+          )}
 
-      <InsetGroup
-        title="关于 JMlis"
-        footer="用着顺手的话，欢迎来 GitHub 给作者点个 Star 支持一下 ~"
-      >
-        <InsetRow
-          label="觉得好用？去给作者点个 Star 吧"
-          sublabel="Yalis0910/JMlis · 逛逛主页或提点建议"
-          isLast
-          onClick={() => window.open('https://github.com/Yalis0910/JMlis', '_blank', 'noopener,noreferrer')}
-          right={
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-semibold"
-              style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
-            >
-              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-              去点 Star
-            </span>
-          }
-        />
-      </InsetGroup>
+          {activeSection === 'data' && (
+            <>
+              {netInfo && (
+                <InsetGroup
+                  title={t('settings.groupPairing')}
+                  footer={t('settings.groupPairingFooter')}
+                >
+                  <InsetRow
+                    label={t('settings.lanUrl')}
+                    sublabel={activeNetUrl || netInfo.urls.join(' · ')}
+                    right={
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyTextWithFallback(activeNetUrl || netInfo.urls[0] || '');
+                          showToast(ok ? t('settings.toastLanCopied') : t('settings.toastCopyFailed'), ok ? 'success' : 'error');
+                        }}
+                        className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer"
+                        style={{ color: 'var(--liquid-accent)' }}
+                      >
+                        <Copy className="w-3.5 h-3.5" /> {t('settings.copy')}
+                      </button>
+                    }
+                  />
+                  {netInfo.urls.length > 1 && (
+                    <div className="px-5 py-2.5 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[12px] mr-1" style={{ color: 'var(--liquid-muted)' }}>
+                        {t('settings.switchInterface')}
+                      </span>
+                      {netInfo.urls.map((u) => {
+                        const active = u === activeNetUrl;
+                        return (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() => setSelectedNetUrl(u)}
+                            className="px-2.5 py-1 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: active ? 'var(--liquid-scene)' : 'var(--liquid-fill-soft)',
+                              color: active ? '#fff' : 'var(--liquid-ink)',
+                            }}
+                          >
+                            {u}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <InsetRow
+                    label={t('settings.copyPairingUri')}
+                    sublabel={
+                      netInfo.pin_enabled
+                        ? t('settings.copyPairingPinDesc')
+                        : t('settings.copyPairingNoPinDesc')
+                    }
+                    onClick={async () => {
+                      const ok = await copyTextWithFallback(activePairingUri);
+                      showToast(
+                        ok ? t('settings.toastPairingCopied') : t('settings.toastPairingCopyFailed'),
+                        ok ? 'success' : 'error'
+                      );
+                    }}
+                    right={<Copy className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                  <InsetRow
+                    label={showQr ? t('settings.hideQr') : t('settings.showQr')}
+                    isLast={!showQr}
+                    onClick={() => setShowQr((v) => !v)}
+                    right={<QrCode className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                  {showQr && qrSvg && (
+                    <div className="px-5 py-4 flex flex-col items-center gap-2">
+                      <div className="p-3 rounded-[18px] bg-white">
+                        <img src={qrSvg} alt={t('settings.qrAlt')} className="w-44 h-44 block" />
+                      </div>
+                      <span className="text-[11.5px] break-all text-center" style={{ color: 'var(--liquid-muted)' }}>
+                        {activePairingUri}
+                      </span>
+                    </div>
+                  )}
+                </InsetGroup>
+              )}
+
+              <InsetGroup
+                title={t('settings.groupBackup')}
+                footer={t('settings.groupBackupFooter')}
+              >
+                <InsetRow
+                  label={t('settings.exportBackup')}
+                  sublabel={t('settings.exportBackupDesc')}
+                  onClick={handleExportBackup}
+                  right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                />
+                <InsetRow
+                  label={t('settings.restoreBackup')}
+                  sublabel={t('settings.restoreBackupDesc')}
+                  isLast
+                  onClick={() => restoreInputRef.current?.click()}
+                  right={<Upload className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                />
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportBackup}
+                  className="hidden"
+                />
+              </InsetGroup>
+
+              <InsetGroup
+                title={t('settings.groupAbout')}
+                footer={t('settings.groupAboutFooter')}
+              >
+                <InsetRow
+                  label={t('settings.starLabel')}
+                  sublabel={t('settings.starSublabel')}
+                  isLast
+                  onClick={() => window.open('https://github.com/Yalis0910/JMlis', '_blank', 'noopener,noreferrer')}
+                  right={
+                    <span
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-semibold"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
+                    >
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      {t('settings.starBtn')}
+                    </span>
+                  }
+                />
+              </InsetGroup>
+            </>
+          )}
+        </div>
+      </div>
+
       <ConfirmSheet
         open={confirmClearCacheOpen}
         onClose={() => setConfirmClearCacheOpen(false)}
-        title="清空图片磁盘缓存"
-        message="确认清空服务端全部图片磁盘缓存？已下载到本地书库的漫画不会受影响。"
-        confirmLabel="清空缓存"
+        title={t('settings.clearCacheModalTitle')}
+        message={t('settings.clearCacheModalMsg')}
+        confirmLabel={t('settings.clearCacheConfirm')}
         destructive
         loading={clearCacheMutation.isPending}
         onConfirm={async () => {

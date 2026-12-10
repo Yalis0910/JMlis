@@ -30,11 +30,15 @@ import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { cleanHtmlText } from '../../utils/text';
 import { filterBlockedAlbums } from '../../utils/filter';
+import { useComicGrid } from '../../utils/grid';
+import { useI18n } from '../../i18n/useI18n';
 
 export function AlbumDetailPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { t, td } = useI18n();
+  const { gridClass } = useComicGrid();
   const { showToast, showCovers, coverPrivacyMode, blockedTags } = useAppStore();
   const canShowBackdrop = coverPrivacyMode ? coverPrivacyMode === 'show' : showCovers;
 
@@ -125,7 +129,7 @@ export function AlbumDetailPage() {
   });
 
   const isTracked = useMemo(
-    () => trackedList.some((t) => String(t.album_id) === String(id)),
+    () => trackedList.some((item) => String(item.album_id) === String(id)),
     [trackedList, id]
   );
 
@@ -146,7 +150,7 @@ export function AlbumDetailPage() {
       return true;
     },
     onSuccess: (added) => {
-      showToast(added ? '已开启追漫更新追踪' : '已取消追漫追踪', 'success');
+      showToast(added ? t('album.toastTrackAdded') : t('album.toastTrackRemoved'), 'success');
       queryClient.invalidateQueries({ queryKey: ['tracked'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -163,7 +167,7 @@ export function AlbumDetailPage() {
       isFav ? api.removeFavorite(id) : api.addFavorite(id, folderId),
     onSuccess: (_, vars) => {
       setFavSheetOpen(false);
-      showToast(vars.isFav ? '已取消收藏' : '已加入收藏', 'success');
+      showToast(vars.isFav ? t('album.toastFavRemoved') : t('album.toastFavAdded'), 'success');
       queryClient.invalidateQueries({ queryKey: ['album', id] });
       queryClient.invalidateQueries({ queryKey: ['favorites'] });
     },
@@ -178,7 +182,7 @@ export function AlbumDetailPage() {
       }
       if (dlScope === 'selected' && album && album.episodes.length > 1) {
         if (selectedPhotoIds.length === 0) {
-          throw new Error('请至少选择一个需要下载的章节');
+          throw new Error(t('album.toastSelectChapter'));
         }
         const tasks = await api.createBatchDownload(
           selectedPhotoIds.map((pid) => ({ album_id: id, photo_id: pid, download_type: fmt })),
@@ -195,7 +199,9 @@ export function AlbumDetailPage() {
       setDlTargetLabel('');
       setDlScope('all');
       showToast(
-        res.count > 1 ? `已批量入队 ${res.count} 个章节任务` : `已创建下载任务 #${res.taskId}`,
+        res.count > 1
+          ? t('album.toastBatchQueued', { count: res.count })
+          : t('album.toastTaskCreated', { id: res.taskId }),
         'success'
       );
       queryClient.invalidateQueries({ queryKey: ['downloads'] });
@@ -218,7 +224,7 @@ export function AlbumDetailPage() {
       }
     },
     onSuccess: (_, vars) => {
-      showToast(vars.inShelf ? '已从书单移除' : '已加入本地书单', 'success');
+      showToast(vars.inShelf ? t('album.toastShelfRemoved') : t('album.toastShelfAdded'), 'success');
       queryClient.invalidateQueries({ queryKey: ['albumShelves', id] });
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
     },
@@ -241,7 +247,7 @@ export function AlbumDetailPage() {
     },
     onSuccess: (created) => {
       setNewShelfName('');
-      showToast(`已创建书单「${created.name}」并加入本作`, 'success');
+      showToast(t('album.toastShelfCreated', { name: created.name }), 'success');
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
       queryClient.invalidateQueries({ queryKey: ['albumShelves', id] });
     },
@@ -253,7 +259,7 @@ export function AlbumDetailPage() {
     onSuccess: () => {
       setCommentText('');
       setReplyTarget(null);
-      showToast('评论已发布', 'success');
+      showToast(t('album.toastCommentSent'), 'success');
       queryClient.invalidateQueries({ queryKey: ['comments', id] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
@@ -285,14 +291,16 @@ export function AlbumDetailPage() {
   if (error || !album) {
     return (
       <div className="liquid-solid-card p-8 text-center space-y-3">
-        <p style={{ color: 'var(--liquid-danger)' }}>加载失败：{(error as Error)?.message || '未知错误'}</p>
+        <p style={{ color: 'var(--liquid-danger)' }}>
+          {t('common.loadFailed', { msg: (error as Error)?.message || t('common.unknownError') })}
+        </p>
         <button
           type="button"
           onClick={() => navigate(-1)}
           className="min-h-[42px] px-5 py-2 rounded-full text-[14px] font-medium cursor-pointer liquid-tactile"
           style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
         >
-          返回
+          {t('common.back')}
         </button>
       </div>
     );
@@ -329,7 +337,7 @@ export function AlbumDetailPage() {
               onClick={() => navigate(-1)}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13.5px] font-medium text-white cursor-pointer liquid-focus-ring"
             >
-              <ArrowLeft className="w-4 h-4" /> 返回
+              <ArrowLeft className="w-4 h-4" /> {t('common.back')}
             </button>
           </LiquidGlass>
 
@@ -338,7 +346,7 @@ export function AlbumDetailPage() {
               className="w-40 sm:w-52 aspect-[3/4] rounded-[20px] overflow-hidden shrink-0 mx-auto sm:mx-0 shadow-2xl"
               style={{ border: '1px solid rgba(255,255,255,0.28)' }}
             >
-              <CoverImage src={album.cover_url} alt={album.title} loading="eager" allowRetry />
+              <CoverImage src={album.cover_url} alt={td(album.title)} loading="eager" allowRetry />
             </div>
 
             <div className="flex-1 min-w-0 flex flex-col justify-between gap-5">
@@ -353,21 +361,21 @@ export function AlbumDetailPage() {
                   >
                     JM{album.album_id}
                   </span>
-                  <span>{album.views} 阅读</span>
-                  <span>· {album.likes} 喜欢</span>
-                  {album.page_count > 0 && <span>· {album.page_count} 页</span>}
-                  {album.pub_date && String(album.pub_date) !== '0' && <span>· 发布 {album.pub_date}</span>}
-                  {album.update_date && String(album.update_date) !== '0' && <span>· 更新 {album.update_date}</span>}
+                  <span>{t('album.views', { count: album.views })}</span>
+                  <span>· {t('album.likes', { count: album.likes })}</span>
+                  {album.page_count > 0 && <span>· {t('album.pages', { count: album.page_count })}</span>}
+                  {album.pub_date && String(album.pub_date) !== '0' && <span>· {t('album.pubDate', { date: album.pub_date })}</span>}
+                  {album.update_date && String(album.update_date) !== '0' && <span>· {t('album.updateDate', { date: album.update_date })}</span>}
                 </div>
 
                 <h1 className="text-[24px] sm:text-[32px] font-semibold leading-[1.2] tracking-[-0.025em]">
-                  {album.title}
+                  {td(album.title)}
                 </h1>
 
                 {cleanDesc && (
                   <div className="space-y-1">
                     <p className={`text-[13.5px] leading-relaxed text-white/78 ${descExpanded ? '' : 'line-clamp-3'}`}>
-                      {cleanDesc}
+                      {td(cleanDesc)}
                     </p>
                     {cleanDesc.length > 110 && (
                       <button
@@ -375,7 +383,7 @@ export function AlbumDetailPage() {
                         onClick={() => setDescExpanded((v) => !v)}
                         className="text-[12px] font-medium text-[#C7E4E5] cursor-pointer"
                       >
-                        {descExpanded ? '收起简介' : '展开全部简介'}
+                        {descExpanded ? t('album.collapseDesc') : t('album.expandDesc')}
                       </button>
                     )}
                   </div>
@@ -390,7 +398,7 @@ export function AlbumDetailPage() {
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'rgba(199, 228, 229, 0.22)', color: '#E4EFEB' }}
                     >
-                      作者: {a}
+                      {t('album.authorPrefix', { name: td(a) })}
                     </button>
                   ))}
                   {(album.works || []).map((w) => (
@@ -401,7 +409,7 @@ export function AlbumDetailPage() {
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'rgba(147, 197, 253, 0.20)', color: '#E0F2FE' }}
                     >
-                      原作: {w}
+                      {t('album.workPrefix', { name: td(w) })}
                     </button>
                   ))}
                   {(album.actors || []).map((act) => (
@@ -412,21 +420,21 @@ export function AlbumDetailPage() {
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'rgba(244, 162, 166, 0.20)', color: '#FCE7F3' }}
                     >
-                      角色: {act}
+                      {t('album.actorPrefix', { name: td(act) })}
                     </button>
                   ))}
-                  {album.tags.map((t) => (
+                  {album.tags.map((tag) => (
                     <button
-                      key={`tag-${t}`}
+                      key={`tag-${tag}`}
                       type="button"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(t)}&type=tag`)}
+                      onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] text-white/85 cursor-pointer liquid-tactile"
                       style={{
                         backgroundColor: 'rgba(255, 255, 255, 0.11)',
                         boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.18)',
                       }}
                     >
-                      #{t}
+                      #{td(tag)}
                     </button>
                   ))}
                 </div>
@@ -451,7 +459,7 @@ export function AlbumDetailPage() {
                       boxShadow: '0 10px 24px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255,255,255,0.9)',
                     }}
                   >
-                    <BookOpen className="w-4 h-4" /> 继续阅读 (第 {historyRecord.page_index + 1} 页)
+                    <BookOpen className="w-4 h-4" /> {t('album.continueReadingPage', { page: historyRecord.page_index + 1 })}
                   </button>
                 ) : (
                   firstEp && (
@@ -465,7 +473,7 @@ export function AlbumDetailPage() {
                         boxShadow: '0 10px 24px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255,255,255,0.9)',
                       }}
                     >
-                      <BookOpen className="w-4 h-4" /> 开始阅读{isSingleChapterWithPages ? ` (${album.page_count}P)` : ''}
+                      <BookOpen className="w-4 h-4" /> {t('album.startReading')}{isSingleChapterWithPages ? ` (${album.page_count}P)` : ''}
                     </button>
                   )
                 )}
@@ -484,7 +492,7 @@ export function AlbumDetailPage() {
                       }}
                       className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-[#C7E4E5] cursor-pointer liquid-focus-ring"
                     >
-                      <Check className="w-4 h-4" /> {localComic.format === 'pdf' ? '本地 PDF' : '离线阅读'}
+                      <Check className="w-4 h-4" /> {localComic.format === 'pdf' ? t('album.localPdf') : t('album.offlineRead')}
                     </button>
                   </LiquidGlass>
                 )}
@@ -507,7 +515,7 @@ export function AlbumDetailPage() {
                       color={album.is_favorite ? '#F4A2A6' : 'currentColor'}
                       fill={album.is_favorite ? '#F4A2A6' : 'none'}
                     />
-                    {album.is_favorite ? '已收藏' : '收藏'}
+                    {album.is_favorite ? t('album.favorited') : t('album.favorite')}
                   </button>
                 </LiquidGlass>
 
@@ -523,7 +531,7 @@ export function AlbumDetailPage() {
                     }}
                     className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
                   >
-                    <Download className="w-4 h-4" /> 下载
+                    <Download className="w-4 h-4" /> {t('album.download')}
                   </button>
                 </LiquidGlass>
 
@@ -539,7 +547,7 @@ export function AlbumDetailPage() {
                     ) : (
                       <Bell className="w-4 h-4" />
                     )}
-                    {isTracked ? '追漫中' : '追漫'}
+                    {isTracked ? t('album.tracking') : t('album.track')}
                   </button>
                 </LiquidGlass>
 
@@ -550,7 +558,7 @@ export function AlbumDetailPage() {
                     className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
                   >
                     <ListPlus className="w-4 h-4" />
-                    {albumShelfIds.length > 0 ? `书单 (${albumShelfIds.length})` : '加书单'}
+                    {albumShelfIds.length > 0 ? t('album.shelfCount', { count: albumShelfIds.length }) : t('album.addShelf')}
                   </button>
                 </LiquidGlass>
 
@@ -560,7 +568,7 @@ export function AlbumDetailPage() {
                     onClick={() => setCommentOpen(true)}
                     className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
                   >
-                    <MessageCircle className="w-4 h-4" /> 评论 ({album.comment_count})
+                    <MessageCircle className="w-4 h-4" /> {t('album.commentsCount', { count: album.comment_count })}
                   </button>
                 </LiquidGlass>
               </div>
@@ -574,8 +582,8 @@ export function AlbumDetailPage() {
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-[22px] font-semibold tracking-[-0.02em]">
             {isSingleChapterWithPages
-              ? `章节目录 (单章节 · ${album.page_count}P)`
-              : `章节目录 (${album.episodes.length})`}
+              ? t('album.chaptersSingle', { pages: album.page_count })
+              : t('album.chaptersMulti', { count: album.episodes.length })}
           </h2>
           <div className="flex items-center gap-2">
             <button
@@ -587,7 +595,7 @@ export function AlbumDetailPage() {
                 border: '1px solid var(--liquid-separator)',
               }}
             >
-              <ArrowUpDown className="w-3.5 h-3.5" /> {epReverse ? '倒序' : '正序'}
+              <ArrowUpDown className="w-3.5 h-3.5" /> {epReverse ? t('album.reverse') : t('album.forward')}
             </button>
             <button
               type="button"
@@ -599,7 +607,7 @@ export function AlbumDetailPage() {
               }}
             >
               {epLayout === 'grid' ? <List className="w-3.5 h-3.5" /> : <LayoutGrid className="w-3.5 h-3.5" />}
-              {epLayout === 'grid' ? '列表' : '网格'}
+              {epLayout === 'grid' ? t('album.viewList') : t('album.viewGrid')}
             </button>
           </div>
         </div>
@@ -608,6 +616,7 @@ export function AlbumDetailPage() {
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
             {sortedEpisodes.map((ep) => {
               const isCurrent = historyRecord?.photo_id === ep.photo_id;
+              const epLabel = t('common.chapterLabel', { index: ep.index, name: ep.name ? td(ep.name) : '' }).trim();
               return (
                 <div
                   key={ep.photo_id}
@@ -635,25 +644,25 @@ export function AlbumDetailPage() {
                       className="text-[13.5px] font-semibold truncate"
                       style={{ color: isCurrent ? 'var(--liquid-accent)' : 'var(--liquid-ink)' }}
                     >
-                      第 {ep.index} 话 {ep.name || ''}
+                      {epLabel}
                     </div>
                     <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
                       {isCurrent
                         ? isSingleChapterWithPages
-                          ? `上次阅读 · ${album.page_count}P`
-                          : '上次阅读'
+                          ? t('album.lastReadWithPages', { pages: album.page_count })
+                          : t('album.lastRead')
                         : isSingleChapterWithPages
-                          ? `共 ${album.page_count}P · ID ${ep.photo_id}`
+                          ? t('album.totalPWithId', { pages: album.page_count, id: ep.photo_id })
                           : `ID ${ep.photo_id}`}
                     </div>
                   </div>
                   <button
                     type="button"
-                    title="下载本话"
+                    title={t('album.downloadChapter')}
                     onClick={(e) => {
                       e.stopPropagation();
                       setDlTargetPhotoId(ep.photo_id);
-                      setDlTargetLabel(`第 ${ep.index} 话 ${ep.name || ''}`.trim());
+                      setDlTargetLabel(epLabel);
                       setDlSheetOpen(true);
                     }}
                     className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
@@ -669,17 +678,21 @@ export function AlbumDetailPage() {
           <InsetGroup>
             {sortedEpisodes.map((ep, idx) => {
               const isCurrent = historyRecord?.photo_id === ep.photo_id;
+              const epLabel = t('common.chapterLabel', { index: ep.index, name: ep.name ? td(ep.name) : '' }).trim();
               return (
                 <InsetRow
                   key={ep.photo_id}
-                  label={`${isCurrent ? '▶ ' : ''}第 ${ep.index} 话 ${ep.name || ''}`}
+                  label={`${isCurrent ? '▶ ' : ''}${epLabel}`}
                   sublabel={
                     isCurrent
                       ? isSingleChapterWithPages
-                        ? `上次阅读 第 ${historyRecord.page_index + 1} 页 · 共 ${album.page_count}P`
-                        : `上次阅读 第 ${historyRecord.page_index + 1} 页`
+                        ? t('album.lastReadPageWithTotal', {
+                            page: historyRecord.page_index + 1,
+                            total: album.page_count,
+                          })
+                        : t('album.lastReadPage', { page: historyRecord.page_index + 1 })
                       : isSingleChapterWithPages
-                        ? `共 ${album.page_count}P · Photo ID: ${ep.photo_id}`
+                        ? t('album.totalPWithPhotoId', { pages: album.page_count, id: ep.photo_id })
                         : `Photo ID: ${ep.photo_id}`
                   }
                   isLast={idx === sortedEpisodes.length - 1}
@@ -692,11 +705,11 @@ export function AlbumDetailPage() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        title="下载本话"
+                        title={t('album.downloadChapter')}
                         onClick={(e) => {
                           e.stopPropagation();
                           setDlTargetPhotoId(ep.photo_id);
-                          setDlTargetLabel(`第 ${ep.index} 话 ${ep.name || ''}`.trim());
+                          setDlTargetLabel(epLabel);
                           setDlSheetOpen(true);
                         }}
                         className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
@@ -705,7 +718,7 @@ export function AlbumDetailPage() {
                         <Download className="w-3.5 h-3.5" />
                       </button>
                       <span className="text-[13px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-                        {isCurrent ? '续读' : '阅读'}
+                        {isCurrent ? t('common.resume') : t('common.read')}
                       </span>
                     </div>
                   }
@@ -720,20 +733,22 @@ export function AlbumDetailPage() {
         <section className="space-y-3">
           <div className="flex items-center gap-2">
             <Bookmark className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />
-            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">我的书签 ({albumBookmarks.length})</h2>
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">
+              {t('album.myBookmarks', { count: albumBookmarks.length })}
+            </h2>
           </div>
           <InsetGroup>
             {albumBookmarks.map((b, idx) => (
               <InsetRow
                 key={b.bookmark_id}
-                label={`${b.chapter_title || `章节 ${b.photo_id}`} · 第 ${b.page_index + 1} 页`}
+                label={`${b.chapter_title ? td(b.chapter_title) : t('album.chapterFallback', { id: b.photo_id })} · ${t('common.pageOnly', { page: b.page_index + 1 })}`}
                 sublabel={b.note || new Date(b.updated_at).toLocaleString()}
                 isLast={idx === albumBookmarks.length - 1}
                 onClick={() => navigate(`/read/${b.source || 'online'}/${b.album_id}/${b.photo_id}?page=${b.page_index}`)}
                 right={
                   <button
                     type="button"
-                    title="移除书签"
+                    title={t('album.removeBookmark')}
                     onClick={async (e) => {
                       e.stopPropagation();
                       await api.deleteBookmark(b.bookmark_id);
@@ -754,20 +769,22 @@ export function AlbumDetailPage() {
       {/* 内嵌精选评论预览 */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">读者评论 ({album.comment_count})</h2>
+          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">
+            {t('album.readerComments', { count: album.comment_count })}
+          </h2>
           <button
             type="button"
             onClick={() => setCommentOpen(true)}
             className="text-[13px] font-semibold cursor-pointer liquid-focus-ring rounded-full px-2 py-1"
             style={{ color: 'var(--liquid-accent)' }}
           >
-            发表 / 查看全部评论
+            {t('album.postOrViewComments')}
           </button>
         </div>
 
         {commentsLoading ? (
           <div className="liquid-solid-card p-6 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-            正在加载评论...
+            {t('album.loadingComments')}
           </div>
         ) : (commentsData?.comments?.length || 0) > 0 ? (
           <div className="grid gap-4 md:grid-cols-2">
@@ -784,7 +801,7 @@ export function AlbumDetailPage() {
           </div>
         ) : (
           <div className="liquid-solid-card p-6 text-center text-[13.5px]" style={{ color: 'var(--liquid-muted)' }}>
-            暂无评论，快来抢沙发吧
+            {t('album.emptyCommentsPreview')}
           </div>
         )}
       </section>
@@ -795,8 +812,8 @@ export function AlbumDetailPage() {
         if (visibleRelated.length === 0) return null;
         return (
           <section className="space-y-4">
-            <h2 className="text-[22px] font-semibold tracking-[-0.02em]">相关推荐</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+            <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{t('album.related')}</h2>
+            <div className={gridClass}>
               {visibleRelated.map((rel) => (
                 <ComicCard key={rel.album_id} album={rel} />
               ))}
@@ -814,7 +831,7 @@ export function AlbumDetailPage() {
           setDlTargetLabel('');
           setDlScope('all');
         }}
-        title={dlTargetLabel ? `下载单话：${dlTargetLabel}` : '选择下载范围与格式'}
+        title={dlTargetLabel ? t('album.dlSingleTitle', { label: dlTargetLabel }) : t('album.dlRangeTitle')}
       >
         <div className="space-y-4">
           {!dlTargetPhotoId && album.episodes.length > 1 && (
@@ -823,8 +840,8 @@ export function AlbumDetailPage() {
                 <div className="inline-flex rounded-full p-1" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
                   {(
                     [
-                      { id: 'all', label: `整本 (${album.episodes.length}话)` },
-                      { id: 'selected', label: `选话下载 (${selectedPhotoIds.length})` },
+                      { id: 'all', label: t('album.dlAllChapters', { count: album.episodes.length }) },
+                      { id: 'selected', label: t('album.dlSelectedChapters', { count: selectedPhotoIds.length }) },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -849,7 +866,7 @@ export function AlbumDetailPage() {
                       className="font-medium cursor-pointer"
                       style={{ color: 'var(--liquid-accent)' }}
                     >
-                      全选
+                      {t('album.selectAll')}
                     </button>
                     <button
                       type="button"
@@ -857,7 +874,7 @@ export function AlbumDetailPage() {
                       className="cursor-pointer"
                       style={{ color: 'var(--liquid-muted)' }}
                     >
-                      清空
+                      {t('common.clear')}
                     </button>
                   </div>
                 )}
@@ -886,7 +903,9 @@ export function AlbumDetailPage() {
                         }}
                       >
                         <Check className={`w-3.5 h-3.5 shrink-0 ${checked ? 'opacity-100' : 'opacity-20'}`} />
-                        <span className="truncate">第 {ep.index} 话 {ep.name || ''}</span>
+                        <span className="truncate">
+                          {t('common.chapterLabel', { index: ep.index, name: ep.name ? td(ep.name) : '' }).trim()}
+                        </span>
                       </button>
                     );
                   })}
@@ -898,10 +917,10 @@ export function AlbumDetailPage() {
           <InsetGroup>
             {(
               [
-                { fmt: 'folder', label: '图片文件夹', desc: '保留原始解密分章图片，可在「本地书单 · 已下载漫画」直读' },
-                { fmt: 'zip', label: 'ZIP 压缩包', desc: '打包为单个归档文件，同样支持在线直读与导出' },
-                { fmt: 'pdf', label: 'PDF 文档', desc: '合并为单一 PDF 便于归档或电子书阅读器' },
-                { fmt: 'long_img', label: '长图 PNG', desc: '拼接为竖向长图' },
+                { fmt: 'folder', label: t('album.dlFmtFolder'), desc: t('album.dlFmtFolderDesc') },
+                { fmt: 'zip', label: t('album.dlFmtZip'), desc: t('album.dlFmtZipDesc') },
+                { fmt: 'pdf', label: t('album.dlFmtPdf'), desc: t('album.dlFmtPdfDesc') },
+                { fmt: 'long_img', label: t('album.dlFmtLong'), desc: t('album.dlFmtLongDesc') },
               ] as const
             ).map((item, idx, arr) => (
               <InsetRow
@@ -917,7 +936,7 @@ export function AlbumDetailPage() {
       </BottomSheet>
 
       {/* 加入本地书单 Sheet */}
-      <BottomSheet open={shelfSheetOpen} onClose={() => setShelfSheetOpen(false)} title="加入本地书单 / 标签">
+      <BottomSheet open={shelfSheetOpen} onClose={() => setShelfSheetOpen(false)} title={t('album.shelfSheetTitle')}>
         <div className="space-y-4">
           <form
             onSubmit={(e) => {
@@ -930,7 +949,7 @@ export function AlbumDetailPage() {
               type="text"
               value={newShelfName}
               onChange={(e) => setNewShelfName(e.target.value)}
-              placeholder="新建本地书单名称..."
+              placeholder={t('album.newShelfPlaceholder')}
               className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[14px] outline-none liquid-focus-ring"
               style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
             />
@@ -940,12 +959,12 @@ export function AlbumDetailPage() {
               className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
               style={{ backgroundColor: 'var(--liquid-scene)' }}
             >
-              <Plus className="w-4 h-4" /> 新建并加入
+              <Plus className="w-4 h-4" /> {t('album.createAndAdd')}
             </button>
           </form>
           {shelves.length === 0 ? (
             <div className="py-6 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-              暂无本地书单，在上方输入名称即可创建
+              {t('album.noShelvesYet')}
             </div>
           ) : (
             <InsetGroup>
@@ -955,7 +974,7 @@ export function AlbumDetailPage() {
                   <InsetRow
                     key={s.shelf_id}
                     label={s.name}
-                    sublabel={`${s.item_count} 部作品`}
+                    sublabel={t('common.worksCount', { count: s.item_count })}
                     isLast={idx === shelves.length - 1}
                     onClick={() => toggleShelfMutation.mutate({ shelfId: s.shelf_id, inShelf })}
                     right={
@@ -964,11 +983,11 @@ export function AlbumDetailPage() {
                           className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-semibold"
                           style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                         >
-                          <Check className="w-3.5 h-3.5" /> 已加入
+                          <Check className="w-3.5 h-3.5" /> {t('album.joined')}
                         </span>
                       ) : (
                         <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
-                          加入
+                          {t('album.join')}
                         </span>
                       )
                     }
@@ -984,13 +1003,13 @@ export function AlbumDetailPage() {
       <BottomSheet
         open={favSheetOpen}
         onClose={() => setFavSheetOpen(false)}
-        title={album.is_favorite ? '管理云端收藏夹' : '选择收藏夹'}
+        title={album.is_favorite ? t('album.manageCloudFav') : t('album.chooseCloudFav')}
       >
         <div className="space-y-3">
-          <InsetGroup title={album.is_favorite ? '添加到指定云端文件夹' : undefined}>
+          <InsetGroup title={album.is_favorite ? t('album.addToCloudFolder') : undefined}>
             <InsetRow
-              label="默认收藏夹"
-              sublabel="不指定分类直接收藏"
+              label={t('album.defaultFolder')}
+              sublabel={t('album.defaultFolderDesc')}
               icon={<FolderHeart className="w-4 h-4" />}
               isLast={(favFoldersMeta?.folders?.length || 0) === 0}
               onClick={() => favMutation.mutate({ isFav: false, folderId: '0' })}
@@ -998,8 +1017,8 @@ export function AlbumDetailPage() {
             {(favFoldersMeta?.folders || []).map((f, idx, arr) => (
               <InsetRow
                 key={f.folder_id}
-                label={f.name}
-                sublabel={`收藏夹 #${f.folder_id}`}
+                label={td(f.name)}
+                sublabel={t('album.folderIdSub', { id: f.folder_id })}
                 icon={<FolderHeart className="w-4 h-4" />}
                 isLast={idx === arr.length - 1}
                 onClick={() => favMutation.mutate({ isFav: false, folderId: f.folder_id })}
@@ -1009,8 +1028,8 @@ export function AlbumDetailPage() {
           {album.is_favorite && (
             <InsetGroup>
               <InsetRow
-                label="取消收藏本作品"
-                sublabel="从云端收藏列表中移除"
+                label={t('album.removeFav')}
+                sublabel={t('album.removeFavDesc')}
                 destructive
                 isLast
                 icon={<Trash2 className="w-4 h-4" />}
@@ -1022,7 +1041,7 @@ export function AlbumDetailPage() {
       </BottomSheet>
 
       {/* 完整评论区 Sheet */}
-      <BottomSheet open={commentOpen} onClose={() => setCommentOpen(false)} title={`评论 (${album.comment_count})`}>
+      <BottomSheet open={commentOpen} onClose={() => setCommentOpen(false)} title={t('album.commentsCount', { count: album.comment_count })}>
         <div className="space-y-4">
           <form
             onSubmit={(e) => {
@@ -1037,13 +1056,16 @@ export function AlbumDetailPage() {
                 style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
               >
                 <span className="truncate font-medium">
-                  正在回复 @{replyTarget.username || '匿名读者'}：{cleanHtmlText(replyTarget.content).slice(0, 28)}
+                  {t('album.replyingTo', {
+                    user: replyTarget.username ? td(replyTarget.username) : t('common.anonymousReader'),
+                    snippet: td(cleanHtmlText(replyTarget.content)).slice(0, 28),
+                  })}
                 </span>
                 <button
                   type="button"
                   onClick={() => setReplyTarget(null)}
                   className="shrink-0 cursor-pointer opacity-80 hover:opacity-100"
-                  aria-label="取消回复"
+                  aria-label={t('album.cancelReply')}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1053,7 +1075,13 @@ export function AlbumDetailPage() {
               rows={2}
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
-              placeholder={replyTarget ? `回复 @${replyTarget.username || '匿名读者'}...` : '写下你的评论（需登录 JM 账号）...'}
+              placeholder={
+                replyTarget
+                  ? t('album.replyPlaceholder', {
+                      user: replyTarget.username ? td(replyTarget.username) : t('common.anonymousReader'),
+                    })
+                  : t('album.commentPlaceholder')
+              }
               className="w-full rounded-[16px] p-3.5 text-[14px] outline-none resize-none liquid-focus-ring"
               style={{
                 backgroundColor: 'var(--liquid-solid)',
@@ -1063,7 +1091,7 @@ export function AlbumDetailPage() {
             <div className="flex items-center justify-between">
               <label className="inline-flex items-center gap-2 text-[12.5px] cursor-pointer" style={{ color: 'var(--liquid-muted)' }}>
                 <input type="checkbox" checked={spoiler} onChange={(e) => setSpoiler(e.target.checked)} />
-                包含剧透
+                {t('album.containsSpoiler')}
               </label>
               <button
                 type="submit"
@@ -1071,14 +1099,14 @@ export function AlbumDetailPage() {
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-scene)' }}
               >
-                <Send className="w-3.5 h-3.5" /> {replyTarget ? '发送回复' : '发送'}
+                <Send className="w-3.5 h-3.5" /> {replyTarget ? t('album.sendReply') : t('album.send')}
               </button>
             </div>
           </form>
 
           {commentsLoading ? (
             <div className="py-8 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-              正在加载评论...
+              {t('album.loadingComments')}
             </div>
           ) : (
             <div className="space-y-3">
@@ -1087,7 +1115,7 @@ export function AlbumDetailPage() {
               ))}
               {commentsData && commentsData.comments.length === 0 && (
                 <div className="py-8 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-                  暂无评论
+                  {t('album.emptyComments')}
                 </div>
               )}
               <PaginationBar

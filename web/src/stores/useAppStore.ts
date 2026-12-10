@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { AppLanguage, RemoteConversionMode } from '../utils/opencc';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ReaderMode = 'vertical' | 'single-ltr' | 'single-rtl' | 'double';
 export type CoverPrivacyMode = 'show' | 'blur' | 'hide';
 export type ReaderBackdropMode = 'obsidian' | 'black' | 'paper';
+export type GridDensity = 'auto' | 'comfortable' | 'compact' | 'dense';
+export type { AppLanguage, RemoteConversionMode };
 
 interface ToastState {
   id: number;
@@ -15,6 +18,10 @@ interface ToastState {
 interface AppStore {
   theme: ThemeMode;
   setTheme: (theme: ThemeMode) => void;
+  language: AppLanguage;
+  setLanguage: (language: AppLanguage) => void;
+  remoteConversionMode: RemoteConversionMode;
+  setRemoteConversionMode: (mode: RemoteConversionMode) => void;
 
   readerMode: ReaderMode;
   setReaderMode: (mode: ReaderMode) => void;
@@ -28,6 +35,8 @@ interface AppStore {
   setShowCovers: (v: boolean) => void;
   coverPrivacyMode: CoverPrivacyMode;
   setCoverPrivacyMode: (mode: CoverPrivacyMode) => void;
+  gridDensity: GridDensity;
+  setGridDensity: (density: GridDensity) => void;
   doublePageRtl: boolean;
   setDoublePageRtl: (v: boolean) => void;
   doublePageCoverOffset: boolean;
@@ -68,6 +77,10 @@ export const useAppStore = create<AppStore>()(
     (set, get) => ({
       theme: 'system',
       setTheme: (theme) => set({ theme }),
+      language: 'zh-Hans',
+      setLanguage: (language) => set({ language }),
+      remoteConversionMode: 'auto',
+      setRemoteConversionMode: (remoteConversionMode) => set({ remoteConversionMode }),
 
       readerMode: 'vertical',
       setReaderMode: (readerMode) => set({ readerMode }),
@@ -83,6 +96,8 @@ export const useAppStore = create<AppStore>()(
       coverPrivacyMode: 'show',
       setCoverPrivacyMode: (coverPrivacyMode) =>
         set({ coverPrivacyMode, showCovers: coverPrivacyMode === 'show' }),
+      gridDensity: 'auto',
+      setGridDensity: (gridDensity) => set({ gridDensity }),
       doublePageRtl: false,
       setDoublePageRtl: (doublePageRtl) => set({ doublePageRtl }),
       doublePageCoverOffset: true,
@@ -154,6 +169,8 @@ export const useAppStore = create<AppStore>()(
       name: 'jm-panel-store',
       partialize: (state) => ({
         theme: state.theme,
+        language: state.language,
+        remoteConversionMode: state.remoteConversionMode,
         readerMode: state.readerMode,
         preloadCount: state.preloadCount,
         fitWidth: state.fitWidth,
