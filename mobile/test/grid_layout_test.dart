@@ -55,6 +55,7 @@ void main() {
       author: '作者名称超长测试示例',
       category: '同人誌',
       tags: ['中文', '全彩'],
+      coverUrl: '',
     );
 
     for (final cols in [2, 3, 4]) {

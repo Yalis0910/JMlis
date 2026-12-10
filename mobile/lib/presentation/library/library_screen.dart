@@ -2277,6 +2277,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ];
     }
 
+    final i18n = ref.watch(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final offlineGridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
