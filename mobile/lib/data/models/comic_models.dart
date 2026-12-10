@@ -1,3 +1,5 @@
+import '../../core/utils/opencc_converter.dart';
+
 class ComicSummary {
   final String albumId;
   final String title;
@@ -22,14 +24,21 @@ class ComicSummary {
 
 bool matchesBlockedTags(ComicSummary album, List<String> blockedTags) {
   if (blockedTags.isEmpty) return false;
-  final needles = blockedTags.map((t) => t.trim().toLowerCase()).where((t) => t.isNotEmpty).toList();
+  final needles = blockedTags
+      .map((t) => OpenCcManager.instance.convert(t.trim()).toLowerCase())
+      .where((t) => t.isNotEmpty)
+      .toList();
   if (needles.isEmpty) return false;
   final fields = <String>[
     album.title,
     album.author,
     album.category,
     ...album.tags,
-  ].map((s) => s.toLowerCase()).toList();
+  ].expand((s) {
+    final lower = s.toLowerCase();
+    final conv = OpenCcManager.instance.convert(s).toLowerCase();
+    return conv == lower ? [lower] : [lower, conv];
+  }).toList();
   for (final n in needles) {
     for (final f in fields) {
       if (f.contains(n)) return true;

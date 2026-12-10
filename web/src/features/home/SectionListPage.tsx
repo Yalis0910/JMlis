@@ -3,10 +3,12 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Flame, Sparkles } from 'lucide-react';
 import { api, AlbumSummary } from '../../api/client';
+import { useI18n } from '../../i18n/useI18n';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { PaginationBar, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { filterBlockedAlbums } from '../../utils/filter';
+import { useComicGrid } from '../../utils/grid';
 
 export type SectionKind = 'promote' | 'category' | 'search' | 'latest';
 
@@ -16,6 +18,8 @@ export function cleanSectionTitle(raw: string): string {
 }
 
 export function SectionListPage() {
+  const { t, td } = useI18n();
+  const { gridClass } = useComicGrid();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
@@ -27,9 +31,14 @@ export function SectionListPage() {
   const searchQuery = params.get('q') || '';
   const page = Math.max(1, Number(params.get('page') || 1) || 1);
   const titleParam = params.get('title') || '';
-  const displayTitle = cleanSectionTitle(
-    titleParam || (kind === 'latest' ? '最新更新' : searchQuery || '精选专题')
-  );
+  const displayTitle =
+    kind === 'latest' && (!titleParam || titleParam === '最新更新')
+      ? t('home.latestUpdates')
+      : titleParam
+        ? td(cleanSectionTitle(titleParam))
+        : searchQuery
+          ? td(searchQuery)
+          : t('section.fallbackFeatured');
 
   const validRequest =
     (kind === 'promote' && Boolean(promoteId)) ||
@@ -115,7 +124,7 @@ export function SectionListPage() {
             style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
           >
             <ArrowLeft className="w-4 h-4" />
-            返回
+            {t('common.back')}
           </button>
           <div className="flex items-center gap-2 pt-1">
             {kind === 'latest' ? (
@@ -138,7 +147,7 @@ export function SectionListPage() {
               className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold tabular-nums"
               style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
             >
-              共 {total} 部作品
+              {t('common.totalWorks', { count: total })}
             </span>
           )}
           {kind === 'category' && (
@@ -152,7 +161,7 @@ export function SectionListPage() {
                 color: 'var(--liquid-ink)',
               }}
             >
-              更多筛选
+              {t('section.moreFilters')}
             </button>
           )}
         </div>
@@ -160,14 +169,14 @@ export function SectionListPage() {
 
       {!validRequest ? (
         <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
-          缺少分类参数，请从首页重新进入。
+          {t('section.missingParams')}
         </div>
       ) : isLoading ? (
         <SkeletonCardGrid count={10} />
       ) : error ? (
         <div className="liquid-solid-card p-8 text-center space-y-3">
           <p className="text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-            加载失败：{(error as Error).message}
+            {t('common.loadFailed', { msg: (error as Error).message })}
           </p>
           <button
             type="button"
@@ -175,17 +184,17 @@ export function SectionListPage() {
             className="min-h-[42px] px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            重新加载
+            {t('common.reload')}
           </button>
         </div>
       ) : albums.length === 0 ? (
         <div className="liquid-solid-card p-8 text-center space-y-4">
           <p className="text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
             {hiddenCount > 0
-              ? `本页 ${hiddenCount} 部作品已被屏蔽词过滤。`
+              ? t('section.allHidden', { count: hiddenCount })
               : page > 1
-                ? '本页暂无更多作品，可以返回上一页浏览。'
-                : '该分类下暂无作品。'}
+                ? t('section.noMoreOnPage')
+                : t('section.emptyCategory')}
           </p>
           {(page > 1 || hasNext) && (
             <PaginationBar
@@ -198,7 +207,7 @@ export function SectionListPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+          <div className={gridClass}>
             {albums.map((album) => (
               <ComicCard key={album.album_id} album={album} />
             ))}

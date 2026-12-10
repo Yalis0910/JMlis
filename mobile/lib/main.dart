@@ -1,7 +1,10 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/i18n/app_i18n.dart';
 import 'core/network/app_proxy.dart';
+import 'core/utils/opencc_converter.dart';
 import 'data/repositories/hybrid_controller.dart';
 import 'data/sources/comic_data_source.dart';
 import 'presentation/explore/explore_screen.dart';
@@ -14,7 +17,18 @@ import 'presentation/widgets/liquid_glass.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AppProxyManager.instance.loadFromPrefs();
+  final prefs = await SharedPreferences.getInstance();
+  final langIdx = prefs.getInt('hybrid_app_language') ?? 0;
+  final modeIdx = prefs.getInt('hybrid_remote_conversion_mode') ?? 0;
+  final shouldPrewarmOpenCc = (modeIdx == 1) || (modeIdx == 0 && langIdx == 0);
+  if (shouldPrewarmOpenCc) {
+    await Future.wait([
+      AppProxyManager.instance.loadFromPrefs(),
+      OpenCcManager.instance.ensureInitialized(),
+    ]);
+  } else {
+    await AppProxyManager.instance.loadFromPrefs();
+  }
   runApp(const ProviderScope(child: JmlisApp()));
 }
 
@@ -77,15 +91,15 @@ class _RootTabScaffoldState extends ConsumerState<_RootTabScaffold> {
     );
   }
 
-  static const _tabs = [
-    (icon: CupertinoIcons.sparkles, activeIcon: CupertinoIcons.sparkles, label: '探索'),
-    (icon: CupertinoIcons.search, activeIcon: CupertinoIcons.search, label: '排行'),
-    (icon: CupertinoIcons.collections, activeIcon: CupertinoIcons.collections_solid, label: '书架'),
-    (icon: CupertinoIcons.person_crop_circle, activeIcon: CupertinoIcons.person_crop_circle_fill, label: '我的'),
-  ];
-
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
+    final tabs = [
+      (icon: CupertinoIcons.sparkles, activeIcon: CupertinoIcons.sparkles, label: i18n.s.tabHome),
+      (icon: CupertinoIcons.search, activeIcon: CupertinoIcons.search, label: i18n.s.tabExplore),
+      (icon: CupertinoIcons.collections, activeIcon: CupertinoIcons.collections_solid, label: i18n.s.tabLibrary),
+      (icon: CupertinoIcons.person_crop_circle, activeIcon: CupertinoIcons.person_crop_circle_fill, label: i18n.s.tabSettings),
+    ];
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
       child: Stack(
@@ -124,7 +138,7 @@ class _RootTabScaffoldState extends ConsumerState<_RootTabScaffold> {
             bottom: 0,
             child: LiquidCapsuleNavBar(
               currentIndex: _index,
-              items: _tabs,
+              items: tabs,
               onTap: (next) => setState(() => _index = next),
             ),
           ),

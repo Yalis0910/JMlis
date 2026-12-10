@@ -7,12 +7,16 @@ import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { PaginationBar, PillSelect, SegmentedControl, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
-import { extractHotTags, resolveCategories, resolveSubCategories } from '../../utils/categories';
+import { extractHotTags, localizeCategoryLabel, localizeSubCategoryLabel, resolveCategories, resolveSubCategories } from '../../utils/categories';
 import { filterBlockedAlbums } from '../../utils/filter';
+import { useComicGrid } from '../../utils/grid';
 import { lookupComicById } from '../../utils/albumJump';
+import { useI18n } from '../../i18n/useI18n';
 
 export function SearchPage() {
   const navigate = useNavigate();
+  const { language, convertRemote, t, td } = useI18n();
+  const { gridClass } = useComicGrid();
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const initialQ = params.get('q') || '';
@@ -130,10 +134,10 @@ export function SearchPage() {
     <div className="space-y-7">
       <div>
         <p className="text-[12px] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--liquid-accent)' }}>
-          SEARCH · JMLIS
+          {t('search.eyebrow')}
         </p>
         <h1 className="text-[32px] sm:text-[38px] font-medium tracking-[-0.03em] leading-[1.12]">
-          全站搜索
+          {t('search.title')}
         </h1>
       </div>
 
@@ -151,7 +155,7 @@ export function SearchPage() {
               type="search"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="关键词、JM 车号、+包含 -排除..."
+              placeholder={t('search.placeholder')}
               className="flex-1 min-h-[44px] bg-transparent text-[15px] outline-none"
               style={{ color: 'var(--liquid-ink)' }}
             />
@@ -162,7 +166,7 @@ export function SearchPage() {
                 className="min-h-[38px] px-4 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile shrink-0"
                 style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
               >
-                直达 JM{directIdMatch[1]} →
+                {t('search.directId', { id: directIdMatch[1] })}
               </button>
             )}
             <button
@@ -171,7 +175,7 @@ export function SearchPage() {
               className="min-h-[42px] px-6 rounded-full text-[14px] font-semibold text-white cursor-pointer disabled:opacity-70 liquid-tactile liquid-focus-ring"
               style={{ backgroundColor: 'var(--liquid-scene)' }}
             >
-              {lookingUpId ? '跳查中...' : '搜索'}
+              {lookingUpId ? t('home.searching') : t('nav.search')}
             </button>
           </div>
         </LiquidGlass>
@@ -187,11 +191,11 @@ export function SearchPage() {
               if (queryText) updateParams({ type: v, page: '1' });
             }}
             options={[
-              { value: 'all', label: '全部' },
-              { value: 'author', label: '作者' },
-              { value: 'tag', label: '标签' },
-              { value: 'work', label: '作品' },
-              { value: 'actor', label: '角色' },
+              { value: 'all', label: t('search.type.all') },
+              { value: 'author', label: t('search.type.author') },
+              { value: 'tag', label: t('search.type.tag') },
+              { value: 'work', label: t('search.type.work') },
+              { value: 'actor', label: t('search.type.actor') },
             ]}
           />
           <SegmentedControl
@@ -201,12 +205,12 @@ export function SearchPage() {
               if (queryText) updateParams({ order: v, page: '1' });
             }}
             options={[
-              { value: 'mr', label: '最新' },
-              { value: 'mv', label: '观看' },
-              { value: 'tf', label: '点赞' },
-              { value: 'mp', label: '页数' },
-              { value: 'tr', label: '评分' },
-              { value: 'md', label: '评论' },
+              { value: 'mr', label: t('search.order.mr') },
+              { value: 'mv', label: t('search.order.mv') },
+              { value: 'tf', label: t('search.order.tf') },
+              { value: 'mp', label: t('search.order.mp') },
+              { value: 'tr', label: t('search.order.tr') },
+              { value: 'md', label: t('search.order.md') },
             ]}
           />
           <PillSelect
@@ -216,10 +220,10 @@ export function SearchPage() {
               if (queryText) updateParams({ time: v, page: '1' });
             }}
             options={[
-              { value: 'a', label: '全部时间' },
-              { value: 't', label: '今天' },
-              { value: 'w', label: '本周' },
-              { value: 'm', label: '本月' },
+              { value: 'a', label: t('search.time.all') },
+              { value: 't', label: t('explore.time.t') },
+              { value: 'w', label: t('explore.time.w') },
+              { value: 'm', label: t('explore.time.m') },
             ]}
           />
         </div>
@@ -243,7 +247,7 @@ export function SearchPage() {
                   border: active ? '1px solid transparent' : '1px solid var(--liquid-separator)',
                 }}
               >
-                {c.label}
+                {localizeCategoryLabel(c.value, c.label, language, convertRemote)}
               </button>
             );
           })}
@@ -252,7 +256,7 @@ export function SearchPage() {
         {subCategories.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
             <span className="text-[11.5px] font-semibold pr-1 shrink-0" style={{ color: 'var(--liquid-muted)' }}>
-              子分类
+              {t('explore.subCategories')}
             </span>
             <button
               type="button"
@@ -266,7 +270,7 @@ export function SearchPage() {
                 color: subCategory === '' ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
               }}
             >
-              全部
+              {t('common.all')}
             </button>
             {subCategories.map((sc) => {
               const active = subCategory === sc.slug;
@@ -284,7 +288,7 @@ export function SearchPage() {
                     color: active ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
                   }}
                 >
-                  {sc.name}
+                  {localizeSubCategoryLabel(sc.slug, sc.name, language, convertRemote)}
                 </button>
               );
             })}
@@ -297,14 +301,14 @@ export function SearchPage() {
           {recentSearches.length > 0 && (
             <section className="liquid-solid-card p-6 space-y-3.5">
               <div className="flex items-center justify-between">
-                <h2 className="text-[16px] font-semibold">最近搜索</h2>
+                <h2 className="text-[16px] font-semibold">{t('nav.recentSearches')}</h2>
                 <button
                   type="button"
                   onClick={clearRecentSearches}
                   className="text-[12.5px] font-medium cursor-pointer"
                   style={{ color: 'var(--liquid-accent)' }}
                 >
-                  清空
+                  {t('common.clear')}
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -336,7 +340,7 @@ export function SearchPage() {
           <section className="liquid-solid-card p-6 space-y-3.5">
             <div className="flex items-center gap-1.5">
               <Sparkles className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />
-              <h2 className="text-[16px] font-semibold">热门标签与搜索技巧</h2>
+              <h2 className="text-[16px] font-semibold">{t('search.hotAndTips')}</h2>
             </div>
             <div className="flex flex-wrap gap-2">
               {mergedHotTags.map((tag) => (
@@ -347,13 +351,13 @@ export function SearchPage() {
                   className="min-h-[34px] px-3.5 py-1 rounded-full text-[12.5px] font-medium cursor-pointer liquid-tactile"
                   style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                 >
-                  #{tag}
+                  #{td(tag)}
                 </button>
               ))}
             </div>
             <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--liquid-muted)' }}>
-              提示：支持直接输入 JM 数字车号跳转；使用{' '}
-              <code className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">+标签 -排除词</code> 可精确组合检索。
+              {t('search.tipsBeforeCode')}{' '}
+              <code className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">{t('search.tipsCode')}</code> {t('search.tipsAfterCode')}
             </p>
           </section>
         </div>
@@ -370,7 +374,7 @@ export function SearchPage() {
         >
           <AlertCircle className="w-4 h-4 shrink-0" style={{ color: 'var(--liquid-warning)' }} />
           <span>
-            未找到车号 <strong className="font-semibold tabular-nums">JM{missingId}</strong> 对应的漫画，已为你展示关键词搜索结果。
+            {t('search.missingIdPrefix')} <strong className="font-semibold tabular-nums">JM{missingId}</strong> {t('search.missingIdSuffix')}
           </span>
         </div>
       )}
@@ -380,7 +384,7 @@ export function SearchPage() {
       {error && (
         <div className="liquid-solid-card p-8 text-center space-y-3">
           <p className="text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-            搜索失败：{(error as Error).message}
+            {t('search.failed', { msg: (error as Error).message })}
           </p>
           <button
             type="button"
@@ -388,7 +392,7 @@ export function SearchPage() {
             className="min-h-[38px] px-5 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            重新搜索
+            {t('search.retry')}
           </button>
         </div>
       )}
@@ -398,17 +402,19 @@ export function SearchPage() {
         return (
           <>
             <div className="text-[13px] font-medium" style={{ color: 'var(--liquid-muted)' }}>
-              共找到 <span className="tabular-nums font-semibold" style={{ color: 'var(--liquid-ink)' }}>{data.total}</span> 条结果
-              {hiddenCount > 0 && <span className="ml-2">（已屏蔽 {hiddenCount} 条）</span>}
+              {t('search.foundBefore')} <span className="tabular-nums font-semibold" style={{ color: 'var(--liquid-ink)' }}>{data.total}</span> {t('search.foundAfter')}
+              {hiddenCount > 0 && <span className="ml-2">{t('search.hiddenSuffix', { count: hiddenCount })}</span>}
             </div>
             {filteredAlbums.length === 0 ? (
               <div className="liquid-solid-card p-10 text-center space-y-2">
                 <p className="text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
-                  {hiddenCount > 0 ? `本页 ${hiddenCount} 条结果均已被屏蔽词过滤` : '未找到匹配的作品，可尝试换个关键词或调整筛选条件'}
+                  {hiddenCount > 0
+                    ? t('search.allHidden', { count: hiddenCount })
+                    : t('search.emptyResult')}
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+              <div className={gridClass}>
                 {filteredAlbums.map((a) => (
                   <ComicCard key={a.album_id} album={a} />
                 ))}

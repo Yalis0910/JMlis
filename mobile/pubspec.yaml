@@ -1,7 +1,7 @@
 name: jmlis
 description: JMlis — 现代跨平台漫画阅读器 (LAN 服务端 + 外出直连)
 publish_to: "none"
-version: 2.6.0+16
+version: 2.7.0+17
 
 environment:
   sdk: ">=3.7.0 <4.0.0"
@@ -41,3 +41,4 @@ flutter:
   uses-material-design: false
   assets:
     - assets/icon/app_icon.png
+    - assets/opencc/tw2sp.json

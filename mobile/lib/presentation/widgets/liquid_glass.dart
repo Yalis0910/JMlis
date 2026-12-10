@@ -2,7 +2,9 @@ import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../theme/liquid_glass_theme.dart';
 
 enum LiquidGlassVariant { clear, tinted }
@@ -391,13 +393,504 @@ class LiquidSegmentedPill<T> extends StatelessWidget {
   }
 }
 
-/// Pill-shaped selector button that opens a tinted Liquid Glass sheet
-/// automatically scrolled to the currently selected item.
-class LiquidPillSelect<T> extends StatelessWidget {
+class _HorizontalFadeEdge extends StatelessWidget {
+  final Widget child;
+  final double fadeStart;
+
+  const _HorizontalFadeEdge({
+    required this.child,
+    this.fadeStart = 0.88,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (bounds) => LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [
+          CupertinoColors.white,
+          CupertinoColors.white,
+          CupertinoColors.white.withValues(alpha: 0.0),
+        ],
+        stops: [0.0, fadeStart, 1.0],
+      ).createShader(bounds),
+      blendMode: BlendMode.dstIn,
+      child: child,
+    );
+  }
+}
+
+/// Borderless editorial typography tab bar with spring-sliding glow indicator.
+class LiquidEditorialTabBar<T> extends StatefulWidget {
   final List<({T value, String label})> items;
   final T value;
   final ValueChanged<T> onChanged;
-  final String placeholder;
+  final Set<T> dotValues;
+
+  const LiquidEditorialTabBar({
+    super.key,
+    required this.items,
+    required this.value,
+    required this.onChanged,
+    this.dotValues = const {},
+  });
+
+  @override
+  State<LiquidEditorialTabBar<T>> createState() => _LiquidEditorialTabBarState<T>();
+}
+
+class _LiquidEditorialTabBarState<T> extends State<LiquidEditorialTabBar<T>> {
+  final GlobalKey _rowKey = GlobalKey();
+  late List<GlobalKey> _itemKeys;
+  double? _indLeft;
+  double? _indWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncKeys();
+    _scheduleMeasure();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidEditorialTabBar<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.items.length != widget.items.length) {
+      _syncKeys();
+    }
+    _scheduleMeasure(scrollToActive: oldWidget.value != widget.value);
+  }
+
+  void _syncKeys() {
+    _itemKeys = List.generate(widget.items.length, (_) => GlobalKey());
+  }
+
+  void _scheduleMeasure({bool scrollToActive = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final idx = widget.items.indexWhere((e) => e.value == widget.value);
+      if (idx < 0 || idx >= _itemKeys.length) return;
+      final rowObj = _rowKey.currentContext?.findRenderObject();
+      final itemCtx = _itemKeys[idx].currentContext;
+      final itemObj = itemCtx?.findRenderObject();
+      if (rowObj is RenderBox && itemObj is RenderBox && rowObj.attached && itemObj.attached) {
+        final offset = itemObj.localToGlobal(Offset.zero, ancestor: rowObj);
+        final tabW = itemObj.size.width;
+        final capW = tabW * 0.62 < 24.0 ? tabW * 0.62 : 24.0;
+        final capLeft = offset.dx + (tabW - capW) / 2;
+        if (_indLeft != capLeft || _indWidth != capW) {
+          setState(() {
+            _indLeft = capLeft;
+            _indWidth = capW;
+          });
+        }
+        if (scrollToActive && itemCtx != null) {
+          Scrollable.ensureVisible(
+            itemCtx,
+            alignment: 0.35,
+            duration: LiquidTokens.releaseDuration,
+            curve: Curves.easeOutCubic,
+          );
+        }
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = LiquidTokens.isDark(context);
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.7),
+        ),
+      ),
+      child: _HorizontalFadeEdge(
+        fadeStart: 0.90,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.only(right: 22),
+          child: Stack(
+            key: _rowKey,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < widget.items.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 20),
+                    GestureDetector(
+                      key: _itemKeys[i],
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onChanged(widget.items[i].value),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 4, bottom: 10, left: 2, right: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              widget.items[i].label,
+                              style: TextStyle(
+                                fontSize: 15,
+                                height: 1.2,
+                                fontWeight: widget.items[i].value == widget.value
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: widget.items[i].value == widget.value
+                                    ? LiquidTokens.ink(context)
+                                    : LiquidTokens.muted(context),
+                              ),
+                            ),
+                            if (widget.dotValues.contains(widget.items[i].value)) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: LiquidTokens.dangerDark,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: LiquidTokens.dangerDark.withValues(alpha: 0.65),
+                                      blurRadius: 6,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (_indLeft != null && _indWidth != null)
+                AnimatedPositioned(
+                  duration: LiquidTokens.releaseDuration,
+                  curve: const Cubic(0.26, 1.32, 0.52, 1.0),
+                  left: _indLeft!,
+                  bottom: 0,
+                  width: _indWidth!,
+                  height: 2.5,
+                  child: IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        gradient: LinearGradient(
+                          colors: isDark
+                              ? [LiquidTokens.darkFocus, LiquidTokens.darkIce]
+                              : [LiquidTokens.lightFocus, LiquidTokens.lightScene],
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: LiquidTokens.accent(context).withValues(alpha: isDark ? 0.45 : 0.25),
+                            blurRadius: 8,
+                            offset: const Offset(0, -1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Unified tinted Liquid Glass dock grouping multi-row filter controls with hairline dividers.
+class LiquidGlassDock extends StatelessWidget {
+  final List<Widget> rows;
+  final double borderRadius;
+  final EdgeInsetsGeometry padding;
+
+  const LiquidGlassDock({
+    super.key,
+    required this.rows,
+    this.borderRadius = 20.0,
+    this.padding = const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LiquidGlassSurface(
+      variant: LiquidGlassVariant.tinted,
+      borderRadius: borderRadius,
+      padding: padding,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (int i = 0; i < rows.length; i++) ...[
+            if (i > 0)
+              Container(
+                height: 0.5,
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+                color: LiquidTokens.separator(context),
+              ),
+            rows[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Horizontally scrollable sliding-pill selector for use inside a LiquidGlassDock.
+class LiquidSlidingRail<T> extends StatefulWidget {
+  final List<({T value, String label})> items;
+  final T value;
+  final ValueChanged<T> onChanged;
+
+  const LiquidSlidingRail({
+    super.key,
+    required this.items,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  State<LiquidSlidingRail<T>> createState() => _LiquidSlidingRailState<T>();
+}
+
+class _LiquidSlidingRailState<T> extends State<LiquidSlidingRail<T>> {
+  final GlobalKey _rowKey = GlobalKey();
+  late List<GlobalKey> _itemKeys;
+  double? _thumbLeft;
+  double? _thumbWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncKeys();
+    _scheduleMeasure();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidSlidingRail<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.items.length != widget.items.length) {
+      _syncKeys();
+    }
+    _scheduleMeasure(scrollToActive: oldWidget.value != widget.value);
+  }
+
+  void _syncKeys() {
+    _itemKeys = List.generate(widget.items.length, (_) => GlobalKey());
+  }
+
+  void _scheduleMeasure({bool scrollToActive = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final idx = widget.items.indexWhere((e) => e.value == widget.value);
+      if (idx < 0 || idx >= _itemKeys.length) return;
+      final rowObj = _rowKey.currentContext?.findRenderObject();
+      final itemCtx = _itemKeys[idx].currentContext;
+      final itemObj = itemCtx?.findRenderObject();
+      if (rowObj is RenderBox && itemObj is RenderBox && rowObj.attached && itemObj.attached) {
+        final offset = itemObj.localToGlobal(Offset.zero, ancestor: rowObj);
+        final w = itemObj.size.width;
+        if (_thumbLeft != offset.dx || _thumbWidth != w) {
+          setState(() {
+            _thumbLeft = offset.dx;
+            _thumbWidth = w;
+          });
+        }
+        if (scrollToActive && itemCtx != null) {
+          Scrollable.ensureVisible(
+            itemCtx,
+            alignment: 0.35,
+            duration: LiquidTokens.releaseDuration,
+            curve: Curves.easeOutCubic,
+          );
+        }
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = LiquidTokens.isDark(context);
+    return _HorizontalFadeEdge(
+      fadeStart: 0.90,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.only(right: 18),
+        child: Stack(
+          key: _rowKey,
+          alignment: Alignment.centerLeft,
+          children: [
+            if (_thumbLeft != null && _thumbWidth != null)
+              AnimatedPositioned(
+                duration: LiquidTokens.releaseDuration,
+                curve: const Cubic(0.26, 1.32, 0.52, 1.0),
+                left: _thumbLeft!,
+                top: 0,
+                bottom: 0,
+                width: _thumbWidth!,
+                child: IgnorePointer(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF25414A) : CupertinoColors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: CupertinoColors.white.withValues(alpha: isDark ? 0.14 : 0.65),
+                        width: 0.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF132529).withValues(alpha: isDark ? 0.28 : 0.09),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (int i = 0; i < widget.items.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 2),
+                  GestureDetector(
+                    key: _itemKeys[i],
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => widget.onChanged(widget.items[i].value),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      child: Text(
+                        widget.items[i].label,
+                        textHeightBehavior: const TextHeightBehavior(
+                          applyHeightToFirstAscent: false,
+                          applyHeightToLastDescent: false,
+                        ),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.15,
+                          fontWeight: widget.items[i].value == widget.value
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: widget.items[i].value == widget.value
+                              ? LiquidTokens.ink(context)
+                              : LiquidTokens.muted(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Borderless soft-tinted tag chip for secondary rows inside LiquidGlassDock.
+class LiquidSoftTag extends StatelessWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool compact;
+
+  const LiquidSoftTag({
+    super.key,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.onLongPress,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = LiquidTokens.isDark(context);
+    return GestureDetector(
+      onLongPress: onLongPress,
+      child: LiquidSpringControl(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          alignment: Alignment.center,
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 10 : 12,
+            vertical: compact ? 5 : 6,
+          ),
+          decoration: BoxDecoration(
+            color: active ? LiquidTokens.accentSoft(context) : const Color(0x00000000),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: active
+                  ? (isDark ? LiquidTokens.darkIce : LiquidTokens.lightScene).withValues(alpha: 0.22)
+                  : const Color(0x00000000),
+              width: 0.8,
+            ),
+          ),
+          child: Text(
+            label,
+            textHeightBehavior: const TextHeightBehavior(
+              applyHeightToFirstAscent: false,
+              applyHeightToLastDescent: false,
+            ),
+            style: TextStyle(
+              fontSize: compact ? 12 : 12.5,
+              height: 1.15,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              color: active ? LiquidTokens.accentStrong(context) : LiquidTokens.muted(context),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Horizontally scrollable row of soft tags with right-edge fade mask.
+class LiquidSoftTagScrollRow extends StatelessWidget {
+  final List<Widget> children;
+  final double height;
+
+  const LiquidSoftTagScrollRow({
+    super.key,
+    required this.children,
+    this.height = 31,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: _HorizontalFadeEdge(
+        fadeStart: 0.90,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.only(right: 18),
+          child: Row(
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Pill-shaped selector button that opens a tinted Liquid Glass sheet
+/// automatically scrolled to the currently selected item.
+class LiquidPillSelect<T> extends ConsumerWidget {
+  final List<({T value, String label})> items;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final String? placeholder;
   final String? sheetTitle;
 
   const LiquidPillSelect({
@@ -405,18 +898,18 @@ class LiquidPillSelect<T> extends StatelessWidget {
     required this.items,
     required this.value,
     required this.onChanged,
-    this.placeholder = '请选择',
+    this.placeholder,
     this.sheetTitle,
   });
 
-  Future<void> _openSelector(BuildContext context) async {
+  Future<void> _openSelector(BuildContext context, String resolvedPlaceholder) async {
     if (items.isEmpty) return;
     final selected = await showCupertinoModalPopup<T>(
       context: context,
       builder: (_) => _LiquidPillSelectSheet<T>(
         items: items,
         value: value,
-        title: sheetTitle ?? placeholder,
+        title: sheetTitle ?? resolvedPlaceholder,
       ),
     );
     if (selected != null && selected != value) {
@@ -425,13 +918,15 @@ class LiquidPillSelect<T> extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final i18n = ref.watch(appI18nProvider);
+    final resolvedPlaceholder = placeholder ?? i18n.s.selectPlaceholder;
     final isDark = LiquidTokens.isDark(context);
     final selectedIdx = items.indexWhere((e) => e.value == value);
-    final currentLabel = selectedIdx >= 0 ? items[selectedIdx].label : placeholder;
+    final currentLabel = selectedIdx >= 0 ? items[selectedIdx].label : resolvedPlaceholder;
 
     return LiquidSpringControl(
-      onTap: items.isEmpty ? null : () => _openSelector(context),
+      onTap: items.isEmpty ? null : () => _openSelector(context, resolvedPlaceholder),
       child: Container(
         constraints: const BoxConstraints(minHeight: 42),
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
@@ -476,7 +971,7 @@ class LiquidPillSelect<T> extends StatelessWidget {
   }
 }
 
-class _LiquidPillSelectSheet<T> extends StatefulWidget {
+class _LiquidPillSelectSheet<T> extends ConsumerStatefulWidget {
   final List<({T value, String label})> items;
   final T value;
   final String title;
@@ -488,10 +983,10 @@ class _LiquidPillSelectSheet<T> extends StatefulWidget {
   });
 
   @override
-  State<_LiquidPillSelectSheet<T>> createState() => _LiquidPillSelectSheetState<T>();
+  ConsumerState<_LiquidPillSelectSheet<T>> createState() => _LiquidPillSelectSheetState<T>();
 }
 
-class _LiquidPillSelectSheetState<T> extends State<_LiquidPillSelectSheet<T>> {
+class _LiquidPillSelectSheetState<T> extends ConsumerState<_LiquidPillSelectSheet<T>> {
   static const double _itemExtent = 48.0;
   ScrollController? _scrollCtrl;
 
@@ -572,7 +1067,7 @@ class _LiquidPillSelectSheetState<T> extends State<_LiquidPillSelectSheet<T>> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '完成',
+                          ref.watch(appI18nProvider).s.done,
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,

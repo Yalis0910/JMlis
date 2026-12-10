@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { useI18n } from '../../i18n/useI18n';
+import { useComicGrid } from '../../utils/grid';
 import { LiquidGlass } from './LiquidGlass';
 
 interface Option<T extends string> {
@@ -98,11 +100,255 @@ export function SegmentedControl<T extends string>({
   );
 }
 
+/** Borderless editorial typography tab bar with spring-sliding underline glow. */
+export function EditorialTabBar<T extends string>({
+  options,
+  value,
+  onChange,
+  dotValues,
+  className = '',
+}: {
+  options: Option<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  dotValues?: ReadonlySet<T>;
+  className?: string;
+}) {
+  const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [ind, setInd] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
+  const activeIdx = Math.max(
+    0,
+    options.findIndex((o) => o.value === value)
+  );
+
+  useLayoutEffect(() => {
+    const update = () => {
+      const btn = btnRefs.current[activeIdx];
+      if (!btn) return;
+      const capW = Math.min(24, btn.offsetWidth * 0.62);
+      setInd({
+        left: btn.offsetLeft + (btn.offsetWidth - capW) / 2,
+        width: capW,
+      });
+    };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [activeIdx, options]);
+
+  return (
+    <div
+      className={`relative border-b ${className}`}
+      style={{ borderColor: 'var(--liquid-separator)' }}
+      role="tablist"
+    >
+      <div className="relative flex items-center gap-5 overflow-x-auto no-scrollbar liquid-fade-x pr-5">
+        {options.map((opt, idx) => {
+          const active = opt.value === value;
+          return (
+            <button
+              key={opt.value}
+              ref={(el) => {
+                btnRefs.current[idx] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onChange(opt.value)}
+              className="relative shrink-0 pt-1 pb-2.5 px-0.5 text-[15px] cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors liquid-focus-ring"
+              style={{
+                color: active ? 'var(--liquid-ink)' : 'var(--liquid-muted)',
+                fontWeight: active ? 700 : 500,
+              }}
+            >
+              <span>{opt.label}</span>
+              {dotValues?.has(opt.value) && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor: 'var(--liquid-danger)',
+                    boxShadow: '0 0 6px rgba(229, 107, 111, 0.7)',
+                  }}
+                />
+              )}
+            </button>
+          );
+        })}
+
+        {ind.width > 0 && (
+          <span
+            aria-hidden="true"
+            className="absolute bottom-0 h-[2.5px] rounded-full pointer-events-none"
+            style={{
+              left: ind.left,
+              width: ind.width,
+              background: 'linear-gradient(90deg, var(--liquid-accent), var(--liquid-focus))',
+              boxShadow: '0 -1px 8px rgba(126, 179, 176, 0.38)',
+              transition: 'left var(--liquid-release), width var(--liquid-release)',
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Unified tinted Liquid Glass dock grouping multi-row filter controls with hairline dividers. */
+export function LiquidGlassDock({
+  rows,
+  className = '',
+}: {
+  rows: (React.ReactNode | false | null | undefined)[];
+  className?: string;
+}) {
+  const validRows = rows.filter((r): r is React.ReactNode => Boolean(r));
+  return (
+    <LiquidGlass variant="tinted" radius={20} className={`px-2.5 py-2.5 sm:px-3.5 sm:py-3 ${className}`}>
+      <div className="flex flex-col">
+        {validRows.map((row, idx) => (
+          <React.Fragment key={idx}>
+            {idx > 0 && (
+              <div
+                aria-hidden="true"
+                className="h-px mx-1 my-2"
+                style={{ backgroundColor: 'var(--liquid-separator)' }}
+              />
+            )}
+            {row}
+          </React.Fragment>
+        ))}
+      </div>
+    </LiquidGlass>
+  );
+}
+
+/** Horizontally scrollable sliding-pill selector for use inside a LiquidGlassDock. */
+export function SlidingRail<T extends string>({
+  options,
+  value,
+  onChange,
+  className = '',
+}: {
+  options: Option<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  className?: string;
+}) {
+  const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [thumb, setThumb] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
+  const activeIdx = Math.max(
+    0,
+    options.findIndex((o) => o.value === value)
+  );
+
+  useLayoutEffect(() => {
+    const update = () => {
+      const btn = btnRefs.current[activeIdx];
+      if (!btn) return;
+      setThumb({ left: btn.offsetLeft, width: btn.offsetWidth });
+    };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [activeIdx, options]);
+
+  return (
+    <div className={`relative overflow-x-auto no-scrollbar liquid-fade-x pr-4 ${className}`}>
+      <div className="relative inline-flex items-center gap-0.5 p-0.5 select-none" role="tablist">
+        {thumb.width > 0 && (
+          <span
+            aria-hidden="true"
+            className="absolute top-0.5 bottom-0.5 rounded-[12px] pointer-events-none"
+            style={{
+              left: thumb.left,
+              width: thumb.width,
+              backgroundColor: 'var(--liquid-solid-elevated)',
+              border: '1px solid var(--liquid-rim)',
+              boxShadow: '0 3px 10px rgba(19, 37, 41, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
+              transition: 'left var(--liquid-release), width var(--liquid-release)',
+            }}
+          />
+        )}
+        {options.map((opt, idx) => {
+          const active = opt.value === value;
+          return (
+            <button
+              key={opt.value}
+              ref={(el) => {
+                btnRefs.current[idx] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onChange(opt.value)}
+              className="relative z-10 px-3 py-1.5 text-[13px] rounded-[12px] cursor-pointer whitespace-nowrap shrink-0 liquid-focus-ring liquid-tactile"
+              style={{
+                color: active ? 'var(--liquid-ink)' : 'var(--liquid-muted)',
+                fontWeight: active ? 600 : 500,
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Borderless soft-tinted tag chip for secondary rows inside LiquidGlassDock. */
+export function SoftTag({
+  label,
+  active,
+  onClick,
+  compact = false,
+  className = '',
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  compact?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`shrink-0 rounded-full cursor-pointer whitespace-nowrap transition-colors liquid-tactile liquid-focus-ring ${
+        compact ? 'px-2.5 py-1 text-[12px]' : 'px-3 py-1.5 text-[12.5px]'
+      } ${className}`}
+      style={{
+        backgroundColor: active ? 'var(--liquid-focus-soft)' : 'transparent',
+        color: active ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
+        fontWeight: active ? 600 : 500,
+        border: active ? '1px solid rgba(126, 179, 176, 0.24)' : '1px solid transparent',
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+export function SoftTagRow({
+  children,
+  className = '',
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`flex items-center gap-1 overflow-x-auto no-scrollbar liquid-fade-x pr-5 ${className}`}>
+      {children}
+    </div>
+  );
+}
+
 export function PillSelect<T extends string>({
   options,
   value,
   onChange,
-  placeholder = '请选择',
+  placeholder,
   className = '',
 }: {
   options: Option<T>[];
@@ -111,6 +357,8 @@ export function PillSelect<T extends string>({
   placeholder?: string;
   className?: string;
 }) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = placeholder ?? t('common.selectPlaceholder');
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -217,7 +465,7 @@ export function PillSelect<T extends string>({
           color: 'var(--liquid-ink)',
         }}
       >
-        <span className="truncate max-w-[240px]">{current?.label || placeholder}</span>
+        <span className="truncate max-w-[240px]">{current?.label || resolvedPlaceholder}</span>
         <ChevronDown
           className={`w-4 h-4 shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
           style={{ color: 'var(--liquid-muted)' }}
@@ -287,6 +535,7 @@ export function PaginationBar({
   onPageChange: (nextPage: number) => void;
   compact?: boolean;
 }) {
+  const { t } = useI18n();
   const [jumpInput, setJumpInput] = useState(String(page));
 
   useEffect(() => {
@@ -323,11 +572,11 @@ export function PaginationBar({
           boxShadow: 'var(--liquid-shadow-card)',
         }}
       >
-        上一页
+        {t('common.prevPage')}
       </button>
 
       <span className="text-[13px] font-medium tabular-nums px-2" style={{ color: 'var(--liquid-muted)' }}>
-        {pageCount && pageCount > 0 ? `第 ${page} / ${pageCount} 页` : `第 ${page} 页`}
+        {pageCount && pageCount > 0 ? t('common.pageOf', { page, total: pageCount }) : t('common.pageOnly', { page })}
       </span>
 
       <button
@@ -341,7 +590,7 @@ export function PaginationBar({
           boxShadow: 'var(--liquid-shadow-card)',
         }}
       >
-        下一页
+        {t('common.nextPage')}
       </button>
 
       <form onSubmit={submitJump} className="inline-flex items-center gap-1.5">
@@ -352,7 +601,7 @@ export function PaginationBar({
           inputMode="numeric"
           value={jumpInput}
           onChange={(e) => setJumpInput(e.target.value)}
-          aria-label="跳转到指定页"
+          aria-label={t('common.pageJumpAria')}
           className={`${compact ? 'w-14 h-[36px]' : 'w-16 h-[40px]'} rounded-full px-3 text-center text-[13px] tabular-nums outline-none liquid-focus-ring`}
           style={{
             backgroundColor: 'var(--liquid-solid)',
@@ -368,7 +617,7 @@ export function PaginationBar({
             color: 'var(--liquid-accent)',
           }}
         >
-          跳转
+          {t('common.jump')}
         </button>
       </form>
     </div>
@@ -507,6 +756,7 @@ export function BottomSheet({
   title?: string;
   children: React.ReactNode;
 }) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
@@ -543,7 +793,7 @@ export function BottomSheet({
               className="min-h-[34px] px-4 py-1 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile liquid-focus-ring"
               style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
             >
-              完成
+              {t('common.done')}
             </button>
           </div>
         )}
@@ -560,7 +810,7 @@ export function ConfirmSheet({
   onConfirm,
   title,
   message,
-  confirmLabel = '确认',
+  confirmLabel,
   destructive = false,
   loading = false,
 }: {
@@ -573,6 +823,7 @@ export function ConfirmSheet({
   destructive?: boolean;
   loading?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <BottomSheet open={open} onClose={onClose} title={title}>
       <div className="space-y-4">
@@ -587,7 +838,7 @@ export function ConfirmSheet({
             className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-medium cursor-pointer liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
           >
-            取消
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -596,7 +847,7 @@ export function ConfirmSheet({
             className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
             style={{ backgroundColor: destructive ? 'var(--liquid-danger)' : 'var(--liquid-scene)' }}
           >
-            {loading ? '处理中...' : confirmLabel}
+            {loading ? t('common.processing') : (confirmLabel ?? t('common.confirm'))}
           </button>
         </div>
       </div>
@@ -622,8 +873,9 @@ export function SkeletonHero() {
 }
 
 export function SkeletonCardGrid({ count = 10 }: { count?: number }) {
+  const { gridClass } = useComicGrid();
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+    <div className={gridClass}>
       {Array.from({ length: count }).map((_, i) => (
         <div key={i} className="liquid-solid-card p-2.5 space-y-2.5">
           <div className="aspect-[3/4] w-full rounded-[16px] skeleton-shimmer" />

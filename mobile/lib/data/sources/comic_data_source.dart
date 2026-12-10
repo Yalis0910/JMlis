@@ -16,6 +16,10 @@ enum AppThemeMode { system, light, dark }
 
 enum CoverPrivacyMode { show, blur, hide }
 
+enum AppLanguage { zhHans, zhHant, en }
+
+enum RemoteConversionMode { auto, always, off }
+
 class AlbumNotFoundException implements Exception {
   final String albumId;
   final String message;

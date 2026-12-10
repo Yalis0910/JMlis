@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/utils/opencc_converter.dart';
 import '../models/comic_models.dart';
 import '../sources/comic_data_source.dart';
 import '../sources/direct_jm_source.dart';
@@ -37,6 +38,13 @@ class HybridSettings {
   final String proxyUsername;
   final String proxyPassword;
   final bool autoCheckUpdates;
+  final AppLanguage language;
+  final RemoteConversionMode remoteConversionMode;
+  final int gridColumns;
+
+  /// Normalizes persisted/user grid column counts: `0` means Auto, `2..4` fixed.
+  static int sanitizeGridColumns(int value) =>
+      (value == 2 || value == 3 || value == 4) ? value : 0;
 
   const HybridSettings({
     this.serverUrl = 'http://192.168.1.10:8800',
@@ -57,10 +65,18 @@ class HybridSettings {
     this.proxyUsername = '',
     this.proxyPassword = '',
     this.autoCheckUpdates = true,
+    this.language = AppLanguage.zhHans,
+    this.remoteConversionMode = RemoteConversionMode.auto,
+    this.gridColumns = 0,
   });
 
   bool get darkMode => themeMode == AppThemeMode.dark;
   bool get showCovers => coverPrivacyMode == CoverPrivacyMode.show;
+  bool get convertRemoteToSimplified => switch (remoteConversionMode) {
+        RemoteConversionMode.auto => language == AppLanguage.zhHans,
+        RemoteConversionMode.always => true,
+        RemoteConversionMode.off => false,
+      };
 
   HybridSettings copyWith({
     String? serverUrl,
@@ -83,6 +99,9 @@ class HybridSettings {
     String? proxyUsername,
     String? proxyPassword,
     bool? autoCheckUpdates,
+    AppLanguage? language,
+    RemoteConversionMode? remoteConversionMode,
+    int? gridColumns,
   }) =>
       HybridSettings(
         serverUrl: serverUrl ?? this.serverUrl,
@@ -104,6 +123,9 @@ class HybridSettings {
         proxyUsername: proxyUsername ?? this.proxyUsername,
         proxyPassword: proxyPassword ?? this.proxyPassword,
         autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
+        language: language ?? this.language,
+        remoteConversionMode: remoteConversionMode ?? this.remoteConversionMode,
+        gridColumns: sanitizeGridColumns(gridColumns ?? this.gridColumns),
       );
 }
 
@@ -226,6 +248,9 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kProxyUsername = 'hybrid_proxy_username';
   static const _kProxyPassword = 'hybrid_proxy_password';
   static const _kAutoCheckUpdates = 'hybrid_auto_check_updates';
+  static const _kLanguage = 'hybrid_app_language';
+  static const _kRemoteConversionMode = 'hybrid_remote_conversion_mode';
+  static const _kGridColumns = 'hybrid_grid_columns';
   static const _kIgnoredUpdateVersion = 'hybrid_ignored_update_version';
   static const _kHistory = 'hybrid_history';
   static const _kHistoryTombstones = 'hybrid_history_tombstones';
@@ -283,6 +308,8 @@ class HybridController extends StateNotifier<HybridState> {
       lanServerUrl: rawServerUrl,
     );
 
+    final langIdx = prefs.getInt(_kLanguage) ?? 0;
+    final convIdx = prefs.getInt(_kRemoteConversionMode) ?? 0;
     final loaded = HybridSettings(
       serverUrl: rawServerUrl,
       panelToken: prefs.getString(_kPanelToken) ?? '',
@@ -302,7 +329,13 @@ class HybridController extends StateNotifier<HybridState> {
       proxyUsername: rawProxyUser,
       proxyPassword: rawProxyPass,
       autoCheckUpdates: prefs.getBool(_kAutoCheckUpdates) ?? true,
+      language: AppLanguage.values[langIdx.clamp(0, AppLanguage.values.length - 1)],
+      remoteConversionMode: RemoteConversionMode.values[convIdx.clamp(0, RemoteConversionMode.values.length - 1)],
+      gridColumns: HybridSettings.sanitizeGridColumns(prefs.getInt(_kGridColumns) ?? 0),
     );
+    if (loaded.convertRemoteToSimplified) {
+      unawaited(OpenCcManager.instance.ensureInitialized());
+    }
     final rawHist = prefs.getString(_kHistory);
     final histList = rawHist == null
         ? <HistoryRecord>[]
@@ -390,6 +423,12 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setString(_kProxyUsername, sanitized.proxyUsername);
     await prefs.setString(_kProxyPassword, sanitized.proxyPassword);
     await prefs.setBool(_kAutoCheckUpdates, sanitized.autoCheckUpdates);
+    await prefs.setInt(_kLanguage, sanitized.language.index);
+    await prefs.setInt(_kRemoteConversionMode, sanitized.remoteConversionMode.index);
+    await prefs.setInt(_kGridColumns, sanitized.gridColumns);
+    if (sanitized.convertRemoteToSimplified) {
+      unawaited(OpenCcManager.instance.ensureInitialized());
+    }
     state = state.copyWith(settings: sanitized);
 
     final proxyChanged = prev.proxyEnabled != sanitized.proxyEnabled ||

@@ -24,6 +24,7 @@ import { api, withPanelToken } from '../../api/client';
 import { useAppStore, type ReaderBackdropMode, type ReaderMode } from '../../stores/useAppStore';
 import { BottomSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
+import { useI18n } from '../../i18n/useI18n';
 
 interface PageItem {
   index: number;
@@ -47,6 +48,7 @@ function ComicImage({
   isPaperBg?: boolean;
   fitWidth?: boolean;
 }) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
 
@@ -68,7 +70,7 @@ function ComicImage({
             isPaperBg ? 'text-[#1C1E21]/60' : 'text-white/55'
           }`}
         >
-          加载中...
+          {t('reader.loadingImage')}
         </div>
       )}
       {status === 'error' ? (
@@ -83,7 +85,7 @@ function ComicImage({
             isPaperBg ? 'bg-black/10 text-[#1C1E21]' : 'bg-white/15 text-white'
           }`}
         >
-          <RotateCw className="w-3.5 h-3.5" /> 加载失败，点击重试
+          <RotateCw className="w-3.5 h-3.5" /> {t('reader.imageError')}
         </button>
       ) : (
         <img
@@ -115,6 +117,7 @@ export function ReaderPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
+  const { t, td } = useI18n();
   const {
     readerMode,
     setReaderMode,
@@ -242,19 +245,27 @@ export function ReaderPage() {
     if (source === 'local') {
       return (localDetailQuery.data?.chapters || []).map((c) => ({
         id: c.chapter_id,
-        name: c.name,
+        rawName: c.name,
+        name: td(c.name),
       }));
     }
     return (onlineAlbumQuery.data?.episodes || []).map((ep) => ({
       id: ep.photo_id,
-      name: `第 ${ep.index} 话 ${ep.name}`.trim(),
+      rawName: `第 ${ep.index} 话 ${ep.name}`.trim(),
+      name: t('common.chapterLabel', { index: ep.index, name: ep.name ? td(ep.name) : '' }).trim(),
     }));
-  }, [source, localDetailQuery.data, onlineAlbumQuery.data]);
+  }, [source, localDetailQuery.data, onlineAlbumQuery.data, t, td]);
 
-  const title =
+  const rawTitle =
     source === 'local'
-      ? localDetailQuery.data?.title || `本地 ${albumId}`
-      : onlineAlbumQuery.data?.title || onlinePhotoQuery.data?.name || `JM${albumId}`;
+      ? localDetailQuery.data?.title || ''
+      : onlineAlbumQuery.data?.title || onlinePhotoQuery.data?.name || '';
+
+  const title = rawTitle
+    ? td(rawTitle)
+    : source === 'local'
+      ? t('reader.localTitle', { id: albumId })
+      : `JM${albumId}`;
 
   const coverUrl =
     source === 'local'
@@ -290,8 +301,8 @@ export function ReaderPage() {
         album_id: albumId,
         photo_id: photoId,
         source: source === 'local' ? 'local' : 'online',
-        title,
-        chapter_title: chapters[epIndex]?.name || '',
+        title: rawTitle || title,
+        chapter_title: chapters[epIndex]?.rawName || '',
         cover_url: coverUrl,
         page_index: currentIndex,
         note: customNote !== undefined ? customNote : currentBookmark?.note || '',
@@ -299,7 +310,10 @@ export function ReaderPage() {
       return true;
     },
     onSuccess: (added) => {
-      showToast(added ? `已收藏第 ${currentIndex + 1} 页书签` : '已移除本页书签', 'success');
+      showToast(
+        added ? t('reader.bookmarkAdded', { page: currentIndex + 1 }) : t('reader.bookmarkRemoved'),
+        'success'
+      );
       queryClient.invalidateQueries({ queryKey: ['bookmarks', albumId] });
       queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
     },
@@ -421,8 +435,8 @@ export function ReaderPage() {
       album_id: albumId,
       photo_id: photoId,
       source: normSource,
-      title,
-      chapter_title: chapters[epIndex]?.name || '',
+      title: rawTitle || title,
+      chapter_title: chapters[epIndex]?.rawName || '',
       cover_url: coverUrl,
       page_index: currentIndex,
       total_pages: pages.length,
@@ -435,7 +449,7 @@ export function ReaderPage() {
     return () => {
       clearTimeout(timer);
     };
-  }, [albumId, photoId, currentIndex, pages.length, source, title, coverUrl, chapters, epIndex]);
+  }, [albumId, photoId, currentIndex, pages.length, source, rawTitle, title, coverUrl, chapters, epIndex]);
 
   useEffect(() => {
     const flushPendingHistory = () => {
@@ -670,7 +684,7 @@ export function ReaderPage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(objUrl);
-      showToast(`已保存第 ${currentIndex + 1} 页`, 'success');
+      showToast(t('reader.pageSaved', { page: currentIndex + 1 }), 'success');
     } catch {
       window.open(cur.url, '_blank');
     }
@@ -732,14 +746,14 @@ export function ReaderPage() {
   };
 
   const pageDisplayLabel = useMemo(() => {
-    if (!pages.length) return '加载中';
+    if (!pages.length) return t('reader.loadingText');
     if (readerMode === 'double' && doubleSpreadPages.length === 2) {
       const a = doubleSpreadPages[0].index + 1;
       const b = doubleSpreadPages[1].index + 1;
       return `${Math.min(a, b)}-${Math.max(a, b)} / ${pages.length}`;
     }
     return `${currentIndex + 1} / ${pages.length}`;
-  }, [currentIndex, doubleSpreadPages, pages.length, readerMode]);
+  }, [currentIndex, doubleSpreadPages, pages.length, readerMode, t]);
 
   return (
     <div
@@ -764,7 +778,7 @@ export function ReaderPage() {
                 className="min-h-[38px] px-3 rounded-full inline-flex items-center gap-1 text-[14px] font-medium text-[#C7E4E5] cursor-pointer shrink-0 liquid-tactile liquid-focus-ring"
                 style={{ backgroundColor: 'rgba(255,255,255,0.10)' }}
               >
-                <ChevronLeft className="w-4 h-4" /> 返回
+                <ChevronLeft className="w-4 h-4" /> {t('common.back')}
               </button>
 
               <div className="min-w-0 text-center flex-1 px-2">
@@ -781,10 +795,10 @@ export function ReaderPage() {
                     type="button"
                     onClick={() => setChaptersOpen(true)}
                     className="min-h-[36px] px-3 rounded-full bg-white/12 flex items-center gap-1.5 text-[12.5px] font-medium cursor-pointer liquid-tactile liquid-focus-ring"
-                    title="章节目录"
+                    title={t('reader.tocTitle')}
                   >
                     <List className="w-4 h-4" />
-                    <span className="hidden sm:inline">目录</span>
+                    <span className="hidden sm:inline">{t('reader.toc')}</span>
                   </button>
                 )}
                 <button
@@ -800,7 +814,7 @@ export function ReaderPage() {
                     backgroundColor: currentBookmark ? 'rgba(199, 228, 229, 0.28)' : 'rgba(255, 255, 255, 0.12)',
                     color: currentBookmark ? '#C7E4E5' : '#ffffff',
                   }}
-                  title="收藏/取消本页书签（右键查看与备注）"
+                  title={t('reader.bookmarkTitle')}
                 >
                   <Bookmark className="w-4 h-4" fill={currentBookmark ? '#C7E4E5' : 'none'} />
                 </button>
@@ -812,7 +826,7 @@ export function ReaderPage() {
                     backgroundColor: autoPlay ? 'rgba(199, 228, 229, 0.28)' : 'rgba(255, 255, 255, 0.12)',
                     color: autoPlay ? '#C7E4E5' : '#ffffff',
                   }}
-                  title={readerMode === 'vertical' ? '自动滚动 (P)' : '定时翻页 (P)'}
+                  title={readerMode === 'vertical' ? t('reader.autoScrollTitle') : t('reader.autoFlipTitle')}
                 >
                   {autoPlay ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                 </button>
@@ -821,7 +835,7 @@ export function ReaderPage() {
                     type="button"
                     onClick={resetZoom}
                     className="inline-flex min-h-[34px] px-2.5 rounded-full bg-white/15 items-center gap-1 text-[11.5px] font-semibold tabular-nums cursor-pointer liquid-tactile"
-                    title="还原缩放 (0)"
+                    title={t('reader.resetZoomTitle')}
                   >
                     <ZoomOut className="w-3.5 h-3.5" /> {Math.round(zoomScale * 100)}%
                   </button>
@@ -834,7 +848,7 @@ export function ReaderPage() {
                       setThumbsOpen(true);
                     }}
                     className="w-9 h-9 rounded-full bg-white/12 flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
-                    title="缩略图"
+                    title={t('reader.thumbs')}
                   >
                     <Layers className="w-4 h-4" />
                   </button>
@@ -843,7 +857,7 @@ export function ReaderPage() {
                   type="button"
                   onClick={() => setSettingsOpen(true)}
                   className="w-9 h-9 rounded-full bg-white/12 flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
-                  title="阅读设置"
+                  title={t('reader.readerSettings')}
                 >
                   <SlidersHorizontal className="w-4 h-4" />
                 </button>
@@ -852,7 +866,7 @@ export function ReaderPage() {
                   onClick={handleDownloadCurrentPage}
                   disabled={pages.length === 0}
                   className="flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer disabled:opacity-35 liquid-tactile liquid-focus-ring"
-                  title="保存当前页图片"
+                  title={t('reader.saveCurrentPage')}
                 >
                   <Download className="w-4 h-4" />
                 </button>
@@ -860,7 +874,7 @@ export function ReaderPage() {
                   type="button"
                   onClick={() => setHelpOpen(true)}
                   className="hidden sm:flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
-                  title="快捷键说明 (?)"
+                  title={t('reader.shortcutsTitle')}
                 >
                   <HelpCircle className="w-4 h-4" />
                 </button>
@@ -868,7 +882,7 @@ export function ReaderPage() {
                   type="button"
                   onClick={toggleFullscreen}
                   className="hidden sm:flex w-9 h-9 rounded-full bg-white/12 items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
-                  title="全屏"
+                  title={t('reader.fullscreen')}
                 >
                   {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
@@ -956,12 +970,12 @@ export function ReaderPage() {
       >
         {isLoading ? (
           <div className={`h-full flex items-center justify-center text-[14px] ${isPaperBg ? 'text-[#1C1E21]/65' : 'text-white/60'}`}>
-            正在加载章节图片...
+            {t('reader.loadingChapterImages')}
           </div>
         ) : loadError || pages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
             <p className={`text-[14px] ${isPaperBg ? 'text-[#1C1E21]/80' : 'text-white/80'}`}>
-              {loadError ? `加载失败：${(loadError as Error).message}` : '章节暂无可显示图片'}
+              {loadError ? t('common.loadFailed', { msg: (loadError as Error).message }) : t('reader.noImages')}
             </p>
             <button
               type="button"
@@ -972,7 +986,7 @@ export function ReaderPage() {
               className="min-h-[40px] px-5 py-2 rounded-full text-[13.5px] font-semibold cursor-pointer liquid-tactile"
               style={{ backgroundColor: '#E4EFEB', color: '#202929' }}
             >
-              重新加载
+              {t('common.reload')}
             </button>
           </div>
         ) : readerMode === 'vertical' ? (
@@ -1021,7 +1035,7 @@ export function ReaderPage() {
                 className="mt-6 min-h-[46px] px-6 py-3 rounded-full text-[14.5px] font-semibold cursor-pointer liquid-tactile"
                 style={{ backgroundColor: '#E4EFEB', color: '#202929' }}
               >
-                继续阅读下一话：{nextEp.name} →
+                {t('reader.nextChapterBtn', { name: nextEp.name })}
               </button>
             )}
           </div>
@@ -1091,8 +1105,8 @@ export function ReaderPage() {
                 className="min-h-[42px] px-4 py-2 rounded-full text-[13px] font-semibold text-[#C7E4E5] cursor-pointer liquid-tactile liquid-focus-ring"
               >
                 {readerMode === 'single-rtl' || (readerMode === 'double' && doublePageRtl)
-                  ? `← 下一话：${nextEp.name}`
-                  : `下一话：${nextEp.name} →`}
+                  ? t('reader.nextChapterPrevRtl', { name: nextEp.name })
+                  : t('reader.nextChapterNextLtr', { name: nextEp.name })}
               </button>
             </LiquidGlass>
           </div>
@@ -1135,7 +1149,7 @@ export function ReaderPage() {
                           setJumpInput(String(currentIndex + 1));
                         }
                       }}
-                      aria-label="跳转页码"
+                      aria-label={t('common.pageJumpAria')}
                       className="w-12 rounded-full bg-white/12 px-2 py-0.5 text-center text-[12px] text-white tabular-nums outline-none"
                     />
                   </form>
@@ -1158,7 +1172,7 @@ export function ReaderPage() {
                   onClick={() => prevEp && switchChapter(prevEp.id)}
                   className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-white/12 text-[13px] disabled:opacity-35 cursor-pointer liquid-tactile"
                 >
-                  <ChevronLeft className="w-4 h-4" /> 上一话
+                  <ChevronLeft className="w-4 h-4" /> {t('reader.prevChapter')}
                 </button>
 
                 <div className="hidden sm:block">
@@ -1167,10 +1181,10 @@ export function ReaderPage() {
                     value={readerMode}
                     onChange={setReaderMode}
                     options={[
-                      { value: 'vertical', label: '条漫' },
-                      { value: 'single-ltr', label: '左→右' },
-                      { value: 'single-rtl', label: '日漫' },
-                      { value: 'double', label: '双页' },
+                      { value: 'vertical', label: t('reader.mode.vertical') },
+                      { value: 'single-ltr', label: t('reader.mode.singleLtr') },
+                      { value: 'single-rtl', label: t('reader.mode.singleRtl') },
+                      { value: 'double', label: t('reader.mode.double') },
                     ]}
                   />
                 </div>
@@ -1183,9 +1197,9 @@ export function ReaderPage() {
                       setBookmarksOpen(true);
                     }}
                     className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/12 text-[12.5px] cursor-pointer liquid-tactile sm:hidden"
-                    title="管理书签"
+                    title={t('reader.manageBookmarks')}
                   >
-                    <Bookmark className="w-3.5 h-3.5" /> 书签
+                    <Bookmark className="w-3.5 h-3.5" /> {t('reader.bookmarkShort')}
                   </button>
                   <button
                     type="button"
@@ -1193,7 +1207,7 @@ export function ReaderPage() {
                     onClick={() => nextEp && switchChapter(nextEp.id)}
                     className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-white/12 text-[13px] disabled:opacity-35 cursor-pointer liquid-tactile"
                   >
-                    下一话 <ChevronRight className="w-4 h-4" />
+                    {t('reader.nextChapter')} <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -1203,35 +1217,35 @@ export function ReaderPage() {
       </footer>
 
       {/* 阅读器设置 Sheet */}
-      <BottomSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="阅读器设置">
+      <BottomSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title={t('reader.settingsTitle')}>
         <div className="space-y-4">
-          <InsetGroup title="翻页与布局">
+          <InsetGroup title={t('reader.groupLayout')}>
             <InsetRow
-              label="阅读模式"
+              label={t('reader.readingMode')}
               right={
                 <SegmentedControl<ReaderMode>
                   value={readerMode}
                   onChange={setReaderMode}
                   options={[
-                    { value: 'vertical', label: '条漫' },
-                    { value: 'single-ltr', label: '单页' },
-                    { value: 'single-rtl', label: '日漫' },
-                    { value: 'double', label: '双页' },
+                    { value: 'vertical', label: t('reader.mode.vertical') },
+                    { value: 'single-ltr', label: t('reader.mode.singleShort') },
+                    { value: 'single-rtl', label: t('reader.mode.singleRtl') },
+                    { value: 'double', label: t('reader.mode.double') },
                   ]}
                 />
               }
             />
-            <InsetRow label="宽度自适应" right={<LiquidSwitch checked={fitWidth} onChange={setFitWidth} />} />
+            <InsetRow label={t('reader.fitWidth')} right={<LiquidSwitch checked={fitWidth} onChange={setFitWidth} />} />
             <InsetRow
-              label="双页日漫方向 (右→左)"
+              label={t('reader.doubleRtl')}
               right={<LiquidSwitch checked={doublePageRtl} onChange={setDoublePageRtl} />}
             />
             <InsetRow
-              label="双页封面单独成页"
+              label={t('reader.doubleCoverOffset')}
               right={<LiquidSwitch checked={doublePageCoverOffset} onChange={setDoublePageCoverOffset} />}
             />
             <InsetRow
-              label={`画面亮度 (${readerBrightness}%)`}
+              label={t('reader.brightness', { val: readerBrightness })}
               right={
                 <input
                   type="range"
@@ -1244,21 +1258,21 @@ export function ReaderPage() {
               }
             />
             <InsetRow
-              label="画布背景色"
+              label={t('reader.backdrop')}
               right={
                 <SegmentedControl<ReaderBackdropMode>
                   value={readerBg}
                   onChange={setReaderBg}
                   options={[
-                    { value: 'obsidian', label: '深海' },
-                    { value: 'black', label: '纯黑' },
-                    { value: 'paper', label: '暖纸' },
+                    { value: 'obsidian', label: t('reader.bg.obsidian') },
+                    { value: 'black', label: t('reader.bg.black') },
+                    { value: 'paper', label: t('reader.bg.paper') },
                   ]}
                 />
               }
             />
             <InsetRow
-              label={`缩放倍率 (${Math.round(zoomScale * 100)}%)`}
+              label={t('reader.zoomRatio', { val: Math.round(zoomScale * 100) })}
               right={
                 <div className="flex items-center gap-1.5">
                   <button
@@ -1275,7 +1289,7 @@ export function ReaderPage() {
                     className="px-2.5 h-8 rounded-full text-[12px] font-medium cursor-pointer"
                     style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
                   >
-                    重置
+                    {t('reader.reset')}
                   </button>
                   <button
                     type="button"
@@ -1289,7 +1303,7 @@ export function ReaderPage() {
               }
             />
             <InsetRow
-              label={`自动滚动/翻页速度 (${autoScrollSpeed})`}
+              label={t('reader.autoSpeed', { val: autoScrollSpeed })}
               right={
                 <input
                   type="range"
@@ -1302,15 +1316,19 @@ export function ReaderPage() {
               }
             />
             <InsetRow
-              label="查看本漫全部书签"
+              label={t('reader.viewAlbumBookmarks')}
               onClick={() => {
                 setSettingsOpen(false);
                 setBookmarksOpen(true);
               }}
-              right={<span className="text-[13px]" style={{ color: 'var(--liquid-accent)' }}>{bookmarksQuery.data?.length || 0} 条</span>}
+              right={
+                <span className="text-[13px]" style={{ color: 'var(--liquid-accent)' }}>
+                  {t('reader.itemsCount', { count: bookmarksQuery.data?.length || 0 })}
+                </span>
+              }
             />
             <InsetRow
-              label="条漫页间距 (px)"
+              label={t('reader.pageGap')}
               right={
                 <input
                   type="number"
@@ -1324,7 +1342,7 @@ export function ReaderPage() {
               }
             />
             <InsetRow
-              label="预加载张数"
+              label={t('reader.preloadPages')}
               isLast
               right={
                 <input
@@ -1343,10 +1361,10 @@ export function ReaderPage() {
       </BottomSheet>
 
       {/* 章节与页码缩略图 Sheet */}
-      <BottomSheet open={thumbsOpen} onClose={() => setThumbsOpen(false)} title="章节与页码">
+      <BottomSheet open={thumbsOpen} onClose={() => setThumbsOpen(false)} title={t('reader.thumbsSheetTitle')}>
         <div className="space-y-4">
           {chapters.length > 1 && (
-            <InsetGroup title="切换章节">
+            <InsetGroup title={t('reader.switchChapter')}>
               {chapters.map((c, idx) => (
                 <InsetRow
                   key={c.id}
@@ -1359,7 +1377,7 @@ export function ReaderPage() {
                   right={
                     c.id === photoId ? (
                       <span className="text-[12px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
-                        当前
+                        {t('reader.current')}
                       </span>
                     ) : undefined
                   }
@@ -1399,19 +1417,23 @@ export function ReaderPage() {
               className="w-full min-h-[38px] rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
               style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-ink)' }}
             >
-              加载更多缩略图（已显示 {thumbsVisibleCount} / {pages.length}）
+              {t('reader.loadMoreThumbs', { shown: thumbsVisibleCount, total: pages.length })}
             </button>
           )}
         </div>
       </BottomSheet>
 
       {/* 章节目录跳转 Sheet */}
-      <BottomSheet open={chaptersOpen} onClose={() => setChaptersOpen(false)} title={`章节目录 (${chapters.length})`}>
+      <BottomSheet
+        open={chaptersOpen}
+        onClose={() => setChaptersOpen(false)}
+        title={t('reader.chaptersSheetTitle', { count: chapters.length })}
+      >
         <div className="space-y-3.5">
           {chapters.length > 1 && (
             <div className="flex items-center justify-between">
               <span className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
-                点击章节直接跳转阅读
+                {t('reader.clickChapterHint')}
               </span>
               <button
                 type="button"
@@ -1422,7 +1444,7 @@ export function ReaderPage() {
                   border: '1px solid var(--liquid-separator)',
                 }}
               >
-                <ArrowUpDown className="w-3.5 h-3.5" /> {epReverse ? '倒序' : '正序'}
+                <ArrowUpDown className="w-3.5 h-3.5" /> {epReverse ? t('album.reverse') : t('album.forward')}
               </button>
             </div>
           )}
@@ -1444,7 +1466,7 @@ export function ReaderPage() {
                         className="px-2.5 py-0.5 rounded-full text-[11.5px] font-semibold"
                         style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                       >
-                        当前
+                        {t('reader.current')}
                       </span>
                     ) : (
                       <ChevronRight className="w-4 h-4 opacity-45" />
@@ -1458,7 +1480,11 @@ export function ReaderPage() {
       </BottomSheet>
 
       {/* 本漫书签 Sheet */}
-      <BottomSheet open={bookmarksOpen} onClose={() => setBookmarksOpen(false)} title={`本漫书签 (${bookmarksQuery.data?.length || 0})`}>
+      <BottomSheet
+        open={bookmarksOpen}
+        onClose={() => setBookmarksOpen(false)}
+        title={t('reader.bookmarksSheetTitle', { count: bookmarksQuery.data?.length || 0 })}
+      >
         <div className="space-y-3.5">
           <form
             onSubmit={(e) => {
@@ -1471,7 +1497,7 @@ export function ReaderPage() {
               type="text"
               value={bookmarkNote}
               onChange={(e) => setBookmarkNote(e.target.value)}
-              placeholder={`为第 ${currentIndex + 1} 页添加书签备注（可选）...`}
+              placeholder={t('reader.bookmarkPlaceholder', { page: currentIndex + 1 })}
               className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
               style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
             />
@@ -1480,7 +1506,7 @@ export function ReaderPage() {
               className="min-h-[40px] px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer liquid-tactile shrink-0"
               style={{ backgroundColor: 'var(--liquid-scene)' }}
             >
-              {currentBookmark ? '更新书签' : '保存书签'}
+              {currentBookmark ? t('reader.updateBookmark') : t('reader.saveBookmark')}
             </button>
           </form>
           {currentBookmark && (
@@ -1490,20 +1516,24 @@ export function ReaderPage() {
               className="w-full min-h-[38px] rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
               style={{ backgroundColor: 'rgba(197, 61, 67, 0.12)', color: 'var(--liquid-danger)' }}
             >
-              移除当前页 (第 {currentIndex + 1} 页) 书签
+              {t('reader.removeCurrentBookmark', { page: currentIndex + 1 })}
             </button>
           )}
           {(bookmarksQuery.data?.length || 0) === 0 ? (
             <div className="py-6 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
-              暂无书签
+              {t('reader.noBookmarks')}
             </div>
           ) : (
             <InsetGroup>
               {(bookmarksQuery.data || []).map((b, idx, arr) => (
                 <InsetRow
                   key={b.bookmark_id}
-                  label={`${b.chapter_title || `章节 ${b.photo_id}`} · 第 ${b.page_index + 1} 页`}
-                  sublabel={b.note ? `备注：${b.note} · ${new Date(b.updated_at).toLocaleString()}` : new Date(b.updated_at).toLocaleString()}
+                  label={`${b.chapter_title ? td(b.chapter_title) : t('album.chapterFallback', { id: b.photo_id })} · ${t('common.pageOnly', { page: b.page_index + 1 })}`}
+                  sublabel={
+                    b.note
+                      ? `${t('fav.notePrefix', { note: b.note })} · ${new Date(b.updated_at).toLocaleString()}`
+                      : new Date(b.updated_at).toLocaleString()
+                  }
                   isLast={idx === arr.length - 1}
                   onClick={() => {
                     setBookmarksOpen(false);
@@ -1522,9 +1552,9 @@ export function ReaderPage() {
                           await api.deleteBookmark(b.bookmark_id);
                           queryClient.invalidateQueries({ queryKey: ['bookmarks', albumId] });
                           queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
-                          showToast('已移除书签', 'success');
+                          showToast(t('reader.bookmarkRemovedToast'), 'success');
                         } catch (err) {
-                          showToast((err as Error).message || '移除失败', 'error');
+                          showToast((err as Error).message || t('reader.removeFailedToast'), 'error');
                         }
                       }}
                       className="p-2 cursor-pointer"
@@ -1541,15 +1571,15 @@ export function ReaderPage() {
       </BottomSheet>
 
       {/* 快捷键说明 Sheet */}
-      <BottomSheet open={helpOpen} onClose={() => setHelpOpen(false)} title="阅读器快捷键">
+      <BottomSheet open={helpOpen} onClose={() => setHelpOpen(false)} title={t('reader.helpTitle')}>
         <InsetGroup>
-          <InsetRow label="← / → / 空格" sublabel="上一页 / 下一页（日漫与 RTL 双页自动反向）" />
-          <InsetRow label="[ / ]" sublabel="切换上一话 / 下一话" />
-          <InsetRow label="P" sublabel="开启 / 暂停自动滚动或定时翻页" />
-          <InsetRow label="+ / - / 0 / 双击" sublabel="放大 / 缩小 / 还原画面比例（单页可拖拽平移）" />
-          <InsetRow label="B" sublabel="收藏或移除当前页书签" />
-          <InsetRow label="?" sublabel="打开 / 关闭快捷键说明" />
-          <InsetRow label="Esc" sublabel="还原缩放或退出阅读器" isLast />
+          <InsetRow label={t('reader.help.keys1')} sublabel={t('reader.help.desc1')} />
+          <InsetRow label={t('reader.help.keys2')} sublabel={t('reader.help.desc2')} />
+          <InsetRow label={t('reader.help.keys3')} sublabel={t('reader.help.desc3')} />
+          <InsetRow label={t('reader.help.keys4')} sublabel={t('reader.help.desc4')} />
+          <InsetRow label={t('reader.help.keys5')} sublabel={t('reader.help.desc5')} />
+          <InsetRow label={t('reader.help.keys6')} sublabel={t('reader.help.desc6')} />
+          <InsetRow label={t('reader.help.keys7')} sublabel={t('reader.help.desc7')} isLast />
         </InsetGroup>
       </BottomSheet>
     </div>

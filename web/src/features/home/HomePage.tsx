@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Clock, Flame, Search, Sparkles } from 'lucide-react';
 import { api, withPanelToken, type AlbumSummary } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
+import { useI18n } from '../../i18n/useI18n';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
@@ -43,6 +44,7 @@ function buildSectionUrl(sec: PromoteSectionItem): string | null {
 }
 
 function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
+  const { t } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
   const [canPrev, setCanPrev] = useState(false);
   const [canNext, setCanNext] = useState(false);
@@ -76,7 +78,7 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
       >
         {albums.map((album) => (
           <div key={album.album_id} className="w-[152px] sm:w-[176px] md:w-[188px] shrink-0 snap-start">
-            <ComicCard album={album} />
+            <ComicCard album={album} density="auto" />
           </div>
         ))}
       </div>
@@ -84,7 +86,7 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
       {canPrev && (
         <button
           type="button"
-          aria-label="向左滚动"
+          aria-label={t('home.scrollLeft')}
           onClick={() => scrollByStep(-1)}
           className="hidden sm:flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-75 md:opacity-0 md:group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
           style={{
@@ -99,7 +101,7 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
       {canNext && (
         <button
           type="button"
-          aria-label="向右滚动"
+          aria-label={t('home.scrollRight')}
           onClick={() => scrollByStep(1)}
           className="hidden sm:flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full text-white backdrop-blur-md cursor-pointer opacity-75 md:opacity-0 md:group-hover/strip:opacity-100 transition-opacity liquid-tactile liquid-focus-ring"
           style={{
@@ -116,6 +118,7 @@ function HorizontalAlbumStrip({ albums }: { albums: AlbumSummary[] }) {
 
 export function HomePage() {
   const navigate = useNavigate();
+  const { t, td } = useI18n();
   const queryClient = useQueryClient();
   const [keyword, setKeyword] = useState('');
   const [searchingId, setSearchingId] = useState(false);
@@ -227,21 +230,21 @@ export function HomePage() {
                   boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.36)',
                 }}
               >
-                DISCOVER · JMLIS
+                {t('home.badge')}
               </span>
               {featuredAlbum && (
                 <span className="text-[12px] text-white/70 truncate">
-                  当期精选：{featuredAlbum.title}
+                  {t('home.featuredPrefix', { title: td(featuredAlbum.title) })}
                 </span>
               )}
             </div>
 
             <div className="space-y-2">
               <h1 className="text-[32px] sm:text-[42px] font-medium tracking-[-0.035em] leading-[1.12]">
-                探索精选画廊
+                {t('home.title')}
               </h1>
               <p className="text-[14.5px] text-white/75 max-w-xl leading-relaxed">
-                在清晰、克制的阅读画布上浏览精选漫画与本地归档，悬浮玻璃控件随手势响应。
+                {t('home.subtitle')}
               </p>
             </div>
 
@@ -254,7 +257,7 @@ export function HomePage() {
                     type="search"
                     value={keyword}
                     onChange={(e) => setKeyword(e.target.value)}
-                    placeholder="搜索漫画标题、JM 车号、作者或标签..."
+                    placeholder={t('home.searchPlaceholder')}
                     className="flex-1 min-h-[42px] bg-transparent text-[14.5px] text-white placeholder:text-[#d5e0e0]/75 outline-none"
                   />
                   <button
@@ -266,7 +269,7 @@ export function HomePage() {
                       color: '#202929',
                     }}
                   >
-                    {searchingId ? '跳查中...' : '搜索'}
+                    {searchingId ? t('home.searching') : t('nav.search')}
                   </button>
                 </div>
               </LiquidGlass>
@@ -285,7 +288,7 @@ export function HomePage() {
                     boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.22), inset 0 1px 0 rgba(255,255,255,0.45)',
                   }}
                 >
-                  #{tag}
+                  #{td(tag)}
                 </button>
               ))}
             </div>
@@ -305,7 +308,7 @@ export function HomePage() {
                   className="min-h-[46px] px-5 py-2.5 rounded-full inline-flex items-center gap-2 text-[13.5px] font-semibold text-white cursor-pointer liquid-focus-ring"
                 >
                   <BookOpen className="w-4 h-4 text-[#C7E4E5]" />
-                  <span>继续第 {latestResume.page_index + 1} 页</span>
+                  <span>{t('home.resumePage', { page: latestResume.page_index + 1 })}</span>
                 </button>
               </LiquidGlass>
             )}
@@ -315,7 +318,7 @@ export function HomePage() {
                 onClick={() => navigate('/explore')}
                 className="min-h-[46px] px-5 py-2.5 rounded-full inline-flex items-center gap-2 text-[13.5px] font-semibold text-white cursor-pointer liquid-focus-ring"
               >
-                <span>排行与分类</span>
+                <span>{t('home.chartsAndGenres')}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </LiquidGlass>
@@ -329,7 +332,7 @@ export function HomePage() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Clock className="w-4.5 h-4.5" style={{ color: 'var(--liquid-accent)' }} />
-              <h2 className="text-[22px] font-semibold tracking-[-0.02em]">继续阅读</h2>
+              <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{t('home.continueReading')}</h2>
             </div>
             <button
               type="button"
@@ -337,7 +340,7 @@ export function HomePage() {
               className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer liquid-focus-ring rounded-full px-2 py-1"
               style={{ color: 'var(--liquid-accent)' }}
             >
-              全部记录 <ChevronRight className="w-4 h-4" />
+              {t('home.allHistory')} <ChevronRight className="w-4 h-4" />
             </button>
           </div>
           <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
@@ -375,11 +378,14 @@ export function HomePage() {
                   </div>
                   <div className="px-1 pb-0.5 space-y-1">
                     <div className="text-[13px] font-semibold line-clamp-1">
-                      {item.title || `JM${item.album_id}`}
+                      {item.title ? td(item.title) : `JM${item.album_id}`}
                     </div>
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-[11px] tabular-nums truncate" style={{ color: 'var(--liquid-muted)' }}>
-                        第 {item.page_index + 1} / {item.total_pages || '?'} 页
+                        {t('home.historyPageProgress', {
+                          page: item.page_index + 1,
+                          total: item.total_pages || '?',
+                        })}
                       </span>
                       <button
                         type="button"
@@ -390,7 +396,7 @@ export function HomePage() {
                         className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
                         style={{ backgroundColor: 'var(--liquid-scene)' }}
                       >
-                        续读
+                        {t('common.resume')}
                       </button>
                     </div>
                   </div>
@@ -407,7 +413,7 @@ export function HomePage() {
       {promoteError && (
         <div className="liquid-solid-card p-8 text-center space-y-3">
           <p className="text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-            推荐流加载失败：{(promoteError as Error).message}
+            {t('home.promoteLoadFailed', { msg: (promoteError as Error).message })}
           </p>
           <button
             type="button"
@@ -415,7 +421,7 @@ export function HomePage() {
             className="min-h-[42px] px-5 py-2 rounded-full text-[13.5px] font-semibold text-white cursor-pointer liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            重新加载
+            {t('common.reload')}
           </button>
         </div>
       )}
@@ -430,7 +436,7 @@ export function HomePage() {
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 <Sparkles className="w-4.5 h-4.5 shrink-0" style={{ color: 'var(--liquid-accent)' }} />
-                <h2 className="text-[22px] font-semibold tracking-[-0.02em] truncate">{sec.title}</h2>
+                <h2 className="text-[22px] font-semibold tracking-[-0.02em] truncate">{td(sec.title)}</h2>
               </div>
               {moreUrl ? (
                 <button
@@ -439,11 +445,11 @@ export function HomePage() {
                   className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer liquid-focus-ring rounded-full px-3 py-1.5 liquid-tactile shrink-0"
                   style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                 >
-                  查看更多 <ChevronRight className="w-4 h-4" />
+                  {t('common.viewMore')} <ChevronRight className="w-4 h-4" />
                 </button>
               ) : (
                 <span className="text-[12.5px] font-medium tabular-nums shrink-0" style={{ color: 'var(--liquid-muted)' }}>
-                  {secAlbums.length} 部作品
+                  {t('common.worksCount', { count: secAlbums.length })}
                 </span>
               )}
             </div>
@@ -461,15 +467,15 @@ export function HomePage() {
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 <Flame className="w-4.5 h-4.5 shrink-0" style={{ color: 'var(--liquid-accent)' }} />
-                <h2 className="text-[22px] font-semibold tracking-[-0.02em]">最新更新</h2>
+                <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{t('home.latestUpdates')}</h2>
               </div>
               <button
                 type="button"
-                onClick={() => navigate(`/section?kind=latest&title=${encodeURIComponent('最新更新')}`)}
+                onClick={() => navigate(`/section?kind=latest&title=${encodeURIComponent(t('home.latestUpdates'))}`)}
                 className="inline-flex items-center gap-1 text-[13px] font-semibold cursor-pointer liquid-focus-ring rounded-full px-3 py-1.5 liquid-tactile shrink-0"
                 style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
               >
-                查看更多 <ChevronRight className="w-4 h-4" />
+                {t('common.viewMore')} <ChevronRight className="w-4 h-4" />
               </button>
             </div>
             <HorizontalAlbumStrip albums={latestAlbums} />

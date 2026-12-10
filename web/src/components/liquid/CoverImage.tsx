@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, Eye, EyeOff, RotateCw } from 'lucide-react';
 import { withPanelToken } from '../../api/client';
+import { useI18n } from '../../i18n/useI18n';
 import { useAppStore } from '../../stores/useAppStore';
 
 export function CoverImage({
@@ -18,6 +19,7 @@ export function CoverImage({
   loading?: 'lazy' | 'eager';
   allowRetry?: boolean;
 }) {
+  const { t, td } = useI18n();
   const showCovers = useAppStore((s) => s.showCovers);
   const coverPrivacyMode = useAppStore((s) => s.coverPrivacyMode);
   const effectiveMode = coverPrivacyMode || (showCovers ? 'show' : 'hide');
@@ -42,7 +44,7 @@ export function CoverImage({
           }}
         >
           <EyeOff className="w-5 h-5 opacity-55" />
-          <span className="text-[11px] font-medium opacity-80">封面已隐藏</span>
+          <span className="text-[11px] font-medium opacity-80">{t('cover.hidden')}</span>
         </div>
       </div>
     );
@@ -80,7 +82,7 @@ export function CoverImage({
                 e.stopPropagation();
                 setTempReveal((v) => !v);
               }}
-              title={isBlurred ? '点击临时预览封面' : '恢复模糊'}
+              title={isBlurred ? t('cover.previewTitle') : t('cover.blurTitle')}
               className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-medium text-white backdrop-blur-md cursor-pointer"
               style={{
                 backgroundColor: 'rgba(15, 25, 32, 0.56)',
@@ -88,7 +90,7 @@ export function CoverImage({
               }}
             >
               {isBlurred ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-              <span>{isBlurred ? '预览' : '遮罩'}</span>
+              <span>{isBlurred ? t('cover.preview') : t('cover.mask')}</span>
             </button>
           )}
         </>
@@ -102,7 +104,7 @@ export function CoverImage({
         >
           <BookOpen className="w-6 h-6 opacity-50" />
           <span className="text-[11px] font-medium line-clamp-2 leading-snug">
-            {fallbackTitle || alt || '暂无封面'}
+            {td(fallbackTitle || alt) || t('cover.noCover')}
           </span>
           {allowRetry && src && (
             <button
@@ -120,7 +122,7 @@ export function CoverImage({
                 color: 'var(--liquid-accent)',
               }}
             >
-              <RotateCw className="w-3 h-3" /> 重试
+              <RotateCw className="w-3 h-3" /> {t('common.retry')}
             </button>
           )}
         </div>

@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -23,40 +24,9 @@ class ExploreScreen extends ConsumerStatefulWidget {
 }
 
 class _ExploreScreenState extends ConsumerState<ExploreScreen> {
-  static const _tabs = [
-    (value: 'ranking', label: '排行榜'),
-    (value: 'filter', label: '分类筛选'),
-    (value: 'week', label: '每周必看'),
-    (value: 'forum', label: '讨论区'),
-  ];
-
-  static const _rankTypes = [
-    (value: 'day', label: '日榜'),
-    (value: 'week', label: '周榜'),
-    (value: 'month', label: '月榜'),
-    (value: 'all', label: '总榜'),
-    (value: 'likes', label: '最多爱心'),
-    (value: 'latest', label: '最新'),
-  ];
-
-  static const _searchTypes = [
-    (id: 'all', label: '全部'),
-    (id: 'author', label: '作者'),
-    (id: 'tag', label: '标签'),
-    (id: 'work', label: '作品'),
-    (id: 'actor', label: '角色'),
-  ];
-
-  static const _timeRanges = [
-    (value: 'a', label: '全部'),
-    (value: 't', label: '今天'),
-    (value: 'w', label: '本周'),
-    (value: 'm', label: '本月'),
-  ];
-
   late final TextEditingController _searchCtrl;
   String _tab = 'ranking';
-  String _rankType = 'day';
+  String _rankType = 'latest';
   String _category = '0';
   String _subCategory = '';
   String _orderBy = 'mv';
@@ -258,43 +228,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     }
   }
 
-  Widget _buildPillChip({
-    required String label,
-    required bool active,
-    required VoidCallback onTap,
-    bool compact = false,
-  }) {
-    return LiquidSpringControl(
-      onTap: onTap,
-      child: Container(
-        alignment: Alignment.center,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 15),
-        decoration: BoxDecoration(
-          color: active ? LiquidTokens.scene(context) : LiquidTokens.solid(context),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: active ? LiquidTokens.scene(context) : LiquidTokens.separator(context),
-          ),
-        ),
-        child: Text(
-          label,
-          textHeightBehavior: const TextHeightBehavior(
-            applyHeightToFirstAscent: false,
-            applyHeightToLastDescent: false,
-          ),
-          style: TextStyle(
-            fontSize: compact ? 12 : 13,
-            height: 1.1,
-            fontWeight: FontWeight.w600,
-            color: active ? CupertinoColors.white : LiquidTokens.muted(context),
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     ref.listen<HybridState>(hybridControllerProvider, (prev, next) {
       if (prev != null && prev.activeMode != next.activeMode) {
         _loadCategoriesMeta();
@@ -303,30 +239,62 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     });
     final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final visibleItems = filterBlockedComics(_items, blockedTags);
     final webOnly = activeMode == ActiveMode.lanServer;
-    final crossCount = MediaQuery.of(context).size.width >= 680 ? 3 : 2;
+    final gridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
     final subCats = webOnly ? (_subCategoriesMap[_category] ?? const <SubCategoryOptionItem>[]) : const <SubCategoryOptionItem>[];
 
+    final tabs = [
+      (value: 'ranking', label: i18n.s.exploreTabRanking),
+      (value: 'filter', label: i18n.s.exploreTabFilter),
+      (value: 'week', label: i18n.s.exploreTabWeek),
+      (value: 'forum', label: i18n.s.exploreTabForum),
+    ];
+
+    final rankTypes = [
+      (value: 'latest', label: i18n.s.rankLatest),
+      (value: 'likes', label: i18n.s.rankLikes),
+      (value: 'day', label: i18n.s.rankDay),
+      (value: 'week', label: i18n.s.rankWeek),
+      (value: 'month', label: i18n.s.rankMonth),
+      (value: 'all', label: i18n.s.rankAll),
+    ];
+
+    final searchTypes = [
+      (id: 'all', label: i18n.s.searchTypeAll),
+      (id: 'author', label: i18n.s.searchTypeAuthor),
+      (id: 'tag', label: i18n.s.searchTypeTag),
+      (id: 'work', label: i18n.s.searchTypeWork),
+      (id: 'actor', label: i18n.s.searchTypeActor),
+    ];
+
+    final timeRanges = [
+      (value: 'a', label: i18n.s.timeAll),
+      (value: 't', label: i18n.s.timeToday),
+      (value: 'w', label: i18n.s.timeWeek),
+      (value: 'm', label: i18n.s.timeMonth),
+    ];
+
     final filterOrders = [
-      (value: 'mv', label: '最多观看'),
-      (value: 'tf', label: '最多点赞'),
-      (value: 'mr', label: '最新'),
-      (value: 'mp', label: '页数'),
+      (value: 'mv', label: i18n.s.orderMostViewed),
+      (value: 'tf', label: i18n.s.orderMostLiked),
+      (value: 'mr', label: i18n.s.orderLatest),
+      (value: 'mp', label: i18n.s.orderPages),
       if (webOnly) ...[
-        (value: 'tr', label: '评分'),
-        (value: 'md', label: '评论'),
+        (value: 'tr', label: i18n.s.orderRating),
+        (value: 'md', label: i18n.s.orderComments),
       ],
     ];
 
     final searchOrders = [
-      (value: 'mr', label: '最新'),
-      (value: 'mv', label: '观看'),
-      (value: 'tf', label: '点赞'),
-      (value: 'mp', label: '页数'),
+      (value: 'mr', label: i18n.s.orderLatest),
+      (value: 'mv', label: i18n.s.orderViewShort),
+      (value: 'tf', label: i18n.s.orderLikeShort),
+      (value: 'mp', label: i18n.s.orderPages),
       if (webOnly) ...[
-        (value: 'tr', label: '评分'),
-        (value: 'md', label: '评论'),
+        (value: 'tr', label: i18n.s.orderRating),
+        (value: 'md', label: i18n.s.orderComments),
       ],
     ];
 
@@ -336,7 +304,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
           CupertinoSliverNavigationBar(
-            largeTitle: const Text('排行与分类'),
+            largeTitle: Text(i18n.s.exploreTitle),
             backgroundColor: LiquidTokens.tintedGlassFill(context),
             border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
           ),
@@ -357,7 +325,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         Expanded(
                           child: CupertinoTextField.borderless(
                             controller: _searchCtrl,
-                            placeholder: '搜索漫画名、JM 车号、作者、标签...',
+                            placeholder: i18n.s.exploreSearchHint,
                             placeholderStyle: TextStyle(color: LiquidTokens.muted(context), fontSize: 14),
                             style: TextStyle(color: LiquidTokens.ink(context), fontSize: 14.5),
                             padding: const EdgeInsets.symmetric(vertical: 10),
@@ -402,7 +370,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
                                   Text(
-                                    '直达车号详情：JM$targetId',
+                                    i18n.fmt(i18n.s.directAlbumJumpTpl, {'id': targetId}),
                                     style: const TextStyle(
                                       color: CupertinoColors.white,
                                       fontSize: 13.5,
@@ -434,7 +402,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '未找到车号 JM$_missingAlbumId 对应的漫画，已为你展示关键词搜索结果。',
+                                i18n.fmt(i18n.s.missingAlbumBannerTpl, {'id': _missingAlbumId}),
                                 style: TextStyle(fontSize: 12.5, color: LiquidTokens.ink(context)),
                               ),
                             ),
@@ -444,62 +412,58 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                     ),
                   ],
                   if (_query.isNotEmpty) ...[
-                    SizedBox(
-                      height: 36,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _searchTypes.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) {
-                          final t = _searchTypes[i];
-                          return _buildPillChip(
-                            label: t.label,
-                            active: _searchType == t.id,
-                            onTap: () {
-                              setState(() => _searchType = t.id);
-                              _doSearch(_query, bypassDirectJump: true);
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 34,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          for (final o in searchOrders) ...[
-                            _buildPillChip(
-                              label: o.label,
-                              active: _searchOrderBy == o.value,
-                              compact: true,
-                              onTap: () {
-                                setState(() => _searchOrderBy = o.value);
-                                _doSearch(_query, bypassDirectJump: true);
-                              },
-                            ),
-                            const SizedBox(width: 7),
+                    LiquidGlassDock(
+                      rows: [
+                        LiquidSlidingRail<String>(
+                          value: _searchType,
+                          items: [
+                            for (final st in searchTypes) (value: st.id, label: st.label),
                           ],
-                          for (final tm in _timeRanges) ...[
-                            _buildPillChip(
-                              label: tm.label,
-                              active: _timeRange == tm.value,
-                              compact: true,
-                              onTap: () {
-                                setState(() => _timeRange = tm.value);
-                                _doSearch(_query, bypassDirectJump: true);
-                              },
+                          onChanged: (v) {
+                            setState(() => _searchType = v);
+                            _doSearch(_query, bypassDirectJump: true);
+                          },
+                        ),
+                        LiquidSoftTagScrollRow(
+                          children: [
+                            for (final o in searchOrders) ...[
+                              LiquidSoftTag(
+                                label: o.label,
+                                active: _searchOrderBy == o.value,
+                                compact: true,
+                                onTap: () {
+                                  setState(() => _searchOrderBy = o.value);
+                                  _doSearch(_query, bypassDirectJump: true);
+                                },
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            Container(
+                              width: 1,
+                              height: 14,
+                              margin: const EdgeInsets.symmetric(horizontal: 6),
+                              color: LiquidTokens.separator(context),
                             ),
-                            const SizedBox(width: 7),
+                            for (final tm in timeRanges) ...[
+                              LiquidSoftTag(
+                                label: tm.label,
+                                active: _timeRange == tm.value,
+                                compact: true,
+                                onTap: () {
+                                  setState(() => _timeRange = tm.value);
+                                  _doSearch(_query, bypassDirectJump: true);
+                                },
+                              ),
+                              const SizedBox(width: 4),
+                            ],
                           ],
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ] else ...[
-                    LiquidSegmentedPill<String>(
+                    LiquidEditorialTabBar<String>(
                       value: _tab,
-                      items: _tabs,
+                      items: tabs,
                       onChanged: (v) {
                         setState(() {
                           _tab = v;
@@ -508,154 +472,32 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         _loadActiveTab();
                       },
                     ),
-                    const SizedBox(height: 12),
+                    if (_tab != 'forum') const SizedBox(height: 12),
                     if (_tab == 'ranking') ...[
-                      SizedBox(
-                        height: 36,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _rankTypes.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (_, i) {
-                            final r = _rankTypes[i];
-                            return _buildPillChip(
-                              label: r.label,
-                              active: _rankType == r.value,
-                              onTap: () {
-                                setState(() {
-                                  _rankType = r.value;
-                                  _page = 1;
-                                });
-                                _loadActiveTab();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        height: 36,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _categories.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (_, i) {
-                            final c = _categories[i];
-                            return _buildPillChip(
-                              label: c.label,
-                              active: _category == c.value,
-                              onTap: () {
-                                setState(() {
-                                  _category = c.value;
-                                  _subCategory = '';
-                                  _page = 1;
-                                });
-                                _loadActiveTab();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                    ] else if (_tab == 'filter') ...[
-                      SizedBox(
-                        height: 34,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: filterOrders.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 7),
-                          itemBuilder: (_, i) {
-                            final o = filterOrders[i];
-                            return _buildPillChip(
-                              label: o.label,
-                              active: _orderBy == o.value,
-                              compact: true,
-                              onTap: () {
-                                setState(() {
-                                  _orderBy = o.value;
-                                  _page = 1;
-                                });
-                                _loadActiveTab();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 9),
-                      SizedBox(
-                        height: 34,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _timeRanges.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 7),
-                          itemBuilder: (_, i) {
-                            final tm = _timeRanges[i];
-                            return _buildPillChip(
-                              label: tm.label,
-                              active: _timeRange == tm.value,
-                              compact: true,
-                              onTap: () {
-                                setState(() {
-                                  _timeRange = tm.value;
-                                  _page = 1;
-                                });
-                                _loadActiveTab();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 9),
-                      SizedBox(
-                        height: 36,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _categories.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (_, i) {
-                            final c = _categories[i];
-                            return _buildPillChip(
-                              label: c.label,
-                              active: _category == c.value,
-                              onTap: () {
-                                setState(() {
-                                  _category = c.value;
-                                  _subCategory = '';
-                                  _page = 1;
-                                });
-                                _loadActiveTab();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                      if (subCats.isNotEmpty) ...[
-                        const SizedBox(height: 9),
-                        SizedBox(
-                          height: 32,
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
+                      LiquidGlassDock(
+                        rows: [
+                          LiquidSlidingRail<String>(
+                            value: _rankType,
+                            items: rankTypes,
+                            onChanged: (v) {
+                              setState(() {
+                                _rankType = v;
+                                _page = 1;
+                              });
+                              _loadActiveTab();
+                            },
+                          ),
+                          LiquidSoftTagScrollRow(
                             children: [
-                              _buildPillChip(
-                                label: '全部子分类',
-                                active: _subCategory.isEmpty,
-                                compact: true,
-                                onTap: () {
-                                  setState(() {
-                                    _subCategory = '';
-                                    _page = 1;
-                                  });
-                                  _loadActiveTab();
-                                },
-                              ),
-                              for (final sc in subCats) ...[
-                                const SizedBox(width: 7),
-                                _buildPillChip(
-                                  label: sc.name,
-                                  active: _subCategory == sc.slug,
-                                  compact: true,
+                              for (int i = 0; i < _categories.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 4),
+                                LiquidSoftTag(
+                                  label: i18n.categoryLabel(_categories[i].value, _categories[i].label),
+                                  active: _category == _categories[i].value,
                                   onTap: () {
                                     setState(() {
-                                      _subCategory = sc.slug;
+                                      _category = _categories[i].value;
+                                      _subCategory = '';
                                       _page = 1;
                                     });
                                     _loadActiveTab();
@@ -664,12 +506,101 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               ],
                             ],
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
+                    ] else if (_tab == 'filter') ...[
+                      LiquidGlassDock(
+                        rows: [
+                          LiquidSlidingRail<String>(
+                            value: _orderBy,
+                            items: filterOrders,
+                            onChanged: (v) {
+                              setState(() {
+                                _orderBy = v;
+                                _page = 1;
+                              });
+                              _loadActiveTab();
+                            },
+                          ),
+                          LiquidSoftTagScrollRow(
+                            children: [
+                              for (final tm in timeRanges) ...[
+                                LiquidSoftTag(
+                                  label: tm.label,
+                                  active: _timeRange == tm.value,
+                                  compact: true,
+                                  onTap: () {
+                                    setState(() {
+                                      _timeRange = tm.value;
+                                      _page = 1;
+                                    });
+                                    _loadActiveTab();
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                              ],
+                              Container(
+                                width: 1,
+                                height: 14,
+                                margin: const EdgeInsets.symmetric(horizontal: 6),
+                                color: LiquidTokens.separator(context),
+                              ),
+                              for (int i = 0; i < _categories.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 4),
+                                LiquidSoftTag(
+                                  label: i18n.categoryLabel(_categories[i].value, _categories[i].label),
+                                  active: _category == _categories[i].value,
+                                  onTap: () {
+                                    setState(() {
+                                      _category = _categories[i].value;
+                                      _subCategory = '';
+                                      _page = 1;
+                                    });
+                                    _loadActiveTab();
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (subCats.isNotEmpty)
+                            LiquidSoftTagScrollRow(
+                              height: 29,
+                              children: [
+                                LiquidSoftTag(
+                                  label: i18n.s.allSubCategories,
+                                  active: _subCategory.isEmpty,
+                                  compact: true,
+                                  onTap: () {
+                                    setState(() {
+                                      _subCategory = '';
+                                      _page = 1;
+                                    });
+                                    _loadActiveTab();
+                                  },
+                                ),
+                                for (final sc in subCats) ...[
+                                  const SizedBox(width: 4),
+                                  LiquidSoftTag(
+                                    label: i18n.subCategoryLabel(sc.slug, sc.name),
+                                    active: _subCategory == sc.slug,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _subCategory = sc.slug;
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                                ],
+                              ],
+                            ),
+                        ],
+                      ),
                       if (!webOnly) ...[
                         const SizedBox(height: 8),
                         Text(
-                          '直连模式使用 APP 接口；切换局域网模式可解锁二级子分类与评分/评论排序',
+                          i18n.s.directFilterTip,
                           style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
                         ),
                       ],
@@ -685,14 +616,16 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               value: _weekCatId.isNotEmpty
                                   ? _weekCatId
                                   : _weekMeta.categories.first.id,
-                              sheetTitle: '选择期数',
+                              sheetTitle: i18n.s.selectWeekIssue,
                               items: [
                                 for (final wc in _weekMeta.categories)
                                   (
                                     value: wc.id,
                                     label: wc.title.isNotEmpty
-                                        ? wc.title
-                                        : (wc.time.isNotEmpty ? wc.time : '第${wc.id}期'),
+                                        ? i18n.td(wc.title)
+                                        : (wc.time.isNotEmpty
+                                            ? i18n.td(wc.time)
+                                            : i18n.fmt(i18n.s.weekIssueTpl, {'id': wc.id})),
                                   ),
                               ],
                               onChanged: (id) {
@@ -703,45 +636,23 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             ),
                             if (_weekMeta.types.isNotEmpty) ...[
                               const SizedBox(height: 10),
-                              if (_weekMeta.types.length <= 4)
-                                LiquidSegmentedPill<String>(
-                                  value: _weekMeta.types.any((t) => t.id == _weekTypeId)
-                                      ? _weekTypeId
-                                      : _weekMeta.types.first.id,
-                                  items: [
-                                    for (final wt in _weekMeta.types)
-                                      (
-                                        value: wt.id,
-                                        label: wt.title.isNotEmpty ? wt.title : wt.id,
-                                      ),
-                                  ],
-                                  onChanged: (id) {
-                                    if (id == _weekTypeId) return;
-                                    setState(() => _weekTypeId = id);
-                                    _loadActiveTab();
-                                  },
-                                )
-                              else
-                                SizedBox(
-                                  height: 34,
-                                  child: ListView.separated(
-                                    scrollDirection: Axis.horizontal,
-                                    itemCount: _weekMeta.types.length,
-                                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                                    itemBuilder: (_, i) {
-                                      final wt = _weekMeta.types[i];
-                                      return _buildPillChip(
-                                        label: wt.title,
-                                        active: _weekTypeId == wt.id,
-                                        compact: true,
-                                        onTap: () {
-                                          setState(() => _weekTypeId = wt.id);
-                                          _loadActiveTab();
-                                        },
-                                      );
-                                    },
-                                  ),
-                                ),
+                              LiquidSlidingRail<String>(
+                                value: _weekMeta.types.any((t) => t.id == _weekTypeId)
+                                    ? _weekTypeId
+                                    : _weekMeta.types.first.id,
+                                items: [
+                                  for (final wt in _weekMeta.types)
+                                    (
+                                      value: wt.id,
+                                      label: wt.title.isNotEmpty ? i18n.td(wt.title) : wt.id,
+                                    ),
+                                ],
+                                onChanged: (id) {
+                                  if (id == _weekTypeId) return;
+                                  setState(() => _weekTypeId = id);
+                                  _loadActiveTab();
+                                },
+                              ),
                             ],
                           ],
                         ),
@@ -763,7 +674,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('加载失败：$_error', textAlign: TextAlign.center),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}), textAlign: TextAlign.center),
                       const SizedBox(height: 14),
                       LiquidSpringControl(
                         onTap: _loadActiveTab,
@@ -773,9 +684,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             color: LiquidTokens.scene(context),
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
-                            '重试',
-                            style: TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
+                          child: Text(
+                            i18n.s.retry,
+                            style: const TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
@@ -817,10 +728,10 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverGrid(
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: crossCount,
-                  mainAxisSpacing: 14,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 0.60,
+                  crossAxisCount: gridMetrics.crossAxisCount,
+                  mainAxisSpacing: gridMetrics.mainAxisSpacing,
+                  crossAxisSpacing: gridMetrics.crossAxisSpacing,
+                  childAspectRatio: gridMetrics.childAspectRatio,
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (ctx, idx) {

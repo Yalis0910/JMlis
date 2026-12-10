@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../explore/explore_screen.dart';
@@ -107,26 +108,27 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     }
   }
 
-  Future<String?> _pickCloudFolder(List<FavoriteFolder> folders, {String title = '选择云端收藏夹'}) {
+  Future<String?> _pickCloudFolder(List<FavoriteFolder> folders, {String? title}) {
+    final i18n = ref.read(appI18nProvider);
     return showCupertinoModalPopup<String>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: Text(title),
+        title: Text(title ?? i18n.s.chooseCloudFolder),
         actions: [
           CupertinoActionSheetAction(
             onPressed: () => Navigator.pop(ctx, '0'),
-            child: const Text('默认收藏夹 (全部)'),
+            child: Text(i18n.s.defaultCloudFolder),
           ),
           for (final f in folders)
             CupertinoActionSheetAction(
               onPressed: () => Navigator.pop(ctx, f.folderId),
-              child: Text(f.name),
+              child: Text(i18n.td(f.name)),
             ),
         ],
         cancelButton: CupertinoActionSheetAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx),
-          child: const Text('取消'),
+          child: Text(i18n.s.cancel),
         ),
       ),
     );
@@ -134,6 +136,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
 
   Future<void> _toggleFavorite() async {
     if (_favBusy) return;
+    final i18n = ref.read(appI18nProvider);
     final hybrid = ref.read(hybridControllerProvider);
     if (!hybrid.account.isLoggedIn) {
       final ok = await showAccountLoginSheet(context, ref);
@@ -151,21 +154,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           final action = await showCupertinoModalPopup<String>(
             context: context,
             builder: (ctx) => CupertinoActionSheet(
-              title: const Text('管理云端收藏'),
+              title: Text(i18n.s.manageCloudFav),
               actions: [
                 CupertinoActionSheetAction(
                   onPressed: () => Navigator.pop(ctx, 'move'),
-                  child: const Text('添加到其他云端文件夹'),
+                  child: Text(i18n.s.moveToOtherCloudFolder),
                 ),
                 CupertinoActionSheetAction(
                   isDestructiveAction: true,
                   onPressed: () => Navigator.pop(ctx, 'remove'),
-                  child: const Text('取消收藏'),
+                  child: Text(i18n.s.removeFav),
                 ),
               ],
               cancelButton: CupertinoActionSheetAction(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('关闭'),
+                child: Text(i18n.s.close),
               ),
             ),
           );
@@ -175,7 +178,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           }
           if (action == 'move') {
             if (!mounted) return;
-            final chosen = await _pickCloudFolder(favPage.folders, title: '选择目标云端文件夹');
+            final chosen = await _pickCloudFolder(favPage.folders, title: i18n.s.chooseTargetCloudFolder);
             if (chosen == null) {
               if (mounted) setState(() => _favBusy = false);
               return;
@@ -205,9 +208,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('收藏操作失败'),
+            title: Text(i18n.s.favOpFailed),
             content: Text('$e'.replaceFirst('Exception: ', '')),
-            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
           ),
         );
       }
@@ -217,17 +220,18 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<String?> _pickOfflineFolderForDownload() async {
+    final i18n = ref.read(appI18nProvider);
     final folders = ref.read(hybridControllerProvider).offlineFolders;
     if (folders.isEmpty) return '';
     return showCupertinoModalPopup<String>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: const Text('保存到哪个本地文件夹'),
-        message: const Text('可在「书架 → 本地书单 → 已下载漫画」随时调整'),
+        title: Text(i18n.s.chooseOfflineFolderTitle),
+        message: Text(i18n.s.chooseOfflineFolderHint),
         actions: [
           CupertinoActionSheetAction(
             onPressed: () => Navigator.pop(ctx, ''),
-            child: const Text('未分类（默认）'),
+            child: Text(i18n.s.uncategorizedDefault),
           ),
           for (final f in folders)
             CupertinoActionSheetAction(
@@ -238,7 +242,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         cancelButton: CupertinoActionSheetAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx),
-          child: const Text('取消'),
+          child: Text(i18n.s.cancel),
         ),
       ),
     );
@@ -246,6 +250,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
 
   Future<void> _enqueueOfflineDownload(ComicDetail d, List<ComicEpisode> targets) async {
     if (targets.isEmpty) return;
+    final i18n = ref.read(appI18nProvider);
     final folderId = await _pickOfflineFolderForDownload();
     if (folderId == null || !mounted) return;
     final ctrl = ref.read(hybridControllerProvider.notifier);
@@ -258,20 +263,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     showCupertinoDialog(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: Text(added > 0 ? '已加入下载队列' : '已在下载队列中'),
+        title: Text(added > 0 ? i18n.s.queuedTitle : i18n.s.alreadyQueuedTitle),
         content: Text(
           added > 0
-              ? '已将 $added 话加入手机离线下载队列，离开此页面仍会在后台持续下载。可在「书架 → 本地书单 → 已下载漫画」查看实时进度。'
-              : '所选章节正在队列或下载中，无需重复添加。',
+              ? i18n.fmt(i18n.s.queuedBodyTpl, {'count': added})
+              : i18n.s.alreadyQueuedBody,
         ),
         actions: [
-          CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
         ],
       ),
     );
   }
 
   Future<void> _triggerServerDownload(String downloadType) async {
+    final i18n = ref.read(appI18nProvider);
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       final taskId = await src.createServerDownload(widget.albumId, downloadType: downloadType);
@@ -279,10 +285,14 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('已创建下载任务'),
-            content: Text(taskId.isNotEmpty ? '服务端下载任务 #$taskId 已加入队列' : '服务端已开始下载'),
+            title: Text(i18n.s.serverDlCreated),
+            content: Text(
+              taskId.isNotEmpty
+                  ? i18n.fmt(i18n.s.serverDlCreatedBodyTpl, {'id': taskId})
+                  : i18n.s.serverDlStartedBody,
+            ),
             actions: [
-              CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+              CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
             ],
           ),
         );
@@ -292,10 +302,10 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('创建下载失败'),
+            title: Text(i18n.s.serverDlCreateFailed),
             content: Text('$e'.replaceFirst('Exception: ', '')),
             actions: [
-              CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx)),
+              CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
             ],
           ),
         );
@@ -304,6 +314,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<void> _openLocalShelfPicker(ComicDetail d) async {
+    final i18n = ref.read(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
     try {
       final results = await Future.wait([
@@ -323,17 +334,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               final name = await showCupertinoDialog<String>(
                 context: ctx,
                 builder: (dctx) => CupertinoAlertDialog(
-                  title: const Text('新建本地书单'),
+                  title: Text(i18n.s.newShelfTitle),
                   content: Padding(
                     padding: const EdgeInsets.only(top: 10),
-                    child: CupertinoTextField(controller: textCtrl, placeholder: '输入书单名称'),
+                    child: CupertinoTextField(controller: textCtrl, placeholder: i18n.s.enterShelfName),
                   ),
                   actions: [
-                    CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(dctx)),
+                    CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(dctx)),
                     CupertinoDialogAction(
                       isDefaultAction: true,
                       onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
-                      child: const Text('创建并加入'),
+                      child: Text(i18n.s.createAndJoin),
                     ),
                   ],
                 ),
@@ -362,17 +373,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   actions: [
                     CupertinoActionSheetAction(
                       onPressed: () => Navigator.pop(actx, 'rename'),
-                      child: const Text('重命名文件夹'),
+                      child: Text(i18n.s.renameFolder),
                     ),
                     CupertinoActionSheetAction(
                       isDestructiveAction: true,
                       onPressed: () => Navigator.pop(actx, 'delete'),
-                      child: const Text('删除文件夹'),
+                      child: Text(i18n.s.deleteFolder),
                     ),
                   ],
                   cancelButton: CupertinoActionSheetAction(
                     onPressed: () => Navigator.pop(actx),
-                    child: const Text('取消'),
+                    child: Text(i18n.s.cancel),
                   ),
                 ),
               );
@@ -381,17 +392,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 final nextName = await showCupertinoDialog<String>(
                   context: ctx,
                   builder: (dctx) => CupertinoAlertDialog(
-                    title: const Text('重命名本地书单'),
+                    title: Text(i18n.s.renameShelfTitle),
                     content: Padding(
                       padding: const EdgeInsets.only(top: 10),
-                      child: CupertinoTextField(controller: textCtrl, placeholder: '输入新名称'),
+                      child: CupertinoTextField(controller: textCtrl, placeholder: i18n.s.enterNewName),
                     ),
                     actions: [
-                      CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(dctx)),
+                      CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(dctx)),
                       CupertinoDialogAction(
                         isDefaultAction: true,
                         onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
-                        child: const Text('保存'),
+                        child: Text(i18n.s.save),
                       ),
                     ],
                   ),
@@ -426,11 +437,11 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text('加入本地书单', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                            Text(i18n.s.addToLocalShelf, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                             CupertinoButton(
                               padding: EdgeInsets.zero,
                               onPressed: createAndAdd,
-                              child: const Text('+ 新建'),
+                              child: Text(i18n.s.newPlus),
                             ),
                           ],
                         ),
@@ -439,7 +450,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                           child: shelves.isEmpty
                               ? Center(
                                   child: Text(
-                                    '暂无本地书单，点击右上角「+ 新建」',
+                                    i18n.s.noShelvesHint,
                                     style: TextStyle(color: LiquidTokens.muted(ctx)),
                                   ),
                                 )
@@ -453,7 +464,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       final active = joined.contains(s.shelfId);
                                       return CupertinoListTile(
                                         title: Text(s.name),
-                                        subtitle: Text('${s.itemCount} 部作品'),
+                                        subtitle: Text(i18n.fmt(i18n.s.worksCountTpl, {'count': s.itemCount})),
                                         trailing: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
@@ -510,9 +521,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('读取书单失败'),
+            title: Text(i18n.s.readShelvesFailed),
             content: Text('$e'.replaceFirst('Exception: ', '')),
-            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
           ),
         );
       }
@@ -520,6 +531,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<void> _openChapterCachePicker(ComicDetail d) async {
+    final i18n = ref.read(appI18nProvider);
     final picked = await showCupertinoModalPopup<ComicEpisode>(
       context: context,
       builder: (ctx) => ClipRRect(
@@ -546,7 +558,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Text('选择要离线缓存的章节', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                  Text(i18n.s.selectCacheChapterTitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 12),
                   Expanded(
                     child: LiquidSolidCard(
@@ -559,7 +571,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                           final ep = d.episodes[idx];
                           return CupertinoListTile(
                             title: Text(
-                              '第 ${ep.index} 话 ${ep.name}'.trim(),
+                              i18n.fmt(i18n.s.chapterLabelTpl, {'index': ep.index, 'name': i18n.td(ep.name)}).trim(),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -583,6 +595,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<void> _openDownloadSheet(ComicDetail d) async {
+    final i18n = ref.read(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
     final src = ctrl.activeSource;
     final hasEpisodes = d.episodes.isNotEmpty;
@@ -598,17 +611,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         .toList();
 
     final statusSummary = activeTasks.isNotEmpty
-        ? '当前有 ${activeTasks.length} 个章节正在后台下载（可在「书架 → 本地书单 → 已下载漫画」查看明细）'
+        ? i18n.fmt(i18n.s.dlStatusActiveTpl, {'count': activeTasks.length})
         : pausedOrFailed.isNotEmpty
-            ? '当前有 ${pausedOrFailed.length} 个章节已暂停或待重试'
+            ? i18n.fmt(i18n.s.dlStatusPausedTpl, {'count': pausedOrFailed.length})
             : (supportsServer
-                ? '可下载到手机离线阅读，或创建局域网电脑端下载任务'
-                : '将解密后的漫画章节下载到手机本地，支持后台队列与断网阅读');
+                ? i18n.s.dlStatusWithServer
+                : i18n.s.dlStatusDirect);
 
     await showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: const Text('下载漫画'),
+        title: Text(i18n.s.dlComicTitle),
         message: Text(statusSummary),
         actions: [
           if (activeTasks.isNotEmpty)
@@ -619,7 +632,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   await ctrl.pauseOfflineTask(t.taskId);
                 }
               },
-              child: const Text('暂停当前手机下载'),
+              child: Text(i18n.s.pausePhoneDl),
             ),
           if (pausedOrFailed.isNotEmpty)
             CupertinoActionSheetAction(
@@ -629,7 +642,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   await ctrl.resumeOfflineTask(t.taskId);
                 }
               },
-              child: Text('继续 / 重试手机下载 (${pausedOrFailed.length} 话)'),
+              child: Text(i18n.fmt(i18n.s.resumePhoneDlTpl, {'count': pausedOrFailed.length})),
             ),
           if (tasks.isNotEmpty)
             CupertinoActionSheetAction(
@@ -640,7 +653,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   await ctrl.cancelOfflineTask(t.taskId);
                 }
               },
-              child: const Text('取消本作未完成的下载任务'),
+              child: Text(i18n.s.cancelIncompleteDl),
             ),
           if (hasEpisodes && d.episodes.length == 1)
             CupertinoActionSheetAction(
@@ -648,7 +661,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 Navigator.pop(ctx);
                 _enqueueOfflineDownload(d, [d.episodes.first]);
               },
-              child: const Text('下载到手机（离线阅读）'),
+              child: Text(i18n.s.downloadToPhone),
             ),
           if (hasEpisodes && d.episodes.length > 1) ...[
             CupertinoActionSheetAction(
@@ -656,21 +669,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 Navigator.pop(ctx);
                 _enqueueOfflineDownload(d, [d.episodes.first]);
               },
-              child: Text('下载第 ${d.episodes.first.index} 话到手机'),
+              child: Text(i18n.fmt(i18n.s.downloadFirstChTpl, {'index': d.episodes.first.index})),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _openChapterCachePicker(d);
               },
-              child: const Text('选择章节下载到手机'),
+              child: Text(i18n.s.selectChaptersToPhone),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _enqueueOfflineDownload(d, d.episodes);
               },
-              child: Text('下载全部到手机 (${d.episodes.length} 话)'),
+              child: Text(i18n.fmt(i18n.s.downloadAllToPhoneTpl, {'count': d.episodes.length})),
             ),
           ],
           if (supportsServer) ...[
@@ -679,49 +692,50 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 Navigator.pop(ctx);
                 _triggerServerDownload('folder');
               },
-              child: const Text('下载到电脑服务端 · 图片文件夹'),
+              child: Text(i18n.s.dlServerFolder),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _triggerServerDownload('zip');
               },
-              child: const Text('下载到电脑服务端 · ZIP 压缩包'),
+              child: Text(i18n.s.dlServerZip),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _triggerServerDownload('pdf');
               },
-              child: const Text('下载到电脑服务端 · PDF 文档'),
+              child: Text(i18n.s.dlServerPdf),
             ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
                 _triggerServerDownload('long_img');
               },
-              child: const Text('下载到电脑服务端 · 长图 PNG'),
+              child: Text(i18n.s.dlServerLongImg),
             ),
           ],
         ],
         cancelButton: CupertinoActionSheetAction(
           isDestructiveAction: true,
           onPressed: () => Navigator.pop(ctx),
-          child: const Text('取消'),
+          child: Text(i18n.s.cancel),
         ),
       ),
     );
   }
 
   Future<void> _openPostComment({CommentItemModel? replyTo}) async {
+    final i18n = ref.read(appI18nProvider);
     final src = ref.read(hybridControllerProvider.notifier).activeSource;
     if (!src.supportsPostingComments) {
       showCupertinoDialog(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
-          title: const Text('暂不支持直连发表评论'),
-          content: const Text('当前处于直连模式，仅支持浏览评论。如需发表评论或回复请切换至局域网服务端模式。'),
-          actions: [CupertinoDialogAction(child: const Text('知道了'), onPressed: () => Navigator.pop(ctx))],
+          title: Text(i18n.s.directCommentUnsupported),
+          content: Text(i18n.s.directCommentUnsupportedMsg),
+          actions: [CupertinoDialogAction(child: Text(i18n.s.gotIt), onPressed: () => Navigator.pop(ctx))],
         ),
       );
       return;
@@ -733,7 +747,13 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => CupertinoAlertDialog(
-          title: Text(replyTo != null ? '回复 @${replyTo.username.isEmpty ? "匿名读者" : replyTo.username}' : '发表评论'),
+          title: Text(
+            replyTo != null
+                ? i18n.fmt(i18n.s.replyToTpl, {
+                    'name': replyTo.username.isEmpty ? i18n.s.anonymousReader : i18n.td(replyTo.username),
+                  })
+                : i18n.s.postCommentTitle,
+          ),
           content: Padding(
             padding: const EdgeInsets.only(top: 10),
             child: Column(
@@ -741,14 +761,14 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               children: [
                 CupertinoTextField(
                   controller: ctrl,
-                  placeholder: '写下你的评论（需服务端已登录 JM 账号）',
+                  placeholder: i18n.s.commentPlaceholder,
                   maxLines: 3,
                 ),
                 const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('包含剧透', style: TextStyle(fontSize: 13)),
+                    Text(i18n.s.containsSpoiler, style: const TextStyle(fontSize: 13)),
                     CupertinoSwitch(
                       value: spoiler,
                       onChanged: (v) => setDialogState(() => spoiler = v),
@@ -759,10 +779,10 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             ),
           ),
           actions: [
-            CupertinoDialogAction(child: const Text('取消'), onPressed: () => Navigator.pop(ctx, false)),
+            CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(ctx, false)),
             CupertinoDialogAction(
               isDefaultAction: true,
-              child: const Text('发送'),
+              child: Text(i18n.s.send),
               onPressed: () async {
                 final txt = ctrl.text.trim();
                 if (txt.isEmpty) return;
@@ -787,6 +807,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
 
   Future<void> _toggleTrack(ComicDetail d) async {
     if (_trackBusy) return;
+    final i18n = ref.read(appI18nProvider);
     setState(() => _trackBusy = true);
     try {
       await ref.read(hybridControllerProvider.notifier).toggleTracked(d);
@@ -795,9 +816,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('追漫操作失败'),
+            title: Text(i18n.s.trackOpFailed),
             content: Text('$e'.replaceFirst('Exception: ', '')),
-            actions: [CupertinoDialogAction(child: const Text('好'), onPressed: () => Navigator.pop(ctx))],
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
           ),
         );
       }
@@ -807,6 +828,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Widget _buildHeroBanner(BuildContext context, ComicDetail d, bool showCovers, bool isTracked) {
+    final i18n = ref.watch(appI18nProvider);
     return ClipRRect(
       borderRadius: BorderRadius.circular(28),
       child: Stack(
@@ -851,19 +873,19 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   children: [
                     LiquidSpringControl(
                       onTap: () => Navigator.of(context).pop(),
-                      child: const LiquidGlassSurface(
+                      child: LiquidGlassSurface(
                         variant: LiquidGlassVariant.clear,
                         onDarkScene: true,
                         borderRadius: 999,
-                        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(CupertinoIcons.back, size: 16, color: CupertinoColors.white),
-                            SizedBox(width: 4),
+                            const Icon(CupertinoIcons.back, size: 16, color: CupertinoColors.white),
+                            const SizedBox(width: 4),
                             Text(
-                              '返回',
-                              style: TextStyle(
+                              i18n.s.back,
+                              style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
                                 color: CupertinoColors.white,
@@ -890,7 +912,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              isTracked ? '追漫中' : '追漫',
+                              isTracked ? i18n.s.tracking : i18n.s.track,
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -952,7 +974,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            d.title,
+                            i18n.td(d.title),
                             style: const TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w600,
@@ -963,10 +985,11 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                           const SizedBox(height: 6),
                           Text(
                             [
-                              '${d.views} 阅读',
-                              '${d.likes} 喜欢',
-                              if (d.pageCount > 0) '${d.pageCount} 页',
-                              if (d.pubDate.isNotEmpty && d.pubDate != '0') '发布 ${d.pubDate}',
+                              i18n.fmt(i18n.s.viewsCountTpl, {'count': d.views}),
+                              i18n.fmt(i18n.s.likesCountTpl, {'count': d.likes}),
+                              if (d.pageCount > 0) i18n.fmt(i18n.s.pagesUnitTpl, {'count': d.pageCount}),
+                              if (d.pubDate.isNotEmpty && d.pubDate != '0')
+                                i18n.fmt(i18n.s.pubDateTpl, {'date': d.pubDate}),
                             ].join(' · '),
                             style: TextStyle(
                               fontSize: 12,
@@ -996,7 +1019,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        '作者: $a',
+                                        i18n.fmt(i18n.s.authorBadgeTpl, {'author': i18n.td(a)}),
                                         style: const TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -1022,7 +1045,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        '原作: $w',
+                                        i18n.fmt(i18n.s.workBadgeTpl, {'work': i18n.td(w)}),
                                         style: const TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -1048,7 +1071,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        '角色: $act',
+                                        i18n.fmt(i18n.s.actorBadgeTpl, {'actor': i18n.td(act)}),
                                         style: const TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -1074,6 +1097,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   List<Widget> _buildIntroSlivers(BuildContext context, ComicDetail d) {
+    final i18n = ref.watch(appI18nProvider);
     return [
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1103,7 +1127,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               borderRadius: BorderRadius.circular(999),
                               border: Border.all(color: LiquidTokens.separator(context)),
                             ),
-                            child: Text('#$t', style: const TextStyle(fontSize: 12)),
+                            child: Text('#${i18n.td(t)}', style: const TextStyle(fontSize: 12)),
                           ),
                         ),
                       )
@@ -1116,10 +1140,10 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('作品简介', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    Text(i18n.s.introTitle, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 8),
                     Text(
-                      d.description.isNotEmpty ? d.description : '暂无简介',
+                      d.description.isNotEmpty ? i18n.td(d.description) : i18n.s.noIntro,
                       style: TextStyle(
                         fontSize: 13.5,
                         height: 1.55,
@@ -1129,10 +1153,14 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                     Builder(
                       builder: (ctx) {
                         final introMeta = <String>[
-                          if (d.episodes.length == 1 && d.pageCount > 0) '单章节 (${d.pageCount}P)',
-                          if (d.episodes.length > 1 && d.pageCount > 0) '共 ${d.episodes.length} 话 · ${d.pageCount}P',
-                          if (d.pubDate.isNotEmpty && d.pubDate != '0') '发布时间：${d.pubDate}',
-                          if (d.updateDate.isNotEmpty && d.updateDate != '0') '更新时间：${d.updateDate}',
+                          if (d.episodes.length == 1 && d.pageCount > 0)
+                            i18n.fmt(i18n.s.singleChapterMetaTpl, {'pages': d.pageCount}),
+                          if (d.episodes.length > 1 && d.pageCount > 0)
+                            i18n.fmt(i18n.s.multiChapterMetaTpl, {'chapters': d.episodes.length, 'pages': d.pageCount}),
+                          if (d.pubDate.isNotEmpty && d.pubDate != '0')
+                            i18n.fmt(i18n.s.pubTimeTpl, {'date': d.pubDate}),
+                          if (d.updateDate.isNotEmpty && d.updateDate != '0')
+                            i18n.fmt(i18n.s.updateTimeTpl, {'date': d.updateDate}),
                         ];
                         if (introMeta.isEmpty) return const SizedBox.shrink();
                         return Column(
@@ -1158,7 +1186,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 if (visibleRelated.isEmpty) return const <Widget>[];
                 return [
                   const SizedBox(height: 22),
-                  const Text('相关推荐', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  Text(i18n.s.relatedComics, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 12),
                   SizedBox(
                     height: 228,
@@ -1196,6 +1224,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     Set<String> cachedPhotoIds,
     Map<String, OfflineDownloadTask> taskByPhotoId,
   ) {
+    final i18n = ref.watch(appI18nProvider);
     const previewLimit = 20;
     final hasMore = episodes.length > previewLimit;
     final visibleCount = (!hasMore || _showAllChapters) ? episodes.length : previewLimit;
@@ -1211,8 +1240,8 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               children: [
                 Text(
                   d.episodes.length == 1 && d.pageCount > 0
-                      ? '共 1 话 (${d.pageCount}P)'
-                      : '共 ${d.episodes.length} 话',
+                      ? i18n.fmt(i18n.s.singleChapterCountTpl, {'pages': d.pageCount})
+                      : i18n.fmt(i18n.s.totalChaptersTpl, {'count': d.episodes.length}),
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
                 Row(
@@ -1229,7 +1258,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
-                              '查看全部',
+                              i18n.s.viewAll,
                               style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
@@ -1249,7 +1278,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                           border: Border.all(color: LiquidTokens.separator(context)),
                         ),
                         child: Text(
-                          _epReverse ? '倒序' : '正序',
+                          _epReverse ? i18n.s.reverseOrder : i18n.s.forwardOrder,
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
@@ -1272,7 +1301,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             child: LiquidSolidCard(
               padding: const EdgeInsets.all(20),
               child: Center(
-                child: Text('暂无章节', style: TextStyle(color: LiquidTokens.muted(context))),
+                child: Text(i18n.s.noChapters, style: TextStyle(color: LiquidTokens.muted(context))),
               ),
             ),
           ),
@@ -1292,15 +1321,16 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               String? statusBadge;
               if (epTask != null && epTask.status.isIncomplete) {
                 statusBadge = switch (epTask.status) {
-                  OfflineTaskStatus.running =>
-                    epTask.totalPages > 0 ? '${epTask.completedPages}/${epTask.totalPages}页' : '下载中',
-                  OfflineTaskStatus.queued => '排队中',
-                  OfflineTaskStatus.paused => '已暂停',
-                  OfflineTaskStatus.failed => '失败',
+                  OfflineTaskStatus.running => epTask.totalPages > 0
+                      ? i18n.fmt(i18n.s.pagesProgressTpl, {'done': epTask.completedPages, 'total': epTask.totalPages})
+                      : i18n.s.downloading,
+                  OfflineTaskStatus.queued => i18n.s.queued,
+                  OfflineTaskStatus.paused => i18n.s.paused,
+                  OfflineTaskStatus.failed => i18n.s.failed,
                   _ => null,
                 };
               } else if (isCached) {
-                statusBadge = '已离线';
+                statusBadge = i18n.s.offlineCached;
               }
               return Container(
                 decoration: BoxDecoration(
@@ -1318,7 +1348,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 ),
                 child: CupertinoListTile(
                   title: Text(
-                    '第 ${ep.index} 话 ${ep.name}'.trim(),
+                    i18n.fmt(i18n.s.chapterLabelTpl, {'index': ep.index, 'name': i18n.td(ep.name)}).trim(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1328,7 +1358,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   ),
                   subtitle: d.episodes.length == 1 && d.pageCount > 0
                       ? Text(
-                          '单章节 · 共 ${d.pageCount}P',
+                          i18n.fmt(i18n.s.singleChapterPageMetaTpl, {'pages': d.pageCount}),
                           style: TextStyle(
                             fontSize: 12,
                             color: LiquidTokens.muted(ctx),
@@ -1365,7 +1395,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                         Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: Text(
-                            '上次阅读',
+                            i18n.s.lastRead,
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
@@ -1406,7 +1436,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   ),
                 ),
                 child: Text(
-                  _showAllChapters ? '收起部分章节' : '查看全部 (${d.episodes.length} 话)',
+                  _showAllChapters
+                      ? i18n.s.collapseChapters
+                      : i18n.fmt(i18n.s.viewAllChaptersTpl, {'count': d.episodes.length}),
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -1421,6 +1453,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   List<Widget> _buildCommentsSlivers(BuildContext context, ComicDetail d) {
+    final i18n = ref.watch(appI18nProvider);
     return [
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1431,7 +1464,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '全部评论 (${d.commentCount})',
+                  i18n.fmt(i18n.s.allCommentsTpl, {'count': d.commentCount}),
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
                 GestureDetector(
@@ -1443,7 +1476,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      '写评论',
+                      i18n.s.writeComment,
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -1471,7 +1504,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             child: LiquidSolidCard(
               padding: const EdgeInsets.all(20),
               child: Center(
-                child: Text('暂无评论', style: TextStyle(color: LiquidTokens.muted(context))),
+                child: Text(i18n.s.noComments, style: TextStyle(color: LiquidTokens.muted(context))),
               ),
             ),
           ),
@@ -1500,6 +1533,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     final d = _detail;
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
@@ -1535,7 +1569,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
       for (final ch in (offlineGroup?.chapters ?? const <OfflineChapterMeta>[])) ch.photoId,
     };
 
-    String downloadButtonLabel = '下载';
+    String downloadButtonLabel = i18n.s.downloadBtn;
     if (activeAlbumTasks.isNotEmpty) {
       if (activeAlbumTasks.length > 1) {
         final completedInBatch = albumTasks
@@ -1544,16 +1578,19 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         final totalInBatch = completedInBatch + activeAlbumTasks.length;
         downloadButtonLabel = runningTask != null && runningTask.totalPages > 0
             ? '${runningTask.completedPages}/${runningTask.totalPages}'
-            : '$completedInBatch/$totalInBatch话';
+            : i18n.fmt(i18n.s.chaptersDoneBatchTpl, {'done': completedInBatch, 'total': totalInBatch});
       } else if (runningTask != null && runningTask.totalPages > 0) {
-        downloadButtonLabel = '${runningTask.completedPages}/${runningTask.totalPages}页';
+        downloadButtonLabel = i18n.fmt(i18n.s.pagesProgressTpl, {
+          'done': runningTask.completedPages,
+          'total': runningTask.totalPages,
+        });
       } else {
-        downloadButtonLabel = '队列中';
+        downloadButtonLabel = i18n.s.queued;
       }
     } else if (hasPausedOrFailed) {
-      downloadButtonLabel = '已暂停';
+      downloadButtonLabel = i18n.s.paused;
     } else if (cachedPhotoIds.isNotEmpty) {
-      downloadButtonLabel = '已离线';
+      downloadButtonLabel = i18n.s.offlineCached;
     }
 
     HistoryRecord? historyMatch;
@@ -1577,9 +1614,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('加载失败${_error != null ? ": $_error" : ""}'),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error ?? ''})),
                       const SizedBox(height: 12),
-                      CupertinoButton.filled(onPressed: _load, child: const Text('重试')),
+                      CupertinoButton.filled(onPressed: _load, child: Text(i18n.s.retry)),
                     ],
                   ),
                 )
@@ -1604,9 +1641,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                 LiquidSegmentedPill<_DetailTab>(
                                   value: _activeTab,
                                   items: [
-                                    (value: _DetailTab.intro, label: '介绍'),
-                                    (value: _DetailTab.chapters, label: '目录 (${d.episodes.length})'),
-                                    (value: _DetailTab.comments, label: '评论 (${d.commentCount})'),
+                                    (value: _DetailTab.intro, label: i18n.s.tabIntro),
+                                    (value: _DetailTab.chapters, label: i18n.fmt(i18n.s.tabChaptersTpl, {'count': d.episodes.length})),
+                                    (value: _DetailTab.comments, label: i18n.fmt(i18n.s.tabCommentsTpl, {'count': d.commentCount})),
                                   ],
                                   onChanged: (t) => setState(() => _activeTab = t),
                                 ),
@@ -1673,10 +1710,10 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         Flexible(
                                           child: Text(
                                             historyMatch != null
-                                                ? '继续阅读 (第${historyMatch.pageIndex + 1}页)'
+                                                ? i18n.fmt(i18n.s.continueReadingPageTpl, {'page': historyMatch.pageIndex + 1})
                                                 : (d.episodes.length == 1 && d.pageCount > 0
-                                                    ? '开始阅读 (${d.pageCount}P)'
-                                                    : '开始阅读'),
+                                                    ? i18n.fmt(i18n.s.startReadingPagesTpl, {'pages': d.pageCount})
+                                                    : i18n.s.startReading),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
@@ -1715,7 +1752,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                     ),
                                     const SizedBox(width: 5),
                                     Text(
-                                      _isFavorite ? '已收藏' : '收藏',
+                                      _isFavorite ? i18n.s.favorited : i18n.s.favorite,
                                       style: TextStyle(
                                         color: _isFavorite
                                             ? CupertinoColors.systemRed

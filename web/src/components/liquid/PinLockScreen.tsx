@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Lock } from 'lucide-react';
 import { api, setPanelToken } from '../../api/client';
+import { useI18n } from '../../i18n/useI18n';
 import { useAppStore } from '../../stores/useAppStore';
 import { LiquidGlass } from './LiquidGlass';
 
 export function PinLockScreen({ onUnlocked }: { onUnlocked: () => void }) {
+  const { t } = useI18n();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -21,7 +23,7 @@ export function PinLockScreen({ onUnlocked }: { onUnlocked: () => void }) {
       setPinRequired(false);
       onUnlocked();
     } catch (err: any) {
-      setError(err.message || 'PIN 错误');
+      setError(err.message || t('pin.wrongPin'));
     } finally {
       setLoading(false);
     }
@@ -38,9 +40,9 @@ export function PinLockScreen({ onUnlocked }: { onUnlocked: () => void }) {
             <Lock className="w-5 h-5" />
           </div>
           <div className="text-center">
-            <h2 className="text-[20px] font-semibold tracking-tight">局域网访问锁定</h2>
+            <h2 className="text-[20px] font-semibold tracking-tight">{t('pin.title')}</h2>
             <p className="text-[13px] mt-1" style={{ color: 'var(--liquid-muted)' }}>
-              请输入面板 PIN 码解锁访问
+              {t('pin.subtitle')}
             </p>
           </div>
           <input
@@ -48,7 +50,7 @@ export function PinLockScreen({ onUnlocked }: { onUnlocked: () => void }) {
             inputMode="numeric"
             value={pin}
             onChange={(e) => setPin(e.target.value)}
-            placeholder="输入 PIN 码"
+            placeholder={t('pin.placeholder')}
             autoFocus
             className="w-full min-h-[46px] rounded-full px-4 py-2.5 text-center text-[17px] tracking-widest outline-none liquid-focus-ring"
             style={{
@@ -68,7 +70,7 @@ export function PinLockScreen({ onUnlocked }: { onUnlocked: () => void }) {
             className="w-full min-h-[46px] rounded-full py-2.5 text-[15px] font-semibold text-white cursor-pointer disabled:opacity-60 liquid-tactile liquid-focus-ring"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >
-            {loading ? '验证中...' : '解锁'}
+            {loading ? t('pin.verifying') : t('pin.unlock')}
           </button>
         </form>
       </LiquidGlass>

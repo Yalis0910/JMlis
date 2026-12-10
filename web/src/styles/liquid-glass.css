@@ -226,6 +226,11 @@ html[data-theme="dark"] .liquid-card-hover:hover {
   scrollbar-width: none;
 }
 
+.liquid-fade-x {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+}
+
 .skeleton-shimmer {
   position: relative;
   overflow: hidden;
