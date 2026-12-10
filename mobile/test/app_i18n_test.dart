@@ -33,7 +33,7 @@ void main() {
 
     expect(zhHans.s.tabHome, '探索');
     expect(zhHant.s.tabHome, '探索');
-    expect(en.s.tabHome, 'Home');
+    expect(en.s.tabHome, 'Discover');
 
     expect(zhHans.s.settingsTitle, '我的与设置');
     expect(zhHant.s.settingsTitle, '我的與設定');
@@ -89,8 +89,8 @@ void main() {
       openCcVersion: 1,
     );
 
-    expect(zhHans.fmt(zhHans.s.totalWorksTpl, {'total': 42}), '共 42 部');
-    expect(en.fmt(en.s.totalWorksTpl, {'total': 42}), '42 works');
+    expect(zhHans.fmt(zhHans.s.totalWorksTpl, {'count': 42}), '共 42 部');
+    expect(en.fmt(en.s.totalWorksTpl, {'count': 42}), '42 titles');
 
     expect(zhHans.categoryLabel('single', '單行本'), '单行本');
     expect(en.categoryLabel('single', '單行本'), 'Tankobon');
