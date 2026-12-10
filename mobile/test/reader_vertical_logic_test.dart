@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/data/models/comic_models.dart';
 import 'package:jmlis/presentation/reader/reader_screen.dart';
@@ -83,16 +84,18 @@ void main() {
     final completer = Completer<ImageProvider?>();
 
     await tester.pumpWidget(
-      CupertinoApp(
-        home: Align(
-          alignment: Alignment.topCenter,
-          child: SizedBox(
-            width: 360,
-            child: ReaderPageImage(
-              key: const ValueKey('test_page_1'),
-              fit: BoxFit.fitWidth,
-              fallbackAspectRatio: 0.72,
-              loader: (_) => completer.future,
+      ProviderScope(
+        child: CupertinoApp(
+          home: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              width: 360,
+              child: ReaderPageImage(
+                key: const ValueKey('test_page_1'),
+                fit: BoxFit.fitWidth,
+                fallbackAspectRatio: 0.72,
+                loader: (_) => completer.future,
+              ),
             ),
           ),
         ),
@@ -119,23 +122,25 @@ void main() {
     final retryCompleter = Completer<ImageProvider?>();
 
     await tester.pumpWidget(
-      CupertinoApp(
-        home: Align(
-          alignment: Alignment.topCenter,
-          child: SizedBox(
-            width: 360,
-            child: ReaderPageImage(
-              key: const ValueKey('test_retry_page'),
-              fit: BoxFit.fitWidth,
-              fallbackAspectRatio: 0.72,
-              loader: (_) {
-                loadCalls++;
-                return Future<ImageProvider?>.error(Exception('initial failure'));
-              },
-              retryLoader: (_) {
-                retryCalls++;
-                return retryCompleter.future;
-              },
+      ProviderScope(
+        child: CupertinoApp(
+          home: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              width: 360,
+              child: ReaderPageImage(
+                key: const ValueKey('test_retry_page'),
+                fit: BoxFit.fitWidth,
+                fallbackAspectRatio: 0.72,
+                loader: (_) {
+                  loadCalls++;
+                  return Future<ImageProvider?>.error(Exception('initial failure'));
+                },
+                retryLoader: (_) {
+                  retryCalls++;
+                  return retryCompleter.future;
+                },
+              ),
             ),
           ),
         ),
