@@ -691,7 +691,7 @@ class AppStrings {
   final String gridColumns4;
   final String defaultReaderModeTitle;
   final String readerPreloadTitle;
-  final String readerPreloadSub;
+  final String readerPreloadSettingsSub;
   final String autoCheckUpdatesTitle;
   final String autoCheckUpdatesSub;
   final String checkAppUpdateTitle;
@@ -1260,7 +1260,7 @@ class AppStrings {
     required this.gridColumns4,
     required this.defaultReaderModeTitle,
     required this.readerPreloadTitle,
-    required this.readerPreloadSub,
+    required this.readerPreloadSettingsSub,
     required this.autoCheckUpdatesTitle,
     required this.autoCheckUpdatesSub,
     required this.checkAppUpdateTitle,
@@ -1829,7 +1829,7 @@ const AppStrings _zhHans = AppStrings(
   gridColumns4: '4 列',
   defaultReaderModeTitle: '默认阅读模式',
   readerPreloadTitle: '阅读器预加载页数',
-  readerPreloadSub: '提前下载并解密后续页面，减少翻页等待',
+  readerPreloadSettingsSub: '提前下载并解密后续页面，减少翻页等待',
   autoCheckUpdatesTitle: '启动时自动检查更新',
   autoCheckUpdatesSub: '自动检索 GitHub Releases 最新版本并提示更新',
   checkAppUpdateTitle: '检查应用更新',
@@ -2397,7 +2397,7 @@ const AppStrings _zhHant = AppStrings(
   gridColumns4: '4 欄',
   defaultReaderModeTitle: '預設閱讀模式',
   readerPreloadTitle: '閱讀器預載頁數',
-  readerPreloadSub: '提前下載並解密後續頁面，減少翻頁等待',
+  readerPreloadSettingsSub: '提前下載並解密後續頁面，減少翻頁等待',
   autoCheckUpdatesTitle: '啟動時自動檢查更新',
   autoCheckUpdatesSub: '自動檢索 GitHub Releases 最新版本並提示更新',
   checkAppUpdateTitle: '檢查應用程式更新',
@@ -2965,7 +2965,7 @@ const AppStrings _en = AppStrings(
   gridColumns4: '4 Cols',
   defaultReaderModeTitle: 'Default Reader Mode',
   readerPreloadTitle: 'Reader Preload Pages',
-  readerPreloadSub: 'Decrypt upcoming pages in advance',
+  readerPreloadSettingsSub: 'Decrypt upcoming pages in advance',
   autoCheckUpdatesTitle: 'Auto-Check Updates on Launch',
   autoCheckUpdatesSub: 'Check GitHub Releases automatically',
   checkAppUpdateTitle: 'Check for App Updates',

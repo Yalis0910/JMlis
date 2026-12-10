@@ -1183,7 +1183,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               Container(height: 0.7, color: LiquidTokens.separator(context)),
               CupertinoListTile(
                 title: Text(i18n.s.readerPreloadTitle),
-                subtitle: Text(i18n.s.readerPreloadSub),
+                subtitle: Text(i18n.s.readerPreloadSettingsSub),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
