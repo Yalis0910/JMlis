@@ -16,6 +16,7 @@ import {
   Play,
   RotateCw,
   SlidersHorizontal,
+  Star,
   Trash2,
   ZoomIn,
   ZoomOut,
@@ -24,6 +25,8 @@ import { api, withPanelToken } from '../../api/client';
 import { useAppStore, type ReaderBackdropMode, type ReaderMode } from '../../stores/useAppStore';
 import { BottomSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
+import { LocalShelfSheet } from '../../components/liquid/LocalShelfSheet';
+import { toggleDefaultLocalFavorite } from '../../utils/localFav';
 import { useI18n } from '../../i18n/useI18n';
 
 interface PageItem {
@@ -149,6 +152,7 @@ export function ReaderPage() {
   const [thumbsOpen, setThumbsOpen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [shelfSheetOpen, setShelfSheetOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [epReverse, setEpReverse] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -276,6 +280,45 @@ export function ReaderPage() {
     queryKey: ['bookmarks', albumId],
     queryFn: () => api.listBookmarks(albumId),
     enabled: !!albumId,
+  });
+
+  const { data: albumShelfIds = [] } = useQuery({
+    queryKey: ['albumShelves', albumId],
+    queryFn: () => api.listAlbumShelves(albumId),
+    enabled: !!albumId,
+  });
+
+  const localAuthorText =
+    source === 'local'
+      ? localDetailQuery.data?.author || ''
+      : (onlineAlbumQuery.data?.authors || []).join(', ');
+  const localTagsList =
+    source === 'local'
+      ? localDetailQuery.data?.tags || []
+      : onlineAlbumQuery.data?.tags || [];
+
+  const quickLocalFavMutation = useMutation({
+    mutationFn: () =>
+      toggleDefaultLocalFavorite({
+        albumId,
+        title: rawTitle || title,
+        author: localAuthorText,
+        coverUrl,
+        tags: localTagsList,
+        defaultShelfName: t('album.defaultLocalShelf'),
+      }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['albumShelves', albumId] });
+      queryClient.invalidateQueries({ queryKey: ['shelves'] });
+      if (res.added) {
+        showToast(t('reader.localFavAdded'), 'success');
+      } else if (res.shelfIds.length === 0) {
+        showToast(t('reader.localFavRemoved'), 'success');
+      } else {
+        showToast(t('reader.localFavRemovedOthers', { count: res.shelfIds.length }), 'success');
+      }
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
   });
 
   const currentBookmark = useMemo(
@@ -592,7 +635,7 @@ export function ReaderPage() {
   }, [autoPlay, autoScrollSpeed, currentIndex, doubleSpreadPages, pages.length, readerMode, stepPage]);
 
   useEffect(() => {
-    const anySheetOpen = settingsOpen || thumbsOpen || chaptersOpen || bookmarksOpen || helpOpen;
+    const anySheetOpen = settingsOpen || thumbsOpen || chaptersOpen || bookmarksOpen || shelfSheetOpen || helpOpen;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -817,6 +860,23 @@ export function ReaderPage() {
                   title={t('reader.bookmarkTitle')}
                 >
                   <Bookmark className="w-4 h-4" fill={currentBookmark ? '#C7E4E5' : 'none'} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickLocalFavMutation.mutate()}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setShelfSheetOpen(true);
+                  }}
+                  disabled={quickLocalFavMutation.isPending}
+                  className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer liquid-tactile liquid-focus-ring"
+                  style={{
+                    backgroundColor: albumShelfIds.length > 0 ? 'rgba(251, 191, 36, 0.24)' : 'rgba(255, 255, 255, 0.12)',
+                    color: albumShelfIds.length > 0 ? '#FBBF24' : '#ffffff',
+                  }}
+                  title={t('reader.localFavTitle')}
+                >
+                  <Star className="w-4 h-4" fill={albumShelfIds.length > 0 ? '#FBBF24' : 'none'} />
                 </button>
                 <button
                   type="button"
@@ -1569,6 +1629,19 @@ export function ReaderPage() {
           )}
         </div>
       </BottomSheet>
+
+      {/* 本地收藏书单 Sheet */}
+      <LocalShelfSheet
+        open={shelfSheetOpen}
+        onClose={() => setShelfSheetOpen(false)}
+        albumId={albumId}
+        title={rawTitle || title}
+        author={localAuthorText}
+        coverUrl={coverUrl}
+        tags={localTagsList}
+        albumShelfIds={albumShelfIds}
+        showToast={showToast}
+      />
 
       {/* 快捷键说明 Sheet */}
       <BottomSheet open={helpOpen} onClose={() => setHelpOpen(false)} title={t('reader.helpTitle')}>

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
@@ -28,8 +29,12 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   bool _loading = true;
   bool _commentsLoading = false;
   bool _favBusy = false;
+  bool _localFavBusy = false;
   bool _trackBusy = false;
   bool _isFavorite = false;
+  List<String> _localShelfIds = const [];
+  String? _actionBanner;
+  Timer? _actionBannerTimer;
   bool _epReverse = false;
   bool _showAllChapters = false;
   int _commentPage = 1;
@@ -45,10 +50,35 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
       _isFavorite = pre.isFavorite;
       _loading = false;
       _commentsLoading = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadCommentsPage(1));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadCommentsPage(1);
+        _loadLocalShelfStatus();
+      });
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     }
+  }
+
+  @override
+  void dispose() {
+    _actionBannerTimer?.cancel();
+    super.dispose();
+  }
+
+  void _showActionBanner(String text) {
+    _actionBannerTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _actionBanner = text);
+    _actionBannerTimer = Timer(const Duration(milliseconds: 2000), () {
+      if (mounted) setState(() => _actionBanner = null);
+    });
+  }
+
+  Future<void> _loadLocalShelfStatus() async {
+    try {
+      final ids = await ref.read(hybridControllerProvider.notifier).listAlbumShelves(widget.albumId);
+      if (mounted) setState(() => _localShelfIds = ids);
+    } catch (_) {}
   }
 
   Future<void> _load() async {
@@ -72,6 +102,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           _loading = false;
         });
       }
+      _loadLocalShelfStatus();
 
       final c = await commentsFuture;
       if (mounted) {
@@ -313,220 +344,61 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     }
   }
 
-  Future<void> _openLocalShelfPicker(ComicDetail d) async {
+  Future<void> _handleLocalFavTap(ComicDetail d) async {
+    if (_localFavBusy) return;
+    if (_localShelfIds.isNotEmpty) {
+      await _openLocalShelfPicker(d);
+      return;
+    }
     final i18n = ref.read(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
+    setState(() => _localFavBusy = true);
     try {
-      final results = await Future.wait([
-        ctrl.listShelves(),
-        ctrl.listAlbumShelves(d.albumId),
-      ]);
-      var shelves = results[0] as List<LocalShelfModel>;
-      var joined = (results[1] as List<String>).toSet();
-      if (!mounted) return;
-
-      await showCupertinoModalPopup<void>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            Future<void> createAndAdd() async {
-              final textCtrl = TextEditingController();
-              final name = await showCupertinoDialog<String>(
-                context: ctx,
-                builder: (dctx) => CupertinoAlertDialog(
-                  title: Text(i18n.s.newShelfTitle),
-                  content: Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: CupertinoTextField(controller: textCtrl, placeholder: i18n.s.enterShelfName),
-                  ),
-                  actions: [
-                    CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(dctx)),
-                    CupertinoDialogAction(
-                      isDefaultAction: true,
-                      onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
-                      child: Text(i18n.s.createAndJoin),
-                    ),
-                  ],
-                ),
-              );
-              textCtrl.dispose();
-              if (name == null || name.isEmpty) return;
-              final created = await ctrl.saveShelf(name);
-              await ctrl.addShelfItem(
-                created.shelfId,
-                albumId: d.albumId,
-                title: d.title,
-                author: d.authors.join(', '),
-                coverUrl: d.coverUrl,
-                tags: d.tags,
-              );
-              shelves = await ctrl.listShelves();
-              joined.add(created.shelfId);
-              if (ctx.mounted) setSheetState(() {});
-            }
-
-            Future<void> manageShelf(LocalShelfModel s) async {
-              final action = await showCupertinoModalPopup<String>(
-                context: ctx,
-                builder: (actx) => CupertinoActionSheet(
-                  title: Text(s.name),
-                  actions: [
-                    CupertinoActionSheetAction(
-                      onPressed: () => Navigator.pop(actx, 'rename'),
-                      child: Text(i18n.s.renameFolder),
-                    ),
-                    CupertinoActionSheetAction(
-                      isDestructiveAction: true,
-                      onPressed: () => Navigator.pop(actx, 'delete'),
-                      child: Text(i18n.s.deleteFolder),
-                    ),
-                  ],
-                  cancelButton: CupertinoActionSheetAction(
-                    onPressed: () => Navigator.pop(actx),
-                    child: Text(i18n.s.cancel),
-                  ),
-                ),
-              );
-              if (action == 'rename' && ctx.mounted) {
-                final textCtrl = TextEditingController(text: s.name);
-                final nextName = await showCupertinoDialog<String>(
-                  context: ctx,
-                  builder: (dctx) => CupertinoAlertDialog(
-                    title: Text(i18n.s.renameShelfTitle),
-                    content: Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: CupertinoTextField(controller: textCtrl, placeholder: i18n.s.enterNewName),
-                    ),
-                    actions: [
-                      CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(dctx)),
-                      CupertinoDialogAction(
-                        isDefaultAction: true,
-                        onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
-                        child: Text(i18n.s.save),
-                      ),
-                    ],
-                  ),
-                );
-                textCtrl.dispose();
-                if (nextName != null && nextName.isNotEmpty && nextName != s.name) {
-                  await ctrl.saveShelf(nextName, shelfId: s.shelfId);
-                  shelves = await ctrl.listShelves();
-                  if (ctx.mounted) setSheetState(() {});
-                }
-              } else if (action == 'delete' && ctx.mounted) {
-                await ctrl.deleteShelf(s.shelfId);
-                joined.remove(s.shelfId);
-                shelves = await ctrl.listShelves();
-                if (ctx.mounted) setSheetState(() {});
-              }
-            }
-
-            return ClipRRect(
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-              child: LiquidGlassSurface(
-                variant: LiquidGlassVariant.tinted,
-                borderRadius: LiquidTokens.radiusSheet,
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-                child: SafeArea(
-                  top: false,
-                  child: SizedBox(
-                    height: MediaQuery.of(ctx).size.height * 0.56,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(i18n.s.addToLocalShelf, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                            CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              onPressed: createAndAdd,
-                              child: Text(i18n.s.newPlus),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Expanded(
-                          child: shelves.isEmpty
-                              ? Center(
-                                  child: Text(
-                                    i18n.s.noShelvesHint,
-                                    style: TextStyle(color: LiquidTokens.muted(ctx)),
-                                  ),
-                                )
-                              : LiquidSolidCard(
-                                  padding: EdgeInsets.zero,
-                                  child: ListView.separated(
-                                    itemCount: shelves.length,
-                                    separatorBuilder: (_, __) => Container(height: 0.7, color: LiquidTokens.separator(ctx)),
-                                    itemBuilder: (_, idx) {
-                                      final s = shelves[idx];
-                                      final active = joined.contains(s.shelfId);
-                                      return CupertinoListTile(
-                                        title: Text(s.name),
-                                        subtitle: Text(i18n.fmt(i18n.s.worksCountTpl, {'count': s.itemCount})),
-                                        trailing: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              active ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                                              color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.muted(ctx),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            CupertinoButton(
-                                              padding: const EdgeInsets.all(4),
-                                              onPressed: () => manageShelf(s),
-                                              child: Icon(
-                                                CupertinoIcons.ellipsis,
-                                                size: 18,
-                                                color: LiquidTokens.muted(ctx),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        onTap: () async {
-                                          if (active) {
-                                            await ctrl.removeShelfItem(s.shelfId, d.albumId);
-                                            joined.remove(s.shelfId);
-                                          } else {
-                                            await ctrl.addShelfItem(
-                                              s.shelfId,
-                                              albumId: d.albumId,
-                                              title: d.title,
-                                              author: d.authors.join(', '),
-                                              coverUrl: d.coverUrl,
-                                              tags: d.tags,
-                                            );
-                                            joined.add(s.shelfId);
-                                          }
-                                          shelves = await ctrl.listShelves();
-                                          if (ctx.mounted) setSheetState(() {});
-                                        },
-                                      );
-                                    },
-                                  ),
-                                ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+      final res = await ctrl.toggleDefaultLocalFavorite(
+        albumId: d.albumId,
+        title: d.title,
+        author: d.authors.join(', '),
+        coverUrl: d.coverUrl,
+        tags: d.tags,
+        defaultShelfName: i18n.s.defaultLocalFavShelfName,
       );
+      if (mounted) {
+        setState(() => _localShelfIds = res.shelfIds);
+        if (res.added) {
+          _showActionBanner(i18n.s.localFavAddedDetailHint);
+        }
+      }
     } catch (e) {
       if (mounted) {
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: Text(i18n.s.readShelvesFailed),
+            title: Text(i18n.s.favOpFailed),
             content: Text('$e'.replaceFirst('Exception: ', '')),
             actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
           ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _localFavBusy = false);
+    }
+  }
+
+  Future<void> _openLocalShelfPicker(ComicDetail d) async {
+    final updated = await showLocalShelfPickerSheet(
+      context: context,
+      ref: ref,
+      albumId: d.albumId,
+      title: d.title,
+      author: d.authors.join(', '),
+      coverUrl: d.coverUrl,
+      tags: d.tags,
+      onShelfIdsChanged: (ids) {
+        if (mounted) setState(() => _localShelfIds = ids);
+      },
+    );
+    if (mounted) {
+      setState(() => _localShelfIds = updated);
     }
   }
 
@@ -750,7 +622,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           title: Text(
             replyTo != null
                 ? i18n.fmt(i18n.s.replyToTpl, {
-                    'name': replyTo.username.isEmpty ? i18n.s.anonymousReader : i18n.td(replyTo.username),
+                    'user': replyTo.username.isEmpty ? i18n.s.anonymousReader : i18n.td(replyTo.username),
                   })
                 : i18n.s.postCommentTitle,
           ),
@@ -1019,7 +891,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        i18n.fmt(i18n.s.authorBadgeTpl, {'author': i18n.td(a)}),
+                                        i18n.fmt(i18n.s.authorBadgeTpl, {'name': i18n.td(a)}),
                                         style: const TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -1045,7 +917,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        i18n.fmt(i18n.s.workBadgeTpl, {'work': i18n.td(w)}),
+                                        i18n.fmt(i18n.s.workBadgeTpl, {'name': i18n.td(w)}),
                                         style: const TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -1071,7 +943,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        i18n.fmt(i18n.s.actorBadgeTpl, {'actor': i18n.td(act)}),
+                                        i18n.fmt(i18n.s.actorBadgeTpl, {'name': i18n.td(act)}),
                                         style: const TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -1156,7 +1028,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                           if (d.episodes.length == 1 && d.pageCount > 0)
                             i18n.fmt(i18n.s.singleChapterMetaTpl, {'pages': d.pageCount}),
                           if (d.episodes.length > 1 && d.pageCount > 0)
-                            i18n.fmt(i18n.s.multiChapterMetaTpl, {'chapters': d.episodes.length, 'pages': d.pageCount}),
+                            i18n.fmt(i18n.s.multiChapterMetaTpl, {'count': d.episodes.length, 'pages': d.pageCount}),
                           if (d.pubDate.isNotEmpty && d.pubDate != '0')
                             i18n.fmt(i18n.s.pubTimeTpl, {'date': d.pubDate}),
                           if (d.updateDate.isNotEmpty && d.updateDate != '0')
@@ -1614,7 +1486,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error ?? ''})),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error ?? ''})),
                       const SizedBox(height: 12),
                       CupertinoButton.filled(onPressed: _load, child: Text(i18n.s.retry)),
                     ],
@@ -1682,7 +1554,8 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               child: LiquidSpringControl(
                                 onTap: d.episodes.isEmpty
                                     ? null
-                                    : () => openReaderScreen(
+                                    : () async {
+                                        await openReaderScreen(
                                           context,
                                           albumId: d.albumId,
                                           photoId: historyMatch?.photoId ?? d.episodes.first.photoId,
@@ -1690,12 +1563,14 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                           coverUrl: d.coverUrl,
                                           initialPage: historyMatch?.pageIndex ?? 0,
                                           episodes: d.episodes,
-                                        ),
+                                        );
+                                        if (mounted) _loadLocalShelfStatus();
+                                      },
                                 child: Opacity(
                                   opacity: d.episodes.isEmpty ? 0.5 : 1.0,
                                   child: Container(
                                     height: 46,
-                                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                                    padding: const EdgeInsets.symmetric(horizontal: 11),
                                     decoration: BoxDecoration(
                                       color: LiquidTokens.scene(context),
                                       borderRadius: BorderRadius.circular(999),
@@ -1705,8 +1580,8 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       mainAxisAlignment: MainAxisAlignment.center,
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const Icon(CupertinoIcons.book_fill, size: 16, color: CupertinoColors.white),
-                                        const SizedBox(width: 6),
+                                        const Icon(CupertinoIcons.book_fill, size: 15, color: CupertinoColors.white),
+                                        const SizedBox(width: 5),
                                         Flexible(
                                           child: Text(
                                             historyMatch != null
@@ -1718,7 +1593,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
                                               color: CupertinoColors.white,
-                                              fontSize: 14.5,
+                                              fontSize: 13.5,
                                               fontWeight: FontWeight.w600,
                                             ),
                                           ),
@@ -1729,35 +1604,39 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             LiquidSpringControl(
                               onTap: _favBusy ? null : _toggleFavorite,
                               child: Container(
                                 height: 46,
-                                padding: const EdgeInsets.symmetric(horizontal: 13),
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
                                 decoration: BoxDecoration(
                                   color: LiquidTokens.solid(context),
                                   borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: LiquidTokens.separator(context)),
+                                  border: Border.all(
+                                    color: _isFavorite
+                                        ? CupertinoColors.systemRed.withValues(alpha: 0.45)
+                                        : LiquidTokens.separator(context),
+                                  ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
                                       _isFavorite ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
-                                      size: 18,
+                                      size: 16,
                                       color: _isFavorite
                                           ? CupertinoColors.systemRed
                                           : LiquidTokens.muted(context),
                                     ),
-                                    const SizedBox(width: 5),
+                                    const SizedBox(width: 4),
                                     Text(
                                       _isFavorite ? i18n.s.favorited : i18n.s.favorite,
                                       style: TextStyle(
                                         color: _isFavorite
                                             ? CupertinoColors.systemRed
                                             : LiquidTokens.ink(context),
-                                        fontSize: 13.5,
+                                        fontSize: 12.5,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
@@ -1765,31 +1644,63 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            LiquidSpringControl(
-                              onTap: () => _openLocalShelfPicker(d),
-                              child: Container(
-                                height: 46,
-                                padding: const EdgeInsets.symmetric(horizontal: 11),
-                                decoration: BoxDecoration(
-                                  color: LiquidTokens.solid(context),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: LiquidTokens.separator(context)),
-                                ),
-                                alignment: Alignment.center,
-                                child: Icon(
-                                  CupertinoIcons.folder_badge_plus,
-                                  size: 18,
-                                  color: LiquidTokens.accentStrong(context),
+                            const SizedBox(width: 5),
+                            GestureDetector(
+                              onLongPress: () => _openLocalShelfPicker(d),
+                              child: LiquidSpringControl(
+                                onTap: _localFavBusy ? null : () => _handleLocalFavTap(d),
+                                child: Container(
+                                  height: 46,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: _localShelfIds.isNotEmpty
+                                        ? const Color(0xFFF59E0B).withValues(alpha: 0.14)
+                                        : LiquidTokens.solid(context),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: _localShelfIds.isNotEmpty
+                                          ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                          : LiquidTokens.separator(context),
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (_localFavBusy)
+                                        const CupertinoActivityIndicator(radius: 7)
+                                      else
+                                        Icon(
+                                          _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                          size: 16,
+                                          color: _localShelfIds.isNotEmpty
+                                              ? const Color(0xFFD97706)
+                                              : LiquidTokens.muted(context),
+                                        ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        _localShelfIds.length > 1
+                                            ? i18n.fmt(i18n.s.localFavSavedCountTpl, {'count': _localShelfIds.length})
+                                            : i18n.s.localFavBtn,
+                                        style: TextStyle(
+                                          color: _localShelfIds.isNotEmpty
+                                              ? const Color(0xFFD97706)
+                                              : LiquidTokens.ink(context),
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             LiquidSpringControl(
                               onTap: () => _openDownloadSheet(d),
                               child: Container(
                                 height: 46,
-                                padding: const EdgeInsets.symmetric(horizontal: 13),
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
                                 decoration: BoxDecoration(
                                   color: LiquidTokens.solid(context),
                                   borderRadius: BorderRadius.circular(999),
@@ -1800,21 +1711,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     if (activeAlbumTasks.isNotEmpty)
-                                      const CupertinoActivityIndicator(radius: 8)
+                                      const CupertinoActivityIndicator(radius: 7)
                                     else
                                       Icon(
                                         cachedPhotoIds.isNotEmpty
                                             ? CupertinoIcons.checkmark_circle_fill
                                             : CupertinoIcons.arrow_down_to_line,
-                                        size: 17,
+                                        size: 16,
                                         color: LiquidTokens.accentStrong(context),
                                       ),
-                                    const SizedBox(width: 5),
+                                    const SizedBox(width: 4),
                                     Text(
                                       downloadButtonLabel,
                                       style: TextStyle(
                                         color: LiquidTokens.accentStrong(context),
-                                        fontSize: 13.5,
+                                        fontSize: 12.5,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
@@ -1826,6 +1737,32 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                         ),
                       ),
                     ),
+                    if (_actionBanner != null)
+                      Positioned(
+                        left: 24,
+                        right: 24,
+                        bottom: (bottomInset > 0 ? bottomInset + 6 : 14) + 68,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: LiquidGlassSurface(
+                              variant: LiquidGlassVariant.tinted,
+                              onDarkScene: true,
+                              borderRadius: 999,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              child: Text(
+                                _actionBanner!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: CupertinoColors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
     );

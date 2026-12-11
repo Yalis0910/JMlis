@@ -282,7 +282,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           content: Text(
             i18n.fmt(i18n.s.pairingConnFailedMsgTpl, {
               'urls': config.candidateUrls.join('、'),
-              'prevUrl': prevUrl,
+              'prev': prevUrl,
             }),
           ),
           actions: [
@@ -418,7 +418,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
             title: Text(i18n.s.alreadyLatestTitle),
-            content: Text(i18n.fmt(i18n.s.alreadyLatestMsgTpl, {'ver': kAppVersion, 'tag': info.tagName})),
+            content: Text(i18n.fmt(i18n.s.alreadyLatestMsgTpl, {'cur': kAppVersion, 'tag': info.tagName})),
             actions: [
               CupertinoDialogAction(
                 child: Text(i18n.s.ok),
@@ -706,7 +706,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${i18n.fmt(i18n.s.coinLabelTpl, {'coin': acc.coin})} · ${state.activeMode == ActiveMode.lanServer ? i18n.s.channelLanSync : i18n.s.channelDirectSession}',
+                                i18n.fmt(i18n.s.coinLabelTpl, {
+                                  'coin': acc.coin,
+                                  'channel': state.activeMode == ActiveMode.lanServer
+                                      ? i18n.s.channelLanSync
+                                      : i18n.s.channelDirectSession,
+                                }),
                                 style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
                               ),
                             ],
@@ -1781,7 +1786,7 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Text(
-                    i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}),
+                    i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error}),
                     style: const TextStyle(color: CupertinoColors.systemRed),
                   ),
                 )

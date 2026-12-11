@@ -204,7 +204,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      i18n.fmt(i18n.s.totalWorksTpl, {'total': _total}),
+                      i18n.fmt(i18n.s.totalWorksTpl, {'count': _total}),
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
@@ -227,7 +227,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}), textAlign: TextAlign.center),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error}), textAlign: TextAlign.center),
                       const SizedBox(height: 14),
                       LiquidSpringControl(
                         onTap: _load,

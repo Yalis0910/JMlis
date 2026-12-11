@@ -88,6 +88,13 @@ void main() {
       );
       await tester.pump();
       expect(tester.takeException(), isNull, reason: 'Unexpected layout exception at $cols columns');
+      expect(find.text('已缓存'), findsOneWidget);
+      expect(find.text('同人誌'), findsNWidgets(cols - 1));
+      if (cols == 2) {
+        expect(find.text('#1'), findsOneWidget);
+      } else {
+        expect(find.text('#1'), findsNothing);
+      }
     }
   });
 }

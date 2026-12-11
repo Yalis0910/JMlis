@@ -147,8 +147,9 @@ class LanServerSource implements ComicDataSource {
     for (final raw in (d['categories'] as List?) ?? const []) {
       if (raw is! Map) continue;
       final m = Map<String, dynamic>.from(raw);
-      if ('${m['type'] ?? ''}' == 'search') continue;
-      final val = '${m['slug'] ?? ''}'.trim().isNotEmpty ? '${m['slug']}'.trim() : '${m['id'] ?? ''}'.trim();
+      final slug = '${m['slug'] ?? ''}'.trim();
+      if ('${m['type'] ?? ''}' == 'search' && slug != 'another_cosplay') continue;
+      final val = slug.isNotEmpty ? slug : '${m['id'] ?? ''}'.trim();
       final label = '${m['name'] ?? m['title'] ?? ''}'.trim();
       if (val.isNotEmpty && label.isNotEmpty && !catMap.containsKey(val) && seenLabels.add(label.toLowerCase())) {
         catMap[val] = label;

@@ -539,13 +539,21 @@ class JMProtocolAdapter:
             "hanman": [
                 {"slug": JmMagicConstants.SUB_CHINESE, "name": "汉化"},
             ],
+            "meiman": [
+                {"slug": "irodori", "name": "IRODORI"},
+                {"slug": "fakku", "name": "FAKKU"},
+                {"slug": "18scan", "name": "18scan"},
+                {"slug": "manhwa", "name": "Manhwa"},
+                {"slug": "comic", "name": "Comic"},
+                {"slug": "other", "name": "Other"},
+            ],
         }
         raw_cats = []
         for c in data.get("categories", []) or []:
             if not isinstance(c, dict):
                 continue
-            # type == "search" 为 APP 端搜索快捷词（如 another_cosplay / 3D），非 /categories/filter 分类
-            if c.get("type") == "search":
+            # type == "search" 多数为 APP 端搜索快捷词（如 3D / 禁漫漢化組），仅保留官方 Cosplay（another_cosplay）
+            if c.get("type") == "search" and str(c.get("slug") or "").strip() != "another_cosplay":
                 continue
             raw_cats.append(c)
         return self._meta_set(
@@ -620,6 +628,33 @@ class JMProtocolAdapter:
             "page_size": target_size,
         }
 
+    @staticmethod
+    def _normalize_category_request(
+        category: str,
+        sub_category: Optional[str] = None,
+        *,
+        force_html: bool = False,
+    ) -> Tuple[str, Optional[str], bool]:
+        """规范化分类与副分类参数，兼容旧 slug 并按 API/HTML 实现路由 Cosplay 与 3D。"""
+        cat = "0" if category in ("ALL", "") else category
+        if cat == "english_site":
+            cat = "meiman"
+        elif cat == "doujin_cosplay":
+            cat = "another_cosplay"
+
+        impl = config_manager.get_settings().client_impl or "api"
+        sub_cat = sub_category or None
+        use_html = force_html or bool(sub_cat)
+
+        if cat == "3D" and not sub_cat:
+            cat, sub_cat = "another", "3d"
+            use_html = True
+        elif cat == "another_cosplay" and not sub_cat and (use_html or impl == "html"):
+            cat, sub_cat = "another", "cosplay"
+            use_html = True
+
+        return cat, sub_cat, use_html
+
     def get_ranking(
         self,
         ranking_type: str,
@@ -627,15 +662,9 @@ class JMProtocolAdapter:
         category: str = "0",
         page_size: int = 40,
     ) -> Dict[str, Any]:
-        cat = "0" if category == "ALL" else category
-        sub_cat: Optional[str] = None
-        if cat == "3D":
-            cat, sub_cat = "another", "3d"
-        elif cat == "another_cosplay":
-            cat = JmMagicConstants.CATEGORY_DOUJIN_COSPLAY
-
-        is_html = bool(sub_cat) or (config_manager.get_settings().client_impl == "html")
-        client = self.get_html_client() if sub_cat else self.get_client()
+        cat, sub_cat, use_html = self._normalize_category_request(category)
+        is_html = use_html or (config_manager.get_settings().client_impl == "html")
+        client = self.get_html_client() if use_html else self.get_client()
 
         def _fetch(up_page: int) -> Dict[str, Any]:
             if ranking_type == "day":
@@ -701,16 +730,13 @@ class JMProtocolAdapter:
         sub_category: Optional[str] = None,
         page_size: int = 40,
     ) -> Dict[str, Any]:
-        cat = "0" if category == "ALL" else category
-        sub_cat = sub_category
-        if cat == "3D" and not sub_cat:
-            cat, sub_cat = "another", "3d"
-        elif cat == "another_cosplay":
-            cat = JmMagicConstants.CATEGORY_DOUJIN_COSPLAY
         # 副分类、评分(tr)与评论数(md)排序仅网页端支持，自动切换 HTML 客户端
-        use_html = bool(sub_cat) or order_by in (
+        force_html = order_by in (
             JmMagicConstants.ORDER_BY_SCORE,
             JmMagicConstants.ORDER_BY_COMMENT,
+        )
+        cat, sub_cat, use_html = self._normalize_category_request(
+            category, sub_category, force_html=force_html
         )
         is_html = use_html or (config_manager.get_settings().client_impl == "html")
         client = self.get_html_client() if use_html else self.get_client()
@@ -748,14 +774,16 @@ class JMProtocolAdapter:
         page_size: int = 40,
     ) -> Dict[str, Any]:
         # 分类/副分类及评分/评论排序仅 HTML 客户端支持，否则优先用当前默认客户端
-        use_html = (
+        force_html = (
             (category not in ("0", "ALL", ""))
             or bool(sub_category)
             or order_by in (JmMagicConstants.ORDER_BY_SCORE, JmMagicConstants.ORDER_BY_COMMENT)
         )
+        cat, sub_cat, use_html = self._normalize_category_request(
+            category, sub_category, force_html=force_html
+        )
         is_html = use_html or (config_manager.get_settings().client_impl == "html")
         client = self.get_html_client() if use_html else self.get_client()
-        cat = "0" if category == "ALL" else category
 
         method_name_map = {
             "all": "search_site",
@@ -773,12 +801,12 @@ class JMProtocolAdapter:
                 order_by=order_by,
                 time=time_range,
                 category=cat,
-                sub_category=sub_category,
+                sub_category=sub_cat,
             )
             return _format_page_albums(res)
 
         return self._fetch_virtual_paged(
-            ("search", query, search_type, order_by, time_range, cat, sub_category or "", "html" if is_html else "api"),
+            ("search", query, search_type, order_by, time_range, cat, sub_cat or "", "html" if is_html else "api"),
             page,
             page_size,
             is_html,

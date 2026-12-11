@@ -460,7 +460,32 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         ),
                       ],
                     ),
-                  ] else ...[
+                  ] else if (visibleItems.isEmpty) ...[
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                child: LiquidSolidCard(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+                  child: Center(
+                    child: Text(
+                      _items.isNotEmpty
+                          ? i18n.fmt(i18n.s.exploreBlockedAllTpl, {'count': _items.length})
+                          : (_query.isNotEmpty && _query.trim().length == 1 && _searchType != 'author')
+                              ? i18n.s.searchShortQueryEmpty
+                              : (_query.isEmpty &&
+                                      _tab == 'ranking' &&
+                                      _category == 'another_cosplay' &&
+                                      ['day', 'week', 'month'].contains(_rankType))
+                                  ? i18n.s.rankingCosplayTimeEmpty
+                                  : i18n.s.exploreEmptyResults,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, height: 1.45, color: LiquidTokens.muted(context)),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ] else ...[
                     LiquidEditorialTabBar<String>(
                       value: _tab,
                       items: tabs,
@@ -674,7 +699,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}), textAlign: TextAlign.center),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error}), textAlign: TextAlign.center),
                       const SizedBox(height: 14),
                       LiquidSpringControl(
                         onTap: _loadActiveTab,
@@ -724,28 +749,54 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               ),
             ),
           ] else ...[
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: gridMetrics.crossAxisCount,
-                  mainAxisSpacing: gridMetrics.mainAxisSpacing,
-                  crossAxisSpacing: gridMetrics.crossAxisSpacing,
-                  childAspectRatio: gridMetrics.childAspectRatio,
+            if (visibleItems.isEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverToBoxAdapter(
+                  child: LiquidSolidCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+                    child: Center(
+                      child: Text(
+                        _items.isNotEmpty
+                            ? i18n.fmt(i18n.s.exploreBlockedAllTpl, {'count': _items.length})
+                            : (_query.isNotEmpty && _query.trim().length == 1 && _searchType != 'author')
+                                ? i18n.s.searchShortQueryEmpty
+                                : (_query.isEmpty &&
+                                        _tab == 'ranking' &&
+                                        _category == 'another_cosplay' &&
+                                        ['day', 'week', 'month'].contains(_rankType))
+                                    ? i18n.s.rankingCosplayTimeEmpty
+                                    : i18n.s.exploreEmptyResults,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13.5, height: 1.45, color: LiquidTokens.muted(context)),
+                      ),
+                    ),
+                  ),
                 ),
-                delegate: SliverChildBuilderDelegate(
-                  (ctx, idx) {
-                    final a = visibleItems[idx];
-                    return ModernComicCard(
-                      album: a,
-                      rank: (_query.isEmpty && _tab == 'ranking') ? (_page - 1) * _pageSize + idx + 1 : null,
-                      onTap: () => openAlbumDetailScreen(context, a.albumId),
-                    );
-                  },
-                  childCount: visibleItems.length,
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: gridMetrics.crossAxisCount,
+                    mainAxisSpacing: gridMetrics.mainAxisSpacing,
+                    crossAxisSpacing: gridMetrics.crossAxisSpacing,
+                    childAspectRatio: gridMetrics.childAspectRatio,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (ctx, idx) {
+                      final a = visibleItems[idx];
+                      return ModernComicCard(
+                        album: a,
+                        rank: (_query.isEmpty && _tab == 'ranking') ? (_page - 1) * _pageSize + idx + 1 : null,
+                        onTap: () => openAlbumDetailScreen(context, a.albumId),
+                      );
+                    },
+                    childCount: visibleItems.length,
+                  ),
                 ),
               ),
-            ),
             if ((_query.isNotEmpty || _tab != 'week') && _pageCount > 1)
               SliverToBoxAdapter(
                 child: LiquidPaginationBar(

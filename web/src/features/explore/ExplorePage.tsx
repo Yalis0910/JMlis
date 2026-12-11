@@ -360,7 +360,11 @@ export function ExplorePage() {
             <div className="liquid-solid-card p-10 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
               {hiddenCount > 0
                 ? t('explore.allHiddenOnPage', { count: hiddenCount })
-                : t('explore.emptyAlbums')}
+                : tab === 'ranking' &&
+                    category === 'another_cosplay' &&
+                    ['day', 'week', 'month'].includes(rankType)
+                  ? t('explore.cosplayTimeEmpty')
+                  : t('explore.emptyAlbums')}
             </div>
           ) : (
             <div className={gridClass}>

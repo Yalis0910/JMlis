@@ -99,5 +99,12 @@ void main() {
     expect(zhHans.subCategoryLabel('chinese', '漢化'), '汉化');
     expect(en.subCategoryLabel('no_mosaic', '去碼'), 'Uncensored');
     expect(zhHans.subCategoryLabel('custom_sub', '全彩漫畫'), '全彩漫画');
+
+    expect(zhHans.fmt(zhHans.s.authorBadgeTpl, {'name': '画师A'}), '作者: 画师A');
+    expect(zhHans.fmt(zhHans.s.workBadgeTpl, {'name': '原作B'}), '原作: 原作B');
+    expect(zhHans.fmt(zhHans.s.actorBadgeTpl, {'name': '角色C'}), '角色: 角色C');
+    expect(zhHans.categoryLabel('meiman', 'English Manga'), 'English / 美漫');
+    expect(en.categoryLabel('meiman', 'English Manga'), 'English Manga');
+    expect(zhHans.categoryLabel('another_cosplay', 'Cosplay'), 'Cosplay');
   });
 }

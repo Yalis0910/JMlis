@@ -299,10 +299,9 @@ class CategoryMetaResult {
     CategoryOptionItem(value: 'single', label: '单行本'),
     CategoryOptionItem(value: 'short', label: '短篇'),
     CategoryOptionItem(value: 'hanman', label: '韩漫'),
-    CategoryOptionItem(value: 'meiman', label: '美漫'),
+    CategoryOptionItem(value: 'meiman', label: 'English / 美漫'),
     CategoryOptionItem(value: 'another', label: '其他'),
-    CategoryOptionItem(value: 'english_site', label: 'Eng'),
-    CategoryOptionItem(value: 'doujin_cosplay', label: 'Cosplay'),
+    CategoryOptionItem(value: 'another_cosplay', label: 'Cosplay'),
   ];
 
   static const fallbackSubCategories = <String, List<SubCategoryOptionItem>>{
@@ -333,6 +332,14 @@ class CategoryMetaResult {
     ],
     'hanman': [
       SubCategoryOptionItem(slug: 'chinese', name: '汉化'),
+    ],
+    'meiman': [
+      SubCategoryOptionItem(slug: 'irodori', name: 'IRODORI'),
+      SubCategoryOptionItem(slug: 'fakku', name: 'FAKKU'),
+      SubCategoryOptionItem(slug: '18scan', name: '18scan'),
+      SubCategoryOptionItem(slug: 'manhwa', name: 'Manhwa'),
+      SubCategoryOptionItem(slug: 'comic', name: 'Comic'),
+      SubCategoryOptionItem(slug: 'other', name: 'Other'),
     ],
   };
 }

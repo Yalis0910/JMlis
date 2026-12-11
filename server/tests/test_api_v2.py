@@ -333,7 +333,15 @@ def test_extended_discovery_and_daily_apis(tmp_path: Path, monkeypatch):
     with TestClient(main_mod.app) as client:
         r_all = client.get("/api/v2/discovery/ranking/all?category=english_site")
         assert r_all.status_code == 200
-        assert calls[-1] == ("filter", 1, "a", "english_site", "mv", None)
+        assert calls[-1] == ("filter", 1, "a", "meiman", "mv", None)
+
+        r_cosplay = client.get("/api/v2/discovery/ranking/all?category=another_cosplay")
+        assert r_cosplay.status_code == 200
+        assert calls[-1] == ("filter", 1, "a", "another_cosplay", "mv", None)
+
+        r_legacy_cosplay = client.get("/api/v2/discovery/ranking/likes?category=doujin_cosplay")
+        assert r_legacy_cosplay.status_code == 200
+        assert calls[-1] == ("filter", 1, "a", "another_cosplay", "tf", None)
 
         r_likes = client.get("/api/v2/discovery/ranking/likes")
         assert r_likes.status_code == 200
@@ -343,11 +351,16 @@ def test_extended_discovery_and_daily_apis(tmp_path: Path, monkeypatch):
         assert r_tr.status_code == 200
         assert html_calls[-1] == (1, "a", "doujin", "tr", "CG")
 
+        r_cosplay_html = client.get("/api/v2/discovery/filter?order_by=tr&category=another_cosplay")
+        assert r_cosplay_html.status_code == 200
+        assert html_calls[-1] == (1, "a", "another", "tr", "cosplay")
+
         r_cats = client.get("/api/v2/discovery/categories")
         assert r_cats.status_code == 200
         cats_data = r_cats.json()["data"]
         assert "doujin" in cats_data["sub_categories"]
-        assert all(c.get("type") != "search" for c in cats_data["categories"])
+        assert "meiman" in cats_data["sub_categories"]
+        assert [c["slug"] for c in cats_data["categories"]] == ["", "another_cosplay"]
 
         r_3d = client.get("/api/v2/discovery/ranking/all?category=3D")
         assert r_3d.status_code == 200

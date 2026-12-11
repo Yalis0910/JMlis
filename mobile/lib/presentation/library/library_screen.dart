@@ -496,7 +496,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         message: Text(
           i18n.fmt(i18n.s.lanActionMetaTpl, {
             'chapters': eps.length,
-            'size': (item.sizeBytes / 1024 / 1024).toStringAsFixed(1),
+            'mb': (item.sizeBytes / 1024 / 1024).toStringAsFixed(1),
           }),
         ),
         actions: [
@@ -532,7 +532,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               child: Text(
                 eps.length == 1
                     ? i18n.fmt(i18n.s.readNowSingleTpl, {
-                        'name': ep.name.isEmpty
+                        'label': ep.name.isEmpty
                             ? i18n.fmt(i18n.s.chapterLabelTpl, {'index': ep.index, 'name': ''}).trim()
                             : i18n.td(ep.name),
                       })
@@ -841,7 +841,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'error': _favError})),
+                Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _favError})),
                 const SizedBox(height: 12),
                 CupertinoButton.filled(
                   onPressed: () => _loadFavorites(forceRefresh: true),
@@ -1001,7 +1001,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${h.source == 'local' ? i18n.s.historyLocalPrefix : ''}${i18n.fmt(i18n.s.historyProgressTpl, {'page': h.pageIndex + 1, 'total': h.totalPages})}',
+                                i18n.fmt(i18n.s.historyProgressTpl, {
+                                  'prefix': h.source == 'local' ? i18n.s.historyLocalPrefix : '',
+                                  'page': h.pageIndex + 1,
+                                  'total': h.totalPages,
+                                }),
                                 style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
                               ),
                               const SizedBox(height: 7),
@@ -1350,7 +1354,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              '${b.chapterTitle.isNotEmpty ? '${i18n.td(b.chapterTitle)} · ' : ''}${i18n.fmt(i18n.s.bookmarkPageTpl, {'page': b.pageIndex + 1})}',
+                              i18n.fmt(i18n.s.bookmarkPageTpl, {
+                                'chapter': b.chapterTitle.isNotEmpty ? '${i18n.td(b.chapterTitle)} · ' : '',
+                                'page': b.pageIndex + 1,
+                              }),
                               style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
                             ),
                             if (b.note.isNotEmpty) ...[
@@ -1613,7 +1620,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             context: context,
             builder: (ctx) => CupertinoAlertDialog(
               title: Text(i18n.s.exportSuccess),
-              content: Text(i18n.fmt(i18n.s.exportSavedTpl, {'fileName': exported.fileName})),
+              content: Text(i18n.fmt(i18n.s.exportSavedTpl, {'file': exported.fileName})),
               actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
             ),
           );
@@ -2044,7 +2051,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     final activeDownloadsCount = offlineTasks.where((t) => t.status.isActive).length;
     final downloadedLabel = activeDownloadsCount > 0
-        ? i18n.fmt(i18n.s.downloadedBadgeQueueTpl, {'count': offlineAlbums.length, 'queue': activeDownloadsCount})
+        ? i18n.fmt(i18n.s.downloadedBadgeQueueTpl, {'count': offlineAlbums.length, 'active': activeDownloadsCount})
         : i18n.fmt(i18n.s.downloadedBadgeTpl, {'count': offlineAlbums.length});
 
     final subTabItems = [
@@ -2728,7 +2735,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           Text(
                             i18n.fmt(i18n.s.serverDlMetaTpl, {
                               'status': t.status.toUpperCase(),
-                              'pct': t.progress,
+                              'progress': t.progress,
                               'done': t.completedCount,
                               'total': t.totalCount,
                             }),

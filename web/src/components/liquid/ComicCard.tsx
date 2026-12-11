@@ -48,6 +48,9 @@ export function ComicCard({
 }) {
   const { t, td } = useI18n();
   const storeDensity = useAppStore((s) => s.gridDensity);
+  const showCovers = useAppStore((s) => s.showCovers);
+  const coverPrivacyMode = useAppStore((s) => s.coverPrivacyMode);
+  const effectivePrivacy = coverPrivacyMode || (showCovers ? 'show' : 'hide');
   const resolvedDensity = sanitizeGridDensity(density ?? storeDensity);
   const isCompact = resolvedDensity === 'compact';
   const isDense = resolvedDensity === 'dense';
@@ -86,6 +89,7 @@ export function ComicCard({
           src={album.cover_url}
           alt={displayTitle}
           fallbackTitle={displayTitle}
+          compactPreview={isNarrow}
           className="transition-transform duration-300 group-hover:scale-[1.03]"
         />
 
@@ -95,7 +99,7 @@ export function ComicCard({
           } bg-gradient-to-t from-[#0f1920]/65 via-[#0f1920]/15 to-transparent`}
         />
 
-        {typeof rank === 'number' && <RankPill rank={rank} dense={isNarrow} />}
+        {typeof rank === 'number' && !isNarrow && <RankPill rank={rank} dense={isNarrow} />}
 
         {badge ? (
           <span
@@ -114,7 +118,11 @@ export function ComicCard({
         ) : (
           categoryLabel && (
             <span
-              className={`${chipHideClass} absolute top-2.5 right-2.5 z-10 max-w-[84px] truncate px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold tracking-wide text-white/95 backdrop-blur-md`}
+              className={
+                isNarrow
+                  ? 'absolute top-1.5 right-1.5 sm:top-2 sm:right-2 z-10 max-w-[56px] sm:max-w-[84px] truncate px-1.5 sm:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-semibold tracking-wide text-white/95 backdrop-blur-md'
+                  : 'absolute top-2.5 right-2.5 z-10 max-w-[84px] truncate px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold tracking-wide text-white/95 backdrop-blur-md'
+              }
               style={{
                 backgroundColor: 'rgba(23, 43, 50, 0.64)',
                 border: '1px solid rgba(199, 228, 229, 0.28)',
@@ -129,10 +137,12 @@ export function ComicCard({
 
         {/* Clear Glass Metadata Chips over Cover Texture */}
         <div
-          className={`${chipHideClass} absolute bottom-2 left-2 right-2 items-center justify-start gap-1.5 text-[10.5px] text-white/95 font-medium`}
+          className={`${chipHideClass} pointer-events-none absolute bottom-2 left-2 ${
+            effectivePrivacy === 'blur' ? (isNarrow ? 'right-10' : 'right-10 sm:right-20') : 'right-2'
+          } items-center justify-start gap-1.5 text-[10.5px] text-white/95 font-medium`}
         >
           <span
-            className="px-2 py-0.5 rounded-full backdrop-blur-md tabular-nums"
+            className="max-w-full truncate px-2 py-0.5 rounded-full backdrop-blur-md tabular-nums"
             style={{
               backgroundColor: 'rgba(15, 25, 32, 0.44)',
               boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.34)',

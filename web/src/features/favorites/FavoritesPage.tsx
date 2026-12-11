@@ -1081,7 +1081,7 @@ export function FavoritesPage() {
                     }`}
                   >
                     <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={track.cover_url || `/api/v2/media/cover/${track.album_id}`} alt={td(track.title)} />
+                      <CoverImage src={track.cover_url || `/api/v2/media/cover/${track.album_id}`} alt={td(track.title)} allowPreview={false} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2">
@@ -1186,7 +1186,7 @@ export function FavoritesPage() {
                   }`}
                 >
                   <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                    <CoverImage src={b.cover_url || `/api/v2/media/cover/${b.album_id}`} alt={td(b.title)} />
+                    <CoverImage src={b.cover_url || `/api/v2/media/cover/${b.album_id}`} alt={td(b.title)} allowPreview={false} />
                   </div>
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-2">
@@ -1285,7 +1285,7 @@ export function FavoritesPage() {
                     }`}
                   >
                     <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={h.cover_url || `/api/v2/media/cover/${h.album_id}`} alt={td(h.title)} />
+                      <CoverImage src={h.cover_url || `/api/v2/media/cover/${h.album_id}`} alt={td(h.title)} allowPreview={false} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center gap-2">

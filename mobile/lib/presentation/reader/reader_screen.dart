@@ -12,6 +12,7 @@ import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
+import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
 
 class VerticalPageExtent {
@@ -287,6 +288,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Timer? _autoTimer;
   String? _modeBanner;
   Timer? _bannerTimer;
+  List<String> _localShelfIds = const [];
+  bool _localFavBusy = false;
 
   @override
   void initState() {
@@ -302,10 +305,62 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncLayoutMetrics();
       _loadChapter();
+      _loadLocalShelfStatus();
       if (_episodes.isEmpty) {
         _loadEpisodes();
       }
     });
+  }
+
+  Future<void> _loadLocalShelfStatus() async {
+    try {
+      final ids = await ref.read(hybridControllerProvider.notifier).listAlbumShelves(widget.albumId);
+      if (mounted) setState(() => _localShelfIds = ids);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleLocalFavorite() async {
+    if (_localFavBusy) return;
+    final i18n = ref.read(appI18nProvider);
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    setState(() => _localFavBusy = true);
+    try {
+      final res = await ctrl.toggleDefaultLocalFavorite(
+        albumId: widget.albumId,
+        title: widget.title,
+        coverUrl: widget.coverUrl,
+        defaultShelfName: i18n.s.defaultLocalFavShelfName,
+      );
+      if (!mounted) return;
+      setState(() => _localShelfIds = res.shelfIds);
+      if (res.added) {
+        _showModeBanner(i18n.s.localFavAddedHint);
+      } else if (res.shelfIds.isEmpty) {
+        _showModeBanner(i18n.s.localFavRemovedHint);
+      } else {
+        _showModeBanner(i18n.fmt(i18n.s.localFavRemovedStillInOthersTpl, {'count': res.shelfIds.length}));
+      }
+    } catch (e) {
+      if (mounted) {
+        _showModeBanner(i18n.s.favOpFailed);
+      }
+    } finally {
+      if (mounted) setState(() => _localFavBusy = false);
+    }
+  }
+
+  Future<void> _openLocalShelfPicker() async {
+    final updated = await showLocalShelfPickerSheet(
+      context: context,
+      ref: ref,
+      albumId: widget.albumId,
+      title: widget.title,
+      coverUrl: widget.coverUrl,
+      onShelfIdsChanged: (ids) {
+        if (mounted) setState(() => _localShelfIds = ids);
+      },
+    );
+    if (mounted) setState(() => _localShelfIds = updated);
   }
 
   void _onVerticalTransformChanged() {
@@ -1791,7 +1846,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     final b = albumBms[idx];
                                     return CupertinoListTile(
                                       title: Text(
-                                        '${b.chapterTitle.isNotEmpty ? '${i18n.td(b.chapterTitle)} · ' : ''}${i18n.fmt(i18n.s.bookmarkPageTpl, {'page': b.pageIndex + 1})}',
+                                        i18n.fmt(i18n.s.bookmarkPageTpl, {
+                                          'chapter': b.chapterTitle.isNotEmpty ? '${i18n.td(b.chapterTitle)} · ' : '',
+                                          'page': b.pageIndex + 1,
+                                        }),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -1936,7 +1994,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
-                              title: Text(i18n.fmt(i18n.s.readerPageGapTpl, {'px': settings.readerPageGap})),
+                              title: Text(i18n.fmt(i18n.s.readerPageGapTpl, {'gap': settings.readerPageGap})),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -2183,9 +2241,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                             ),
                                             child: Text(
                                               i18n.fmt(i18n.s.readerNextChapterBarTpl, {
-                                                'index': nextEp.index,
-                                                'name': i18n.td(nextEp.name),
-                                              }).trim(),
+                                                'chapter': i18n.fmt(i18n.s.chapterLabelTpl, {
+                                                  'index': nextEp.index,
+                                                  'name': i18n.td(nextEp.name),
+                                                }).trim(),
+                                              }),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
@@ -2485,6 +2545,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             },
                           ),
                           const SizedBox(width: 6),
+                          GestureDetector(
+                            onLongPress: _openLocalShelfPicker,
+                            child: LiquidSpringControl(
+                              onTap: _localFavBusy ? null : _toggleLocalFavorite,
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: _localShelfIds.isNotEmpty
+                                      ? const Color(0xFFFBBF24).withValues(alpha: 0.24)
+                                      : CupertinoColors.white.withValues(alpha: 0.14),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                  size: 16,
+                                  color: _localShelfIds.isNotEmpty
+                                      ? const Color(0xFFFBBF24)
+                                      : CupertinoColors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
                           LiquidSpringControl(
                             onTap: _toggleAutoPlay,
                             child: Container(
@@ -2534,25 +2618,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 CupertinoIcons.slider_horizontal_3,
                                 size: 16,
                                 color: CupertinoColors.white,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          ValueListenableBuilder<int>(
-                            valueListenable: _pageNotifier,
-                            builder: (_, pageIdx, __) => Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: CupertinoColors.white.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '${_images.isEmpty ? 0 : pageIdx + 1}/${_images.length}',
-                                style: const TextStyle(
-                                  color: LiquidTokens.lightIce,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
                               ),
                             ),
                           ),
