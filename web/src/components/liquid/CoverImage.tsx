@@ -11,6 +11,8 @@ export function CoverImage({
   fallbackTitle,
   loading = 'lazy',
   allowRetry = false,
+  allowPreview = true,
+  compactPreview = false,
 }: {
   src?: string;
   alt: string;
@@ -18,6 +20,8 @@ export function CoverImage({
   fallbackTitle?: string;
   loading?: 'lazy' | 'eager';
   allowRetry?: boolean;
+  allowPreview?: boolean;
+  compactPreview?: boolean;
 }) {
   const { t, td } = useI18n();
   const showCovers = useAppStore((s) => s.showCovers);
@@ -74,7 +78,7 @@ export function CoverImage({
               status === 'loaded' ? 'opacity-100 scale-100' : 'opacity-0 scale-[1.02]'
             } ${isBlurred ? 'blur-xl scale-110' : ''}`}
           />
-          {effectiveMode === 'blur' && status === 'loaded' && (
+          {allowPreview && effectiveMode === 'blur' && status === 'loaded' && (
             <button
               type="button"
               onClick={(e) => {
@@ -83,14 +87,21 @@ export function CoverImage({
                 setTempReveal((v) => !v);
               }}
               title={isBlurred ? t('cover.previewTitle') : t('cover.blurTitle')}
-              className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-medium text-white backdrop-blur-md cursor-pointer"
+              aria-label={isBlurred ? t('cover.previewTitle') : t('cover.blurTitle')}
+              className={
+                compactPreview
+                  ? 'absolute bottom-1.5 right-1.5 sm:bottom-2 sm:right-2 z-10 w-6 h-6 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-full text-white backdrop-blur-md cursor-pointer'
+                  : 'absolute bottom-2 right-2 z-10 w-7 h-7 sm:w-auto sm:h-auto inline-flex items-center justify-center gap-1 sm:px-2 sm:py-0.5 rounded-full text-[10.5px] font-medium text-white backdrop-blur-md cursor-pointer'
+              }
               style={{
-                backgroundColor: 'rgba(15, 25, 32, 0.56)',
+                backgroundColor: 'rgba(15, 25, 32, 0.58)',
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35)',
               }}
             >
-              {isBlurred ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-              <span>{isBlurred ? t('cover.preview') : t('cover.mask')}</span>
+              {isBlurred ? <Eye className="w-3 h-3 shrink-0" /> : <EyeOff className="w-3 h-3 shrink-0" />}
+              {!compactPreview && (
+                <span className="hidden sm:inline">{isBlurred ? t('cover.preview') : t('cover.mask')}</span>
+              )}
             </button>
           )}
         </>

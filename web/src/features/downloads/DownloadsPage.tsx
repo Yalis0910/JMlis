@@ -216,7 +216,7 @@ export function DownloadsPage() {
                     className="min-w-0 flex items-center gap-3 text-left cursor-pointer"
                   >
                     <div className="w-11 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={`/api/v2/media/cover/${task.album_id}`} alt={displayTitle} />
+                      <CoverImage src={`/api/v2/media/cover/${task.album_id}`} alt={displayTitle} allowPreview={false} />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[14.5px] font-semibold truncate">

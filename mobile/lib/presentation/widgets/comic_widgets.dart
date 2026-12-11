@@ -358,6 +358,9 @@ class ModernComicCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final i18n = ref.watch(appI18nProvider);
+    final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
+    final privacy = ref.watch(hybridControllerProvider.select((s) => s.settings.coverPrivacyMode));
+    final resolvedColumns = resolveComicGridColumns(context, gridSetting);
     final categoryLabel = i18n.td(album.category.trim());
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -371,6 +374,7 @@ class ModernComicCard extends ConsumerWidget {
         final titleSize = isUltraCompact ? 10.5 : (isCompact ? 11.5 : 13.5);
         final authorSize = isUltraCompact ? 9.5 : (isCompact ? 10.0 : 11.5);
         final showSecondaryChips = !isCompact;
+        final hideRankBadge = resolvedColumns >= 3 || isCompact;
         final chipInset = isUltraCompact ? 4.0 : (isCompact ? 5.0 : 7.0);
 
         return LiquidSpringControl(
@@ -413,7 +417,7 @@ class ModernComicCard extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      if (rank != null)
+                      if (rank != null && !hideRankBadge)
                         Positioned(
                           top: chipInset,
                           left: chipInset,
@@ -474,26 +478,29 @@ class ModernComicCard extends ConsumerWidget {
                             ),
                           ),
                         )
-                      else if (showSecondaryChips && categoryLabel.isNotEmpty)
+                      else if (categoryLabel.isNotEmpty)
                         Positioned(
-                          top: 7,
-                          right: 7,
+                          top: chipInset,
+                          right: chipInset,
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 82),
+                            constraints: BoxConstraints(maxWidth: isUltraCompact ? 50 : (isCompact ? 68 : 82)),
                             child: LiquidGlassSurface(
                               variant: LiquidGlassVariant.clear,
                               onDarkScene: true,
                               borderRadius: 999,
-                              blurSigma: 10,
+                              blurSigma: isCompact ? 8 : 10,
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 8),
+                                  vertical: isCompact ? 2 : 3,
+                                ),
                                 color: LiquidTokens.lightSceneDeep.withValues(alpha: 0.30),
                                 child: Text(
                                   categoryLabel,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 10,
+                                  style: TextStyle(
+                                    fontSize: isUltraCompact ? 8.5 : (isCompact ? 9 : 10),
                                     fontWeight: FontWeight.w600,
                                     height: 1.15,
                                     color: CupertinoColors.white,
@@ -506,31 +513,37 @@ class ModernComicCard extends ConsumerWidget {
                       if (showSecondaryChips)
                         Positioned(
                           left: 7,
-                          right: 7,
+                          right: privacy == CoverPrivacyMode.blur ? 40 : 7,
                           bottom: 7,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF0F1920).withValues(alpha: 0.52),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: CupertinoColors.white.withValues(alpha: 0.25),
-                                    width: 0.6,
+                          child: IgnorePointer(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.start,
+                              children: [
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0F1920).withValues(alpha: 0.52),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: CupertinoColors.white.withValues(alpha: 0.25),
+                                        width: 0.6,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'JM${album.albumId}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: CupertinoColors.white,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                                child: Text(
-                                  'JM${album.albumId}',
-                                  style: const TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: CupertinoColors.white,
-                                  ),
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                     ],
@@ -1170,5 +1183,241 @@ class _LiquidPaginationBarState extends ConsumerState<LiquidPaginationBar> {
         ],
       ),
     );
+  }
+}
+
+/// Shared modal picker for toggling/creating/managing local shelves for an album.
+Future<List<String>> showLocalShelfPickerSheet({
+  required BuildContext context,
+  required WidgetRef ref,
+  required String albumId,
+  required String title,
+  String author = '',
+  String coverUrl = '',
+  List<String> tags = const [],
+  ValueChanged<List<String>>? onShelfIdsChanged,
+}) async {
+  final i18n = ref.read(appI18nProvider);
+  final ctrl = ref.read(hybridControllerProvider.notifier);
+  try {
+    final results = await Future.wait([
+      ctrl.listShelves(),
+      ctrl.listAlbumShelves(albumId),
+    ]);
+    var shelves = results[0] as List<LocalShelfModel>;
+    var joined = (results[1] as List<String>).toSet();
+    onShelfIdsChanged?.call(joined.toList());
+    if (!context.mounted) return joined.toList();
+
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          Future<void> createAndAdd() async {
+            final textCtrl = TextEditingController();
+            final name = await showCupertinoDialog<String>(
+              context: ctx,
+              builder: (dctx) => CupertinoAlertDialog(
+                title: Text(i18n.s.newShelfTitle),
+                content: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: CupertinoTextField(controller: textCtrl, placeholder: i18n.s.enterShelfName),
+                ),
+                actions: [
+                  CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(dctx)),
+                  CupertinoDialogAction(
+                    isDefaultAction: true,
+                    onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
+                    child: Text(i18n.s.createAndJoin),
+                  ),
+                ],
+              ),
+            );
+            textCtrl.dispose();
+            if (name == null || name.isEmpty) return;
+            final created = await ctrl.saveShelf(name);
+            await ctrl.addShelfItem(
+              created.shelfId,
+              albumId: albumId,
+              title: title,
+              author: author,
+              coverUrl: coverUrl,
+              tags: tags,
+            );
+            shelves = await ctrl.listShelves();
+            joined.add(created.shelfId);
+            onShelfIdsChanged?.call(joined.toList());
+            if (ctx.mounted) setSheetState(() {});
+          }
+
+          Future<void> manageShelf(LocalShelfModel s) async {
+            final action = await showCupertinoModalPopup<String>(
+              context: ctx,
+              builder: (actx) => CupertinoActionSheet(
+                title: Text(s.name),
+                actions: [
+                  CupertinoActionSheetAction(
+                    onPressed: () => Navigator.pop(actx, 'rename'),
+                    child: Text(i18n.s.renameFolder),
+                  ),
+                  CupertinoActionSheetAction(
+                    isDestructiveAction: true,
+                    onPressed: () => Navigator.pop(actx, 'delete'),
+                    child: Text(i18n.s.deleteFolder),
+                  ),
+                ],
+                cancelButton: CupertinoActionSheetAction(
+                  onPressed: () => Navigator.pop(actx),
+                  child: Text(i18n.s.cancel),
+                ),
+              ),
+            );
+            if (action == 'rename' && ctx.mounted) {
+              final textCtrl = TextEditingController(text: s.name);
+              final nextName = await showCupertinoDialog<String>(
+                context: ctx,
+                builder: (dctx) => CupertinoAlertDialog(
+                  title: Text(i18n.s.renameShelfTitle),
+                  content: Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: CupertinoTextField(controller: textCtrl, placeholder: i18n.s.enterNewName),
+                  ),
+                  actions: [
+                    CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(dctx)),
+                    CupertinoDialogAction(
+                      isDefaultAction: true,
+                      onPressed: () => Navigator.pop(dctx, textCtrl.text.trim()),
+                      child: Text(i18n.s.save),
+                    ),
+                  ],
+                ),
+              );
+              textCtrl.dispose();
+              if (nextName != null && nextName.isNotEmpty && nextName != s.name) {
+                await ctrl.saveShelf(nextName, shelfId: s.shelfId);
+                shelves = await ctrl.listShelves();
+                if (ctx.mounted) setSheetState(() {});
+              }
+            } else if (action == 'delete' && ctx.mounted) {
+              await ctrl.deleteShelf(s.shelfId);
+              joined.remove(s.shelfId);
+              onShelfIdsChanged?.call(joined.toList());
+              shelves = await ctrl.listShelves();
+              if (ctx.mounted) setSheetState(() {});
+            }
+          }
+
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: MediaQuery.of(ctx).size.height * 0.56,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            i18n.s.addToLocalShelf,
+                            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                          ),
+                          CupertinoButton(
+                            padding: EdgeInsets.zero,
+                            onPressed: createAndAdd,
+                            child: Text(i18n.s.newPlus),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Expanded(
+                        child: shelves.isEmpty
+                            ? Center(
+                                child: Text(
+                                  i18n.s.noShelvesHint,
+                                  style: TextStyle(color: LiquidTokens.muted(ctx)),
+                                ),
+                              )
+                            : LiquidSolidCard(
+                                padding: EdgeInsets.zero,
+                                child: ListView.separated(
+                                  itemCount: shelves.length,
+                                  separatorBuilder: (_, __) => Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                                  itemBuilder: (_, idx) {
+                                    final s = shelves[idx];
+                                    final active = joined.contains(s.shelfId);
+                                    return CupertinoListTile(
+                                      title: Text(s.name),
+                                      subtitle: Text(i18n.fmt(i18n.s.worksCountTpl, {'count': s.itemCount})),
+                                      trailing: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            active ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
+                                            color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.muted(ctx),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          CupertinoButton(
+                                            padding: const EdgeInsets.all(4),
+                                            onPressed: () => manageShelf(s),
+                                            child: Icon(
+                                              CupertinoIcons.ellipsis,
+                                              size: 18,
+                                              color: LiquidTokens.muted(ctx),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      onTap: () async {
+                                        if (active) {
+                                          await ctrl.removeShelfItem(s.shelfId, albumId);
+                                          joined.remove(s.shelfId);
+                                        } else {
+                                          await ctrl.addShelfItem(
+                                            s.shelfId,
+                                            albumId: albumId,
+                                            title: title,
+                                            author: author,
+                                            coverUrl: coverUrl,
+                                            tags: tags,
+                                          );
+                                          joined.add(s.shelfId);
+                                        }
+                                        onShelfIdsChanged?.call(joined.toList());
+                                        shelves = await ctrl.listShelves();
+                                        if (ctx.mounted) setSheetState(() {});
+                                      },
+                                    );
+                                  },
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    return joined.toList();
+  } catch (e) {
+    if (context.mounted) {
+      showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text(i18n.s.readShelvesFailed),
+          content: Text('$e'.replaceFirst('Exception: ', '')),
+          actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+        ),
+      );
+    }
+    return const [];
   }
 }

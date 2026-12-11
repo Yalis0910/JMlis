@@ -410,7 +410,9 @@ export function SearchPage() {
                 <p className="text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
                   {hiddenCount > 0
                     ? t('search.allHidden', { count: hiddenCount })
-                    : t('search.emptyResult')}
+                    : queryText.trim().length === 1 && searchType !== 'author'
+                      ? t('search.shortQueryEmpty')
+                      : t('search.emptyResult')}
                 </p>
               </div>
             ) : (

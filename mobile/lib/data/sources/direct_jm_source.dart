@@ -518,8 +518,8 @@ class DirectJmSource implements ComicDataSource {
     for (final item in (d['categories'] as List?) ?? const []) {
       if (item is! Map) continue;
       final m = Map<String, dynamic>.from(item);
-      if ('${m['type'] ?? ''}' == 'search') continue;
       final slug = '${m['slug'] ?? ''}'.trim();
+      if ('${m['type'] ?? ''}' == 'search' && slug != 'another_cosplay') continue;
       final id = '${m['id'] ?? ''}'.trim();
       final val = slug.isNotEmpty ? slug : id;
       final label = '${m['name'] ?? m['title'] ?? ''}'.trim();
@@ -582,8 +582,17 @@ class DirectJmSource implements ComicDataSource {
     return list.map((a) => _parseRawAlbum(Map<String, dynamic>.from(a))).toList();
   }
 
+  static String _normalizeCategory(String category) {
+    final c = category.trim();
+    if (c.isEmpty || c == 'ALL') return '0';
+    if (c == 'english_site') return 'meiman';
+    if (c == 'doujin_cosplay') return 'another_cosplay';
+    return c;
+  }
+
   @override
   Future<PagedComicsResult> getRanking(String type, {int page = 1, String category = '0'}) async {
+    final cat = _normalizeCategory(category);
     final o = switch (type) {
       'day' => 'mv_t',
       'week' => 'mv_w',
@@ -594,11 +603,11 @@ class DirectJmSource implements ComicDataSource {
       _ => 'mv_t',
     };
     return _fetchVirtualPaged(
-      'rank|$type|$category',
+      'rank|$type|$cat',
       page,
       (upPage) => _reqApi(
         '/categories/filter',
-        query: {'page': upPage, 'order': '', 'c': category, 'o': o},
+        query: {'page': upPage, 'order': '', 'c': cat, 'o': o},
       ),
     );
   }
@@ -611,14 +620,15 @@ class DirectJmSource implements ComicDataSource {
     String category = '0',
     String? subCategory,
   }) async {
+    final cat = _normalizeCategory(category);
     final safeOrder = (orderBy == 'tr' || orderBy == 'md') ? 'mv' : orderBy;
     final o = time == 'a' ? safeOrder : '${safeOrder}_$time';
     return _fetchVirtualPaged(
-      'filter|$time|$safeOrder|$category',
+      'filter|$time|$safeOrder|$cat',
       page,
       (upPage) => _reqApi(
         '/categories/filter',
-        query: {'page': upPage, 'order': '', 'c': category, 'o': o},
+        query: {'page': upPage, 'order': '', 'c': cat, 'o': o},
       ),
     );
   }

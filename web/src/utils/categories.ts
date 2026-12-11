@@ -17,10 +17,9 @@ export const FALLBACK_CATEGORIES: CategoryOption[] = [
   { value: 'single', label: '单行本' },
   { value: 'short', label: '短篇' },
   { value: 'hanman', label: '韩漫' },
-  { value: 'meiman', label: '美漫' },
+  { value: 'meiman', label: 'English / 美漫' },
   { value: 'another', label: '其他' },
-  { value: 'english_site', label: 'Eng' },
-  { value: 'doujin_cosplay', label: 'Cosplay' },
+  { value: 'another_cosplay', label: 'Cosplay' },
 ];
 
 export const FALLBACK_SUB_CATEGORIES: Record<string, SubCategoryOption[]> = {
@@ -50,6 +49,14 @@ export const FALLBACK_SUB_CATEGORIES: Record<string, SubCategoryOption[]> = {
     { slug: 'cosplay', name: 'Cosplay' },
   ],
   hanman: [{ slug: 'chinese', name: '汉化' }],
+  meiman: [
+    { slug: 'irodori', name: 'IRODORI' },
+    { slug: 'fakku', name: 'FAKKU' },
+    { slug: '18scan', name: '18scan' },
+    { slug: 'manhwa', name: 'Manhwa' },
+    { slug: 'comic', name: 'Comic' },
+    { slug: 'other', name: 'Other' },
+  ],
 };
 
 const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
@@ -59,10 +66,9 @@ const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     single: '单行本',
     short: '短篇',
     hanman: '韩漫',
-    meiman: '美漫',
+    meiman: 'English / 美漫',
     another: '其他',
-    english_site: 'Eng',
-    doujin_cosplay: 'Cosplay',
+    another_cosplay: 'Cosplay',
   },
   'zh-Hant': {
     '0': '全部',
@@ -70,10 +76,9 @@ const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     single: '單行本',
     short: '短篇',
     hanman: '韓漫',
-    meiman: '美漫',
+    meiman: 'English / 美漫',
     another: '其他',
-    english_site: 'Eng',
-    doujin_cosplay: 'Cosplay',
+    another_cosplay: 'Cosplay',
   },
   en: {
     '0': 'All',
@@ -81,10 +86,9 @@ const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     single: 'Tankobon',
     short: 'Short',
     hanman: 'Korean',
-    meiman: 'Western',
+    meiman: 'English Manga',
     another: 'Other',
-    english_site: 'Eng',
-    doujin_cosplay: 'Cosplay',
+    another_cosplay: 'Cosplay',
   },
 };
 
@@ -99,6 +103,11 @@ const SUB_CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     other: '其他',
     '3d': '3D',
     cosplay: 'Cosplay',
+    irodori: 'IRODORI',
+    fakku: 'FAKKU',
+    '18scan': '18scan',
+    manhwa: 'Manhwa',
+    comic: 'Comic',
   },
   'zh-Hant': {
     chinese: '漢化',
@@ -110,6 +119,11 @@ const SUB_CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     other: '其他',
     '3d': '3D',
     cosplay: 'Cosplay',
+    irodori: 'IRODORI',
+    fakku: 'FAKKU',
+    '18scan': '18scan',
+    manhwa: 'Manhwa',
+    comic: 'Comic',
   },
   en: {
     chinese: 'Chinese',
@@ -121,6 +135,11 @@ const SUB_CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     other: 'Other',
     '3d': '3D',
     cosplay: 'Cosplay',
+    irodori: 'IRODORI',
+    fakku: 'FAKKU',
+    '18scan': '18scan',
+    manhwa: 'Manhwa',
+    comic: 'Comic',
   },
 };
 

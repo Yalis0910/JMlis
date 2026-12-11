@@ -12,7 +12,7 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
 
 <p>
   <a href="https://github.com/Yalis0910/JMlis/releases"><img src="https://img.shields.io/github/v/release/Yalis0910/JMlis?style=flat-square&color=25414A&label=Release" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Version-2.7.0-25414A?style=flat-square" alt="Version 2.7.0" />
+  <img src="https://img.shields.io/badge/Version-2.7.1-25414A?style=flat-square" alt="Version 2.7.1" />
   <img src="https://img.shields.io/badge/Web-React%2019%20%2B%20TS-0f172a?style=flat-square" alt="Web: React 19 + TS" />
   <img src="https://img.shields.io/badge/Mobile-Flutter%20Android-1e293b?style=flat-square" alt="Mobile: Flutter Android" />
   <img src="https://img.shields.io/badge/Server-FastAPI%20%2B%20SQLite-2a7b62?style=flat-square" alt="Server: FastAPI + SQLite" />

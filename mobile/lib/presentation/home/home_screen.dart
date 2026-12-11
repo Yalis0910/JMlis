@@ -507,7 +507,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'error': _error}), textAlign: TextAlign.center),
+                      Text(i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error}), textAlign: TextAlign.center),
                       const SizedBox(height: 14),
                       LiquidSpringControl(
                         onTap: _load,

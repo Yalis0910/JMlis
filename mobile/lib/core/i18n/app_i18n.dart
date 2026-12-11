@@ -98,10 +98,9 @@ class AppI18n {
     'single': '单行本',
     'short': '短篇',
     'hanman': '韩漫',
-    'meiman': '美漫',
+    'meiman': 'English / 美漫',
     'another': '其他',
-    'english_site': 'Eng',
-    'doujin_cosplay': 'Cosplay',
+    'another_cosplay': 'Cosplay',
   };
 
   static const _catZhHant = <String, String>{
@@ -110,10 +109,9 @@ class AppI18n {
     'single': '單行本',
     'short': '短篇',
     'hanman': '韓漫',
-    'meiman': '美漫',
+    'meiman': 'English / 美漫',
     'another': '其他',
-    'english_site': 'Eng',
-    'doujin_cosplay': 'Cosplay',
+    'another_cosplay': 'Cosplay',
   };
 
   static const _catEn = <String, String>{
@@ -122,10 +120,9 @@ class AppI18n {
     'single': 'Tankobon',
     'short': 'Short',
     'hanman': 'Korean',
-    'meiman': 'Western',
+    'meiman': 'English Manga',
     'another': 'Other',
-    'english_site': 'Eng',
-    'doujin_cosplay': 'Cosplay',
+    'another_cosplay': 'Cosplay',
   };
 
   static const _subCatZhHans = <String, String>{
@@ -138,6 +135,11 @@ class AppI18n {
     'other': '其他',
     '3d': '3D',
     'cosplay': 'Cosplay',
+    'irodori': 'IRODORI',
+    'fakku': 'FAKKU',
+    '18scan': '18scan',
+    'manhwa': 'Manhwa',
+    'comic': 'Comic',
   };
 
   static const _subCatZhHant = <String, String>{
@@ -150,6 +152,11 @@ class AppI18n {
     'other': '其他',
     '3d': '3D',
     'cosplay': 'Cosplay',
+    'irodori': 'IRODORI',
+    'fakku': 'FAKKU',
+    '18scan': '18scan',
+    'manhwa': 'Manhwa',
+    'comic': 'Comic',
   };
 
   static const _subCatEn = <String, String>{
@@ -162,6 +169,11 @@ class AppI18n {
     'other': 'Other',
     '3d': '3D',
     'cosplay': 'Cosplay',
+    'irodori': 'IRODORI',
+    'fakku': 'FAKKU',
+    '18scan': '18scan',
+    'manhwa': 'Manhwa',
+    'comic': 'Comic',
   };
 }
 
@@ -264,6 +276,10 @@ class AppStrings {
   final String directFilterTip;
   final String selectWeekIssue;
   final String weekIssueTpl;
+  final String exploreEmptyResults;
+  final String exploreBlockedAllTpl;
+  final String searchShortQueryEmpty;
+  final String rankingCosplayTimeEmpty;
 
   // Detail
   final String chooseCloudFolder;
@@ -369,6 +385,13 @@ class AppStrings {
   final String startReading;
   final String favorited;
   final String favorite;
+  final String defaultLocalFavShelfName;
+  final String localFavBtn;
+  final String localFavSavedCountTpl;
+  final String localFavAddedHint;
+  final String localFavAddedDetailHint;
+  final String localFavRemovedHint;
+  final String localFavRemovedStillInOthersTpl;
 
   // Library
   final String libraryTitle;
@@ -841,6 +864,10 @@ class AppStrings {
     required this.directFilterTip,
     required this.selectWeekIssue,
     required this.weekIssueTpl,
+    required this.exploreEmptyResults,
+    required this.exploreBlockedAllTpl,
+    required this.searchShortQueryEmpty,
+    required this.rankingCosplayTimeEmpty,
     required this.chooseCloudFolder,
     required this.defaultCloudFolder,
     required this.manageCloudFav,
@@ -944,6 +971,13 @@ class AppStrings {
     required this.startReading,
     required this.favorited,
     required this.favorite,
+    required this.defaultLocalFavShelfName,
+    required this.localFavBtn,
+    required this.localFavSavedCountTpl,
+    required this.localFavAddedHint,
+    required this.localFavAddedDetailHint,
+    required this.localFavRemovedHint,
+    required this.localFavRemovedStillInOthersTpl,
     required this.libraryTitle,
     required this.libTabFav,
     required this.libTabShelves,
@@ -1410,6 +1444,10 @@ const AppStrings _zhHans = AppStrings(
   directFilterTip: '直连模式使用 APP 接口；切换局域网模式可解锁二级子分类与评分/评论排序',
   selectWeekIssue: '选择期数',
   weekIssueTpl: '第{id}期',
+  exploreEmptyResults: '暂无符合条件的作品',
+  exploreBlockedAllTpl: '当前页 {count} 部作品均已被屏蔽词隐藏',
+  searchShortQueryEmpty: 'JM 原站常规搜索需输入至少 2 个字符，单字符仅作者搜索可能命中结果',
+  rankingCosplayTimeEmpty: 'JM 上游 Cosplay 分类暂无日/周/月榜数据，请切换「最新」「最多爱心」或「总榜」查看',
   chooseCloudFolder: '选择云端收藏夹',
   defaultCloudFolder: '默认收藏夹 (全部)',
   manageCloudFav: '管理云端收藏',
@@ -1511,8 +1549,15 @@ const AppStrings _zhHans = AppStrings(
   continueReadingPageTpl: '继续阅读 (第{page}页)',
   startReadingPagesTpl: '开始阅读 ({pages}P)',
   startReading: '开始阅读',
-  favorited: '已收藏',
-  favorite: '收藏',
+  favorited: '已云藏',
+  favorite: '云收藏',
+  defaultLocalFavShelfName: '本地收藏',
+  localFavBtn: '本地',
+  localFavSavedCountTpl: '本地·{count}',
+  localFavAddedHint: '已加入「本地收藏」（长按可选其他书单）',
+  localFavAddedDetailHint: '已加入「本地收藏」（再次点击或长按管理书单）',
+  localFavRemovedHint: '已移出「本地收藏」',
+  localFavRemovedStillInOthersTpl: '已从默认「本地收藏」移出（仍在其他 {count} 个书单中）',
   libraryTitle: '书架',
   libTabFav: '云端收藏',
   libTabShelves: '本地书单',
@@ -1822,7 +1867,7 @@ const AppStrings _zhHans = AppStrings(
   coverBlur: '模糊',
   coverHide: '隐藏',
   gridColumnsTitle: '作品网格列数',
-  gridColumnsSub: '作用于列表与书架页；3-4 列时自动精简卡片角标',
+  gridColumnsSub: '作用于列表与书架页；3-4 列时隐藏排行与 ID 角标，保留分类标签',
   gridColumnsAuto: '自动',
   gridColumns2: '2 列',
   gridColumns3: '3 列',
@@ -1978,6 +2023,10 @@ const AppStrings _zhHant = AppStrings(
   directFilterTip: '直連模式使用 APP 介面；切換區域網路模式可解鎖二級子分類與評分/評論排序',
   selectWeekIssue: '選擇期數',
   weekIssueTpl: '第{id}期',
+  exploreEmptyResults: '暫無符合條件的作品',
+  exploreBlockedAllTpl: '目前頁面 {count} 部作品均已被屏蔽詞隱藏',
+  searchShortQueryEmpty: 'JM 原站常規搜尋需輸入至少 2 個字元，單字元僅作者搜尋可能命中結果',
+  rankingCosplayTimeEmpty: 'JM 上游 Cosplay 分類暫無日/週/月榜資料，請切換「最新」「最多愛心」或「總榜」查看',
   chooseCloudFolder: '選擇雲端收藏夾',
   defaultCloudFolder: '預設收藏夾 (全部)',
   manageCloudFav: '管理雲端收藏',
@@ -2079,8 +2128,15 @@ const AppStrings _zhHant = AppStrings(
   continueReadingPageTpl: '繼續閱讀 (第{page}頁)',
   startReadingPagesTpl: '開始閱讀 ({pages}P)',
   startReading: '開始閱讀',
-  favorited: '已收藏',
-  favorite: '收藏',
+  favorited: '已雲藏',
+  favorite: '雲收藏',
+  defaultLocalFavShelfName: '本機收藏',
+  localFavBtn: '本機',
+  localFavSavedCountTpl: '本機·{count}',
+  localFavAddedHint: '已加入「本機收藏」（長按可選其他書單）',
+  localFavAddedDetailHint: '已加入「本機收藏」（再次點擊或長按管理書單）',
+  localFavRemovedHint: '已移出「本機收藏」',
+  localFavRemovedStillInOthersTpl: '已從預設「本機收藏」移出（仍在其他 {count} 個書單中）',
   libraryTitle: '書架',
   libTabFav: '雲端收藏',
   libTabShelves: '本機書單',
@@ -2390,7 +2446,7 @@ const AppStrings _zhHant = AppStrings(
   coverBlur: '模糊',
   coverHide: '隱藏',
   gridColumnsTitle: '作品網格欄數',
-  gridColumnsSub: '作用於列表與書架頁；3-4 欄時自動精簡卡片角標',
+  gridColumnsSub: '作用於列表與書架頁；3-4 欄時隱藏排行與 ID 角標，保留分類標籤',
   gridColumnsAuto: '自動',
   gridColumns2: '2 欄',
   gridColumns3: '3 欄',
@@ -2546,6 +2602,10 @@ const AppStrings _en = AppStrings(
   directFilterTip: 'Direct mode uses APP API; switch to LAN mode for sub-tags and rating/comment sorting',
   selectWeekIssue: 'Select Issue',
   weekIssueTpl: 'Issue #{id}',
+  exploreEmptyResults: 'No matching titles found',
+  exploreBlockedAllTpl: 'All {count} titles on this page were hidden by blocked tags',
+  searchShortQueryEmpty: 'JM requires at least 2 characters for general search; single-character queries only work in Author search.',
+  rankingCosplayTimeEmpty: 'JM upstream Cosplay has no Day/Week/Month data; switch to Latest, Most Liked, or All-Time',
   chooseCloudFolder: 'Choose Cloud Folder',
   defaultCloudFolder: 'Default Folder (All)',
   manageCloudFav: 'Manage Cloud Favorites',
@@ -2647,8 +2707,15 @@ const AppStrings _en = AppStrings(
   continueReadingPageTpl: 'Resume (p.{page})',
   startReadingPagesTpl: 'Read ({pages}P)',
   startReading: 'Read',
-  favorited: 'Saved',
-  favorite: 'Favorite',
+  favorited: 'Cloud ✓',
+  favorite: 'Cloud',
+  defaultLocalFavShelfName: 'Local Favorites',
+  localFavBtn: 'Local',
+  localFavSavedCountTpl: 'Local·{count}',
+  localFavAddedHint: 'Added to Local Favorites (long press for shelves)',
+  localFavAddedDetailHint: 'Added to Local Favorites (tap again or long press for shelves)',
+  localFavRemovedHint: 'Removed from Local Favorites',
+  localFavRemovedStillInOthersTpl: 'Removed from Local Favorites (still in {count} other shelves)',
   libraryTitle: 'Library',
   libTabFav: 'Favorites',
   libTabShelves: 'Shelves',
@@ -2958,7 +3025,7 @@ const AppStrings _en = AppStrings(
   coverBlur: 'Blur',
   coverHide: 'Hide',
   gridColumnsTitle: 'Grid Columns',
-  gridColumnsSub: 'Applies to comic grids; hides extra chips in 3-4 cols',
+  gridColumnsSub: 'Applies to comic grids; hides rank and ID chips in 3-4 cols while keeping category tags',
   gridColumnsAuto: 'Auto',
   gridColumns2: '2 Cols',
   gridColumns3: '3 Cols',

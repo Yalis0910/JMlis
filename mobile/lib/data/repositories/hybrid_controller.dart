@@ -2302,6 +2302,14 @@ class HybridController extends StateNotifier<HybridState> {
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   }
 
+  static const String defaultLocalFavShelfId = 'default_local_fav';
+
+  static bool isDefaultLocalFavShelf(LocalShelfModel shelf) {
+    if (shelf.shelfId == defaultLocalFavShelfId) return true;
+    final clean = shelf.name.trim().toLowerCase();
+    return clean == '本地收藏' || clean == '本機收藏' || clean == 'local favorites';
+  }
+
   Future<LocalShelfModel> saveShelf(String name, {String? shelfId}) async {
     final clean = name.trim();
     if (clean.isEmpty) throw Exception('书单名称不能为空');
@@ -2326,6 +2334,14 @@ class HybridController extends StateNotifier<HybridState> {
       shelves.insert(0, updated);
     }
     await _writeDeviceShelves(shelves);
+    final delShelves = await _readTombstoneList<LocalShelfModel>(_kDeletedShelves, LocalShelfModel.fromJson);
+    if (delShelves.any((s) => s.shelfId == id)) {
+      await _writeTombstoneList(
+        _kDeletedShelves,
+        delShelves.where((s) => s.shelfId != id).toList(),
+        (e) => e.toJson(),
+      );
+    }
     return updated;
   }
 
@@ -2470,6 +2486,47 @@ class HybridController extends StateNotifier<HybridState> {
       ),
     );
     await _writeTombstoneList(_kDeletedShelfItems, delItems, (e) => e.toJson());
+  }
+
+  /// Toggles an album inside the default "Local Favorites" shelf (`default_local_fav`),
+  /// creating that shelf on first use when adding.
+  Future<({bool added, LocalShelfModel shelf, List<String> shelfIds})> toggleDefaultLocalFavorite({
+    required String albumId,
+    required String title,
+    String author = '',
+    String coverUrl = '',
+    List<String> tags = const [],
+    required String defaultShelfName,
+  }) async {
+    final shelves = await listShelves();
+    final joined = (await listAlbumShelves(albumId)).toSet();
+    LocalShelfModel? targetShelf;
+    for (final s in shelves) {
+      if (isDefaultLocalFavShelf(s)) {
+        targetShelf = s;
+        break;
+      }
+    }
+
+    bool added;
+    if (targetShelf != null && joined.contains(targetShelf.shelfId)) {
+      await removeShelfItem(targetShelf.shelfId, albumId);
+      added = false;
+    } else {
+      targetShelf ??= await saveShelf(defaultShelfName, shelfId: defaultLocalFavShelfId);
+      await addShelfItem(
+        targetShelf.shelfId,
+        albumId: albumId,
+        title: title,
+        author: author,
+        coverUrl: coverUrl,
+        tags: tags,
+      );
+      added = true;
+    }
+
+    final updatedShelfIds = await listAlbumShelves(albumId);
+    return (added: added, shelf: targetShelf, shelfIds: updatedShelfIds);
   }
 }
 
