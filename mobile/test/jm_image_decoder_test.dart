@@ -5,7 +5,7 @@ import 'package:image/image.dart' as img;
 import 'package:jmlis/core/network/jm_image_decoder.dart';
 
 void main() {
-  test('getNumByUrl matches JMComic segmentation rules', () {
+  test('getNumByUrl matches JMComic segmentation rules and skips GIFs', () {
     expect(JmImageDecoder.getNum(220980, 200000, '00001'), 0);
     expect(JmImageDecoder.getNum(220980, 250000, '00001'), 10);
     final n = JmImageDecoder.getNumByUrl(
@@ -13,6 +13,36 @@ void main() {
       'https://cdn-msp.jmapiproxy1.cc/media/photos/498976/00001.webp?v=1',
     );
     expect(n >= 2 && n % 2 == 0, isTrue);
+
+    expect(
+      JmImageDecoder.getNumByUrl(
+        220980,
+        'https://cdn-msp2.jmapiproxy2.cc/media/photos/279111/00001.gif',
+      ),
+      0,
+    );
+    expect(
+      JmImageDecoder.getNumByUrl(
+        220980,
+        'https://cdn-msp2.jmapiproxy2.cc/media/photos/279111/00002.GIF?v=123#frag',
+      ),
+      0,
+    );
+  });
+
+  test('decodeStrips preserves GIF and multi-frame animated images untouched', () async {
+    final frame1 = img.Image(width: 12, height: 24)..clear(img.ColorRgb8(255, 0, 0));
+    final frame2 = img.Image(width: 12, height: 24)..clear(img.ColorRgb8(0, 255, 0));
+    frame1.addFrame(frame2);
+    final gifBytes = Uint8List.fromList(img.encodeGif(frame1));
+
+    expect(JmImageDecoder.isGifBytes(gifBytes), isTrue);
+    expect(JmImageDecoder.decodeStripsSync(gifBytes, 12), equals(gifBytes));
+    expect(await JmImageDecoder.decodeStrips(gifBytes, 12, fastBmp: true), equals(gifBytes));
+
+    final animPng = Uint8List.fromList(img.encodePng(frame1));
+    expect(JmImageDecoder.isGifBytes(animPng), isFalse);
+    expect(JmImageDecoder.decodeStripsSync(animPng, 12), equals(animPng));
   });
 
   test('decodeStripsSync restores vertical strip order', () {

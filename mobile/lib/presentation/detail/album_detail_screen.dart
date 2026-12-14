@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
@@ -72,6 +73,22 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     _actionBannerTimer = Timer(const Duration(milliseconds: 2000), () {
       if (mounted) setState(() => _actionBanner = null);
     });
+  }
+
+  String _formatAlbumCode(String albumId) {
+    final normalized = albumId.trim();
+    if (normalized.isEmpty) return '';
+    return normalized.toUpperCase().startsWith('JM') ? normalized : 'JM$normalized';
+  }
+
+  Future<void> _copyAlbumId(String albumId) async {
+    final code = _formatAlbumCode(albumId);
+    if (code.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: code));
+    unawaited(HapticFeedback.mediumImpact());
+    if (!mounted) return;
+    final i18n = ref.read(appI18nProvider);
+    _showActionBanner(i18n.fmt(i18n.s.copiedAlbumIdTpl, {'id': code}));
   }
 
   Future<void> _loadLocalShelfStatus() async {
@@ -829,18 +846,24 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: CupertinoColors.white.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(999),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onLongPress: () => _copyAlbumId(
+                              d.albumId.isNotEmpty ? d.albumId : widget.albumId,
                             ),
-                            child: Text(
-                              'JM${d.albumId}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: LiquidTokens.lightIce,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: CupertinoColors.white.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                _formatAlbumCode(d.albumId.isNotEmpty ? d.albumId : widget.albumId),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: LiquidTokens.lightIce,
+                                ),
                               ),
                             ),
                           ),

@@ -37,6 +37,21 @@ class JmImageDecoder {
   static const int scramble421926 = 421926;
   static final _DecodeGate _isolateGate = _DecodeGate(3);
 
+  static bool isGifUrl(String url) {
+    final cleanUrl = url.split('?').first.split('#').first.trim().toLowerCase();
+    return cleanUrl.endsWith('.gif');
+  }
+
+  static bool isGifBytes(Uint8List bytes) {
+    if (bytes.length < 6) return false;
+    return bytes[0] == 0x47 && // 'G'
+        bytes[1] == 0x49 && // 'I'
+        bytes[2] == 0x46 && // 'F'
+        bytes[3] == 0x38 && // '8'
+        (bytes[4] == 0x37 || bytes[4] == 0x39) && // '7' or '9'
+        bytes[5] == 0x61; // 'a'
+  }
+
   static int getNum(int scrambleId, int aid, String filenameWithoutExt) {
     if (aid < scrambleId) return 0;
     if (aid < scramble268850) return 10;
@@ -47,7 +62,8 @@ class JmImageDecoder {
   }
 
   static int getNumByUrl(int scrambleId, String url) {
-    final cleanUrl = url.split('?').first;
+    if (isGifUrl(url)) return 0;
+    final cleanUrl = url.split('?').first.split('#').first;
     final match = RegExp(r'/media/photos/(\d+)/([^/]+)$').firstMatch(cleanUrl);
     if (match == null) return 0;
     final aid = int.tryParse(match.group(1) ?? '') ?? 0;
@@ -62,9 +78,9 @@ class JmImageDecoder {
     int num, {
     bool fastBmp = false,
   }) {
-    if (num <= 0) return rawBytes;
+    if (num <= 0 || isGifBytes(rawBytes)) return rawBytes;
     final src = img.decodeImage(rawBytes);
-    if (src == null) return rawBytes;
+    if (src == null || src.numFrames > 1) return rawBytes;
 
     final w = src.width;
     final h = src.height;
@@ -92,7 +108,7 @@ class JmImageDecoder {
     int num, {
     bool fastBmp = false,
   }) {
-    if (num <= 0) return Future.value(rawBytes);
+    if (num <= 0 || isGifBytes(rawBytes)) return Future.value(rawBytes);
     return _isolateGate.run(
       () => Isolate.run(() => decodeStripsSync(rawBytes, num, fastBmp: fastBmp)),
     );

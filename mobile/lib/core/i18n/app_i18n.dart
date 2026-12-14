@@ -340,6 +340,7 @@ class AppStrings {
   final String containsSpoiler;
   final String send;
   final String trackOpFailed;
+  final String copiedAlbumIdTpl;
   final String tracking;
   final String track;
   final String viewsCountTpl;
@@ -926,6 +927,7 @@ class AppStrings {
     required this.containsSpoiler,
     required this.send,
     required this.trackOpFailed,
+    required this.copiedAlbumIdTpl,
     required this.tracking,
     required this.track,
     required this.viewsCountTpl,
@@ -1506,6 +1508,7 @@ const AppStrings _zhHans = AppStrings(
   containsSpoiler: '包含剧透',
   send: '发送',
   trackOpFailed: '追漫操作失败',
+  copiedAlbumIdTpl: '已复制车号：{id}',
   tracking: '追漫中',
   track: '追漫',
   viewsCountTpl: '{count} 阅读',
@@ -2085,6 +2088,7 @@ const AppStrings _zhHant = AppStrings(
   containsSpoiler: '包含劇透',
   send: '發送',
   trackOpFailed: '追漫操作失敗',
+  copiedAlbumIdTpl: '已複製車號：{id}',
   tracking: '追漫中',
   track: '追漫',
   viewsCountTpl: '{count} 閱讀',
@@ -2664,6 +2668,7 @@ const AppStrings _en = AppStrings(
   containsSpoiler: 'Spoiler',
   send: 'Send',
   trackOpFailed: 'Follow action failed',
+  copiedAlbumIdTpl: 'Copied ID: {id}',
   tracking: 'Following',
   track: 'Follow',
   viewsCountTpl: '{count} views',
