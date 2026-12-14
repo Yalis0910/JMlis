@@ -252,11 +252,13 @@ image_cache = _create_default_cache()
 
 
 def decode_scrambled_image(content: bytes, num: int) -> bytes:
-    """将禁漫条带打乱的图片重排还原，输出 WEBP 字节流。"""
-    if num <= 0:
+    """将禁漫条带打乱的图片重排还原，输出 WEBP 字节流（动图与 GIF 原样透传）。"""
+    if num <= 0 or content.startswith(b"GIF8"):
         return content
 
     img = Image.open(BytesIO(content))
+    if getattr(img, "is_animated", False):
+        return content
     if img.mode not in ("RGB", "RGBA"):
         img = img.convert("RGB")
     w, h = img.size
@@ -338,7 +340,13 @@ def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
             if not resp.content:
                 raise ValueError("图片响应数据为空")
             num = JmImageTool.get_num_by_url(sid, candidate_url)
-            if num == 0 or JmcomicClient.img_is_not_need_to_decode(candidate_url, resp):
+            clean_url = candidate_url.split("?", 1)[0].split("#", 1)[0].lower()
+            if (
+                num == 0
+                or clean_url.endswith(".gif")
+                or detect_image_mime(resp.content, fallback="") == "image/gif"
+                or JmcomicClient.img_is_not_need_to_decode(candidate_url, resp)
+            ):
                 return resp.content, 0, detect_image_mime(resp.content, fallback="image/webp")
             return resp.content, num, "image/webp"
         except Exception as exc:
@@ -364,7 +372,7 @@ def fetch_and_decode_image_sync(url: str, scramble_id: Optional[str] = None) -> 
             return raw_bytes, mime
         decoded = decode_scrambled_image(raw_bytes, num)
         image_cache.put(cache_key, decoded)
-        return decoded, "image/webp"
+        return decoded, detect_image_mime(decoded, fallback="image/webp")
 
     return _sync_inflight.run(cache_key, _work)
 
@@ -386,7 +394,7 @@ async def fetch_and_decode_image_async(url: str, scramble_id: Optional[str] = No
             return raw_bytes, mime, compute_image_etag(raw_bytes)
         decoded = await run_cpu(decode_scrambled_image, raw_bytes, num)
         await run_blocking(image_cache.put, cache_key, decoded)
-        return decoded, "image/webp", compute_image_etag(decoded)
+        return decoded, detect_image_mime(decoded, fallback="image/webp"), compute_image_etag(decoded)
 
     return await _async_inflight.run(cache_key, _work)
 

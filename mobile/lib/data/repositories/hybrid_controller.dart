@@ -1999,8 +1999,8 @@ class HybridController extends StateNotifier<HybridState> {
       final pendingItems = <ChapterImageItem>[];
       var doneCount = 0;
       for (final item in items) {
-        final f = File('${chapterDir.path}/${item.index}.jpg');
-        if (await f.exists() && await f.length() > 0) {
+        final f = await getCachedPageFile(task.photoId, item.index);
+        if (f != null && await f.length() > 0) {
           doneCount++;
         } else {
           pendingItems.add(item);
@@ -2024,13 +2024,14 @@ class HybridController extends StateNotifier<HybridState> {
           if (cancelToken.isCancelled) return;
           if (cursor >= pendingItems.length) return;
           final item = pendingItems[cursor++];
-          final targetFile = File('${chapterDir.path}/${item.index}.jpg');
-          final partFile = File('${chapterDir.path}/${item.index}.jpg.part');
           final bytes = await src.fetchChapterImageBytes(item, cancelToken: cancelToken);
           if (cancelToken.isCancelled) return;
           if (bytes.isEmpty) {
             throw Exception('第 ${item.index} 页图片数据为空');
           }
+          final ext = detectOfflineImageExtension(bytes);
+          final targetFile = File('${chapterDir.path}/${item.index}$ext');
+          final partFile = File('${chapterDir.path}/${item.index}$ext.part');
           await partFile.writeAsBytes(bytes);
           if (await targetFile.exists()) {
             await targetFile.delete();

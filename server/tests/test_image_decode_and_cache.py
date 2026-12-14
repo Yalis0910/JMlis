@@ -189,3 +189,45 @@ def test_fetch_raw_page_sync_cdn_fallback(monkeypatch):
     assert len(seen_urls) == 2
     assert "bad-cdn.example" in seen_urls[0]
     assert "good-cdn.example" in seen_urls[1]
+
+
+def test_gif_and_animated_webp_skip_descrambling(monkeypatch):
+    from jmcomic.jm_option import JmModuleConfig
+    from app.services import image_proxy
+    from app.services.jm_adapter import jm_adapter
+
+    f1 = Image.new("RGB", (16, 32), color=(255, 0, 0))
+    f2 = Image.new("RGB", (16, 32), color=(0, 255, 0))
+
+    gif_buf = BytesIO()
+    f1.save(gif_buf, format="GIF", save_all=True, append_images=[f2], duration=100, loop=0)
+    gif_bytes = gif_buf.getvalue()
+    assert decode_scrambled_image(gif_bytes, num=12) == gif_bytes
+
+    webp_buf = BytesIO()
+    f1.save(webp_buf, format="WEBP", save_all=True, append_images=[f2], duration=100, loop=0)
+    webp_bytes = webp_buf.getvalue()
+    assert decode_scrambled_image(webp_bytes, num=12) == webp_bytes
+
+    class FakeResp:
+        def __init__(self, data: bytes):
+            self.content = data
+            self.http_code = 200
+
+        def require_success(self):
+            return None
+
+    class FakeClient:
+        def get_jm_image(self, _url: str):
+            return FakeResp(gif_bytes)
+
+    monkeypatch.setattr(jm_adapter, "get_client", lambda *args, **kwargs: FakeClient())
+    monkeypatch.setattr(JmModuleConfig, "DOMAIN_IMAGE_LIST", [])
+
+    raw, num, mime = image_proxy._fetch_raw_page_sync(
+        "https://cdn-msp2.jmapiproxy2.cc/media/photos/279111/00001.GIF?v=1",
+        "220980",
+    )
+    assert raw == gif_bytes
+    assert num == 0
+    assert mime == "image/gif"
