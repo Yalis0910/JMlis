@@ -1816,7 +1816,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             margin: const EdgeInsets.only(bottom: 6),
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                             decoration: BoxDecoration(
-                              color: LiquidTokens.fillSoft(context),
+                              color: LiquidTokens.elevated(context),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Row(
