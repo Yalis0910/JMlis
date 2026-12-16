@@ -1091,11 +1091,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   HistoryRecord _buildHistoryRecord() {
     final ep = _currentEpisode;
     final chapterTitle = ep == null ? '' : '第 ${ep.index} 话 ${ep.name}'.trim();
+    final hybridState = ref.read(hybridControllerProvider);
     var cover = widget.coverUrl;
-    if (cover.isEmpty) {
-      for (final h in ref.read(hybridControllerProvider).history) {
-        if (h.albumId == widget.albumId && h.coverUrl.isNotEmpty) {
+    bool? preservedFromJmlis;
+    var preservedFormat = '';
+    for (final h in hybridState.history) {
+      if (h.albumId == widget.albumId) {
+        if (cover.isEmpty && h.coverUrl.isNotEmpty) {
           cover = h.coverUrl;
+        }
+        preservedFromJmlis ??= h.fromJmlis;
+        if (preservedFormat.isEmpty && h.localFormat.isNotEmpty) {
+          preservedFormat = h.localFormat;
+        }
+      }
+    }
+    if (widget.source == 'offline' && preservedFromJmlis == null) {
+      for (final g in hybridState.offlineAlbums) {
+        if (g.albumId == widget.albumId) {
+          preservedFromJmlis = g.isJmSource;
           break;
         }
       }
@@ -1110,6 +1124,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       pageIndex: _currentPage,
       totalPages: _images.length,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
+      fromJmlis: preservedFromJmlis,
+      localFormat: preservedFormat,
     );
   }
 

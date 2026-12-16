@@ -127,9 +127,14 @@ async def export_library_item(
     background_tasks: BackgroundTasks,
     inline: bool = Query(False),
     format: str = Query("zip"),
+    chapter_id: Optional[str] = Query(default=None),
 ):
     try:
-        file_path, filename, media_type, is_temp = await library_service.prepare_export(album_id, export_format=format)
+        file_path, filename, media_type, is_temp = await library_service.prepare_export(
+            album_id,
+            export_format=format,
+            chapter_id=chapter_id,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 

@@ -25,12 +25,19 @@ export function DownloadsPage() {
   const [albumId, setAlbumId] = useState('');
   const [photoId, setPhotoId] = useState('');
   const [fmt, setFmt] = useState<DownloadTask['download_type']>('folder');
+  const [pkgMode, setPkgMode] = useState<'album' | 'chapter'>('album');
 
   const formatOptions: { value: DownloadTask['download_type']; label: string }[] = [
     { value: 'folder', label: t('dl.fmt.folder') },
     { value: 'zip', label: t('dl.fmt.zip') },
+    { value: 'cbz', label: t('dl.fmt.cbz') },
     { value: 'pdf', label: t('dl.fmt.pdf') },
     { value: 'long_img', label: t('dl.fmt.long_img') },
+  ];
+
+  const pkgModeOptions: { value: 'album' | 'chapter'; label: string }[] = [
+    { value: 'album', label: t('dl.pkgAlbum') },
+    { value: 'chapter', label: t('dl.pkgChapter') },
   ];
 
   const { data: tasks = [] } = useQuery({
@@ -44,14 +51,16 @@ export function DownloadsPage() {
         .split(/[\s,，;；]+/)
         .map((s) => s.trim().replace(/^jm/i, ''))
         .filter(Boolean);
+      const effectivePkg = fmt !== 'folder' && !photoId.trim() ? pkgMode : 'album';
       if (ids.length > 1) {
         const created = await api.createBatchDownload(
-          ids.map((aid) => ({ album_id: aid, download_type: fmt })),
-          fmt
+          ids.map((aid) => ({ album_id: aid, download_type: fmt, package_mode: effectivePkg })),
+          fmt,
+          effectivePkg
         );
         return { batch: true, count: created.length, taskId: created[0]?.task_id || '' };
       }
-      const single = await api.createDownload(ids[0] || albumId.trim(), fmt, photoId.trim() || undefined);
+      const single = await api.createDownload(ids[0] || albumId.trim(), fmt, photoId.trim() || undefined, effectivePkg);
       return { batch: false, count: 1, taskId: single.task_id };
     },
     onSuccess: (res) => {
@@ -179,6 +188,9 @@ export function DownloadsPage() {
             }}
           />
           <PillSelect<DownloadTask['download_type']> value={fmt} onChange={setFmt} options={formatOptions} />
+          {fmt !== 'folder' && !photoId.trim() && (
+            <PillSelect<'album' | 'chapter'> value={pkgMode} onChange={setPkgMode} options={pkgModeOptions} />
+          )}
           <button
             type="submit"
             disabled={createMutation.isPending || !albumId.trim()}
@@ -225,7 +237,10 @@ export function DownloadsPage() {
                       <div className="text-[12px] tabular-nums mt-0.5" style={{ color: 'var(--liquid-muted)' }}>
                         {t('dl.taskMeta', {
                           id: task.album_id,
-                          type: task.download_type.toUpperCase(),
+                          type:
+                            task.package_mode === 'chapter'
+                              ? `${task.download_type.toUpperCase()} · ${t('dl.chapterModeBadge')}`
+                              : task.download_type.toUpperCase(),
                           done: task.completed_count,
                           total: task.total_count || '?',
                         })}

@@ -20,6 +20,8 @@ export const FALLBACK_CATEGORIES: CategoryOption[] = [
   { value: 'meiman', label: 'English / 美漫' },
   { value: 'another', label: '其他' },
   { value: 'another_cosplay', label: 'Cosplay' },
+  { value: '3D', label: '3D' },
+  { value: '禁漫漢化組', label: '禁漫汉化组' },
 ];
 
 export const FALLBACK_SUB_CATEGORIES: Record<string, SubCategoryOption[]> = {
@@ -69,6 +71,8 @@ const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     meiman: 'English / 美漫',
     another: '其他',
     another_cosplay: 'Cosplay',
+    '3D': '3D',
+    禁漫漢化組: '禁漫汉化组',
   },
   'zh-Hant': {
     '0': '全部',
@@ -79,6 +83,8 @@ const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     meiman: 'English / 美漫',
     another: '其他',
     another_cosplay: 'Cosplay',
+    '3D': '3D',
+    禁漫漢化組: '禁漫漢化組',
   },
   en: {
     '0': 'All',
@@ -89,6 +95,8 @@ const CATEGORY_LABELS: Record<AppLanguage, Record<string, string>> = {
     meiman: 'English Manga',
     another: 'Other',
     another_cosplay: 'Cosplay',
+    '3D': '3D',
+    禁漫漢化組: 'JM Fansub',
   },
 };
 
@@ -165,7 +173,9 @@ export function localizeSubCategoryLabel(
   return convertRemote ? convertTraditionalToSimplified(rawName) : rawName;
 }
 
-/** 合并服务端 /categories 动态元数据与本地兜底主分类，按 slug 与 label 双重去重，并跳过搜索快捷项。 */
+const ALLOWED_SEARCH_CATEGORIES = new Set(['another_cosplay', '3D', '禁漫漢化組']);
+
+/** 合并服务端 /categories 动态元数据与本地兜底主分类，按 slug 与 label 双重去重，并保留已适配的搜索快捷项。 */
 export function resolveCategories(meta?: CategoriesMeta): CategoryOption[] {
   const map = new Map<string, string>();
   const seenLabels = new Set<string>();
@@ -174,10 +184,10 @@ export function resolveCategories(meta?: CategoriesMeta): CategoryOption[] {
     seenLabels.add(item.label.toLowerCase());
   }
   for (const raw of meta?.categories || []) {
-    if (raw.type === 'search') continue;
     const slug = String(raw.slug ?? '').trim();
     const id = String(raw.id ?? '').trim();
     const value = slug || id || '0';
+    if (raw.type === 'search' && !ALLOWED_SEARCH_CATEGORIES.has(value)) continue;
     const label = String(raw.name ?? raw.title ?? '').trim();
     if (!value || !label) continue;
     if (!map.has(value) && !seenLabels.has(label.toLowerCase())) {

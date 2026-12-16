@@ -108,5 +108,8 @@ void main() {
     expect(zhHans.categoryLabel('meiman', 'English Manga'), 'English / 美漫');
     expect(en.categoryLabel('meiman', 'English Manga'), 'English Manga');
     expect(zhHans.categoryLabel('another_cosplay', 'Cosplay'), 'Cosplay');
+    expect(zhHans.categoryLabel('3D', '3D'), '3D');
+    expect(zhHans.categoryLabel('禁漫漢化組', '禁漫漢化組'), '禁漫汉化组');
+    expect(en.categoryLabel('禁漫漢化組', '禁漫漢化組'), 'JM Fansub');
   });
 }

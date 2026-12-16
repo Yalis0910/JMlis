@@ -16,17 +16,20 @@ class CreateDownloadBody(BaseModel):
     album_id: str
     photo_id: Optional[str] = None
     download_type: str = "folder"
+    package_mode: str = "album"
 
 
 class BatchDownloadItem(BaseModel):
     album_id: str
     photo_id: Optional[str] = None
     download_type: Optional[str] = None
+    package_mode: Optional[str] = None
 
 
 class BatchDownloadBody(BaseModel):
     items: List[BatchDownloadItem]
     download_type: str = "folder"
+    package_mode: str = "album"
 
 
 @router.post("/tasks")
@@ -36,6 +39,7 @@ async def create_download(body: CreateDownloadBody):
             album_id=body.album_id,
             download_type=body.download_type,
             photo_id=body.photo_id,
+            package_mode=body.package_mode,
         )
         dedup = bool(task.pop("_deduplicated", False))
         msg = "该任务已在队列中，已复用现有任务" if dedup else "下载任务已创建"
@@ -52,6 +56,7 @@ async def create_batch_download(body: BatchDownloadBody):
         tasks = await download_manager.start_batch_download(
             items=[it.model_dump() for it in body.items],
             default_download_type=body.download_type,
+            default_package_mode=body.package_mode,
         )
         return ok(tasks, f"已入队 {len(tasks)} 个下载任务")
     except ValueError as exc:

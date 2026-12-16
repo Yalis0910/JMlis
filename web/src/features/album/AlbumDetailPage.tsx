@@ -47,6 +47,7 @@ export function AlbumDetailPage() {
   const [dlTargetPhotoId, setDlTargetPhotoId] = useState<string | null>(null);
   const [dlTargetLabel, setDlTargetLabel] = useState<string>('');
   const [dlScope, setDlScope] = useState<'all' | 'selected'>('all');
+  const [dlPackageMode, setDlPackageMode] = useState<'album' | 'chapter'>('album');
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [favSheetOpen, setFavSheetOpen] = useState(false);
   const [shelfSheetOpen, setShelfSheetOpen] = useState(false);
@@ -184,7 +185,7 @@ export function AlbumDetailPage() {
         );
         return { count: tasks.length, taskId: tasks[0]?.task_id || '' };
       }
-      const task = await api.createDownload(id, fmt);
+      const task = await api.createDownload(id, fmt, undefined, dlPackageMode);
       return { count: 1, taskId: task.task_id };
     },
     onSuccess: (res) => {
@@ -900,11 +901,48 @@ export function AlbumDetailPage() {
             </div>
           )}
 
+          {!dlTargetPhotoId && album.episodes.length > 1 && dlScope === 'all' && (
+            <div className="space-y-1.5 px-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('album.dlPkgMode')}
+                </span>
+                <div className="inline-flex rounded-full p-1" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
+                  {(
+                    [
+                      { id: 'album', label: t('album.dlPkgAlbum') },
+                      { id: 'chapter', label: t('album.dlPkgChapter') },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDlPackageMode(opt.id)}
+                      className="px-3 py-1 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: dlPackageMode === opt.id ? 'var(--liquid-solid-elevated)' : 'transparent',
+                        color: dlPackageMode === opt.id ? 'var(--liquid-ink)' : 'var(--liquid-muted)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {dlPackageMode === 'chapter' && (
+                <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('album.dlPkgChapterHint')}
+                </p>
+              )}
+            </div>
+          )}
+
           <InsetGroup>
             {(
               [
                 { fmt: 'folder', label: t('album.dlFmtFolder'), desc: t('album.dlFmtFolderDesc') },
                 { fmt: 'zip', label: t('album.dlFmtZip'), desc: t('album.dlFmtZipDesc') },
+                { fmt: 'cbz', label: t('album.dlFmtCbz'), desc: t('album.dlFmtCbzDesc') },
                 { fmt: 'pdf', label: t('album.dlFmtPdf'), desc: t('album.dlFmtPdfDesc') },
                 { fmt: 'long_img', label: t('album.dlFmtLong'), desc: t('album.dlFmtLongDesc') },
               ] as const

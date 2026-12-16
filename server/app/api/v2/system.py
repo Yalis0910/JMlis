@@ -35,6 +35,12 @@ class ProxyTestBody(BaseModel):
     proxy_password: str = ""
 
 
+class DomainPinBody(BaseModel):
+    kind: str
+    domain: Optional[str] = None
+    order: Optional[List[str]] = None
+
+
 def _probe_proxy_sync(proxy_uri: str) -> Dict[str, Any]:
     proxies = {"http": proxy_uri, "https": proxy_uri}
     try:
@@ -200,6 +206,21 @@ async def clear_cache():
 async def get_domains():
     data = await run_blocking(jm_adapter.test_domains)
     return ok(data)
+
+
+@router.post("/domains/probe", dependencies=_protected)
+async def probe_domains():
+    data = await run_blocking(jm_adapter.probe_domains)
+    return ok(data)
+
+
+@router.post("/domains/pin", dependencies=_protected)
+async def pin_domain(body: DomainPinBody):
+    try:
+        data = await run_blocking(jm_adapter.pin_domain, body.kind, body.domain, body.order)
+        return ok(data, "域名优先级已更新")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 _NET_192 = ipaddress.ip_network("192.168.0.0/16")

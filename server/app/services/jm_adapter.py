@@ -231,6 +231,9 @@ class JMProtocolAdapter:
             option.update_cookies(cookies)
         return option
 
+    def _ensure_pinned_image_domains(self) -> None:
+        config_manager.apply_pinned_image_domains()
+
     def reset_clients(self) -> None:
         with self._lock:
             self._anon_clients.clear()
@@ -255,6 +258,7 @@ class JMProtocolAdapter:
             if target_impl not in self._anon_clients:
                 opt = self._build_option(impl=target_impl)
                 self._anon_clients[target_impl] = opt.new_jm_client()
+                self._ensure_pinned_image_domains()
             return self._anon_clients[target_impl]
 
     def get_api_client(self, prefer_auth: bool = True):
@@ -549,11 +553,12 @@ class JMProtocolAdapter:
             ],
         }
         raw_cats = []
+        allowed_search_slugs = {"another_cosplay", "3D", "禁漫漢化組"}
         for c in data.get("categories", []) or []:
             if not isinstance(c, dict):
                 continue
-            # type == "search" 多数为 APP 端搜索快捷词（如 3D / 禁漫漢化組），仅保留官方 Cosplay（another_cosplay）
-            if c.get("type") == "search" and str(c.get("slug") or "").strip() != "another_cosplay":
+            # type == "search" 为 APP 端搜索快捷词（Cosplay / 3D / 禁漫漢化組），仅保留已适配路由的项
+            if c.get("type") == "search" and str(c.get("slug") or "").strip() not in allowed_search_slugs:
                 continue
             raw_cats.append(c)
         return self._meta_set(
@@ -628,6 +633,15 @@ class JMProtocolAdapter:
             "page_size": target_size,
         }
 
+    _RANKING_SEARCH_PARAMS: Dict[str, Tuple[str, str]] = {
+        "day": (JmMagicConstants.TIME_TODAY, JmMagicConstants.ORDER_BY_VIEW),
+        "week": (JmMagicConstants.TIME_WEEK, JmMagicConstants.ORDER_BY_VIEW),
+        "month": (JmMagicConstants.TIME_MONTH, JmMagicConstants.ORDER_BY_VIEW),
+        "all": (JmMagicConstants.TIME_ALL, JmMagicConstants.ORDER_BY_VIEW),
+        "likes": (JmMagicConstants.TIME_ALL, JmMagicConstants.ORDER_BY_LIKE),
+        "latest": (JmMagicConstants.TIME_ALL, JmMagicConstants.ORDER_BY_LATEST),
+    }
+
     @staticmethod
     def _normalize_category_request(
         category: str,
@@ -641,6 +655,8 @@ class JMProtocolAdapter:
             cat = "meiman"
         elif cat == "doujin_cosplay":
             cat = "another_cosplay"
+        elif cat == "禁漫汉化组":
+            cat = "禁漫漢化組"
 
         impl = config_manager.get_settings().client_impl or "api"
         sub_cat = sub_category or None
@@ -662,7 +678,20 @@ class JMProtocolAdapter:
         category: str = "0",
         page_size: int = 40,
     ) -> Dict[str, Any]:
+        if ranking_type not in self._RANKING_SEARCH_PARAMS:
+            raise ValueError(f"不支持的排行类型: {ranking_type}")
         cat, sub_cat, use_html = self._normalize_category_request(category)
+        if cat == "禁漫漢化組":
+            # 禁漫漢化組在网页端无独立分类页、API 分类日/周/月榜为空，统一路由到站内搜索
+            t_range, order_by = self._RANKING_SEARCH_PARAMS[ranking_type]
+            return self.search(
+                query="禁漫漢化組",
+                search_type="all",
+                page=page,
+                order_by=order_by,
+                time_range=t_range,
+                page_size=page_size,
+            )
         is_html = use_html or (config_manager.get_settings().client_impl == "html")
         client = self.get_html_client() if use_html else self.get_client()
 
@@ -738,9 +767,18 @@ class JMProtocolAdapter:
         cat, sub_cat, use_html = self._normalize_category_request(
             category, sub_category, force_html=force_html
         )
+        t = JmMagicConstants.TIME_ALL if time_range in ("ALL", "", "a") else time_range
+        if cat == "禁漫漢化組":
+            return self.search(
+                query="禁漫漢化組",
+                search_type="all",
+                page=page,
+                order_by=order_by,
+                time_range=t,
+                page_size=page_size,
+            )
         is_html = use_html or (config_manager.get_settings().client_impl == "html")
         client = self.get_html_client() if use_html else self.get_client()
-        t = JmMagicConstants.TIME_ALL if time_range in ("ALL", "", "a") else time_range
 
         def _fetch(up_page: int) -> Dict[str, Any]:
             res = client.categories_filter(
@@ -1379,12 +1417,174 @@ class JMProtocolAdapter:
         return out.getvalue()
 
     def test_domains(self) -> Dict[str, Any]:
+        self._ensure_pinned_image_domains()
         api_client = self.get_api_client(prefer_auth=False)
         html_client = self.get_html_client(prefer_auth=False)
+        from jmcomic.jm_option import JmModuleConfig
+
         return {
             "api_domains": list(api_client.get_domain_list()),
             "html_domains": list(html_client.get_domain_list()),
+            "image_domains": list(JmModuleConfig.DOMAIN_IMAGE_LIST or []),
         }
+
+    def probe_domains(self) -> Dict[str, List[Dict[str, Any]]]:
+        from concurrent.futures import ThreadPoolExecutor
+        from curl_cffi import requests as curl_requests
+        from jmcomic import JmCryptoTool
+        from jmcomic.jm_option import JmModuleConfig
+
+        domains = self.test_domains()
+        settings = config_manager.get_settings()
+        proxies = None
+        if settings.proxy_enabled and settings.proxy_url:
+            proxy_uri = config_manager._effective_proxy_for_option(settings)
+            if isinstance(proxy_uri, str) and proxy_uri:
+                proxies = {"http": proxy_uri, "https": proxy_uri}
+
+        def _probe_one(kind: str, dom: str) -> Dict[str, Any]:
+            clean_dom = str(dom).strip().split("/")[0]
+            started = time.monotonic()
+            try:
+                if kind == "api":
+                    ts = int(time.time())
+                    token, tokenparam = JmCryptoTool.token_and_tokenparam(ts)
+                    headers = dict(JmModuleConfig.APP_HEADERS_TEMPLATE)
+                    headers.update({"token": token, "tokenparam": tokenparam})
+                    url = f"https://{clean_dom}/setting"
+                elif kind == "html":
+                    headers = JmModuleConfig.new_html_headers(clean_dom)
+                    url = f"https://{clean_dom}/"
+                else:
+                    headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
+                    url = f"https://{clean_dom}/media/albums/220980_3x4.jpg"
+
+                resp = curl_requests.get(
+                    url,
+                    proxies=proxies,
+                    headers=headers,
+                    impersonate="chrome",
+                    timeout=5,
+                )
+                latency_ms = int((time.monotonic() - started) * 1000)
+                status = int(resp.status_code)
+                if kind == "html" and "Restricted Access" in (resp.text or ""):
+                    return {
+                        "domain": clean_dom,
+                        "reachable": False,
+                        "latency_ms": latency_ms,
+                        "status_code": status,
+                        "error": "地区受限 (Restricted Access)",
+                    }
+                ok_resp = 200 <= status < 400 and (kind != "image" or len(resp.content or b"") > 0)
+                return {
+                    "domain": clean_dom,
+                    "reachable": ok_resp,
+                    "latency_ms": latency_ms if ok_resp else None,
+                    "status_code": status,
+                    "error": "" if ok_resp else f"HTTP {status}",
+                }
+            except Exception as exc:
+                return {
+                    "domain": clean_dom,
+                    "reachable": False,
+                    "latency_ms": None,
+                    "status_code": None,
+                    "error": str(exc) or exc.__class__.__name__,
+                }
+
+        jobs: List[Tuple[str, str]] = []
+        for kind_key, list_key in (("api", "api_domains"), ("html", "html_domains"), ("image", "image_domains")):
+            for dom in domains.get(list_key, []):
+                if dom:
+                    jobs.append((kind_key, str(dom)))
+
+        grouped: Dict[str, List[Dict[str, Any]]] = {"api": [], "html": [], "image": []}
+        if jobs:
+            with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
+                for (kind_key, _), res in zip(jobs, pool.map(lambda pair: _probe_one(pair[0], pair[1]), jobs)):
+                    grouped[kind_key].append(res)
+
+        for kind_key in grouped:
+            grouped[kind_key].sort(
+                key=lambda r: (
+                    not r["reachable"],
+                    r["latency_ms"] if r["latency_ms"] is not None else 999999,
+                )
+            )
+        return grouped
+
+    def pin_domain(
+        self,
+        kind: str,
+        domain: Optional[str] = None,
+        order: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        if kind not in ("api", "html", "image"):
+            raise ValueError("kind 必须是 api / html / image")
+
+        current_all = self.test_domains()
+        existing = current_all.get(f"{kind}_domains", [])
+        merged: List[str] = []
+        seen = set()
+
+        if order:
+            for item in order:
+                clean = str(item).strip()
+                if clean and clean not in seen:
+                    seen.add(clean)
+                    merged.append(clean)
+        elif domain:
+            clean = str(domain).strip()
+            if clean:
+                seen.add(clean)
+                merged.append(clean)
+
+        for item in existing:
+            clean = str(item).strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                merged.append(clean)
+
+        if not merged:
+            raise ValueError("没有可置顶的域名")
+
+        if kind == "image":
+            config_manager.update_settings({"pinned_image_domains": merged})
+            config_manager.apply_pinned_image_domains(merged)
+        else:
+            opt_dict = config_manager.get_option_dict()
+            raw_domain = (opt_dict.get("client") or {}).get("domain")
+            if isinstance(raw_domain, dict):
+                domain_map = {
+                    "api": list(raw_domain.get("api") or []),
+                    "html": list(raw_domain.get("html") or []),
+                }
+            elif isinstance(raw_domain, list) and raw_domain:
+                domain_map = {"api": list(raw_domain), "html": []}
+            else:
+                domain_map = {"api": [], "html": []}
+            domain_map[kind] = merged
+            config_manager.update_option_dict({"client": {"domain": domain_map}})
+            if kind == "api":
+                from jmcomic.jm_option import JmModuleConfig
+
+                JmModuleConfig.DOMAIN_API_UPDATED_LIST = list(merged)
+
+            with self._lock:
+                self._anon_clients.pop(kind, None)
+                if self._user_client is not None and self._user_impl == kind:
+                    self._user_client.set_domain_list(merged)
+                    fail_dict = getattr(self._user_client, "_domain_fail_count", None)
+                    if isinstance(fail_dict, dict):
+                        fail_dict.clear()
+                if kind == "html" and self._html_user_client is not None:
+                    self._html_user_client.set_domain_list(merged)
+                    fail_dict2 = getattr(self._html_user_client, "_domain_fail_count", None)
+                    if isinstance(fail_dict2, dict):
+                        fail_dict2.clear()
+
+        return self.test_domains()
 
 
 jm_adapter = JMProtocolAdapter()

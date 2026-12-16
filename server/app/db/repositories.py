@@ -1,7 +1,7 @@
 import json
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 import aiosqlite
 
@@ -12,44 +12,61 @@ class HistoryRepository:
     def __init__(self, database: Database = default_db):
         self.db = database
 
+    @staticmethod
+    def _normalize_row(row: aiosqlite.Row) -> Dict[str, Any]:
+        d = dict(row)
+        lib_from_jmlis = d.pop("lib_from_jmlis", None)
+        lib_format = d.pop("lib_format", None)
+        if lib_from_jmlis is not None:
+            d["from_jmlis"] = bool(lib_from_jmlis)
+            d["local_format"] = lib_format or None
+        else:
+            d["from_jmlis"] = None
+            d["local_format"] = None
+        return d
+
     async def list_history(self, limit: int = 100) -> List[Dict[str, Any]]:
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
             cursor = await conn.execute(
                 """
-                SELECT album_id, photo_id, source, title, chapter_title, cover_url,
-                       page_index, total_pages, updated_at, deleted
-                FROM reading_history
-                WHERE deleted = 0
-                ORDER BY updated_at DESC
+                SELECT h.album_id, h.photo_id, h.source, h.title, h.chapter_title, h.cover_url,
+                       h.page_index, h.total_pages, h.updated_at, h.deleted,
+                       l.from_jmlis AS lib_from_jmlis, l.format AS lib_format
+                FROM reading_history h
+                LEFT JOIN local_library l ON h.album_id = l.album_id
+                WHERE h.deleted = 0
+                ORDER BY h.updated_at DESC
                 LIMIT ?
                 """,
                 (limit,),
             )
             rows = await cursor.fetchall()
-            return [dict(r) for r in rows]
+            return [self._normalize_row(r) for r in rows]
 
     async def list_all_including_deleted(self, since_ms: int = 0) -> List[Dict[str, Any]]:
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
             cursor = await conn.execute(
                 """
-                SELECT album_id, photo_id, source, title, chapter_title, cover_url,
-                       page_index, total_pages, updated_at, deleted
-                FROM reading_history
-                WHERE updated_at > ?
-                ORDER BY updated_at DESC
+                SELECT h.album_id, h.photo_id, h.source, h.title, h.chapter_title, h.cover_url,
+                       h.page_index, h.total_pages, h.updated_at, h.deleted,
+                       l.from_jmlis AS lib_from_jmlis, l.format AS lib_format
+                FROM reading_history h
+                LEFT JOIN local_library l ON h.album_id = l.album_id
+                WHERE h.updated_at > ?
+                ORDER BY h.updated_at DESC
                 """,
                 (since_ms,),
             )
             rows = await cursor.fetchall()
-            return [dict(r) for r in rows]
+            return [self._normalize_row(r) for r in rows]
 
     async def upsert(self, item: Dict[str, Any]) -> Dict[str, Any]:
         now_ms = int(item.get("updated_at") or time.time() * 1000)
         album_id = str(item["album_id"])
         source = str(item.get("source") or "online")
-        if source not in ("online", "local"):
+        if source not in ("online", "local", "offline"):
             source = "online"
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
@@ -150,14 +167,15 @@ class DownloadRepository:
             await conn.execute(
                 """
                 INSERT INTO download_tasks (
-                    task_id, album_id, photo_id, title, status, download_type,
+                    task_id, album_id, photo_id, title, status, download_type, package_mode,
                     progress, completed_count, total_count,
                     current_chapter_index, total_chapters, output_path,
                     error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(task_id) DO UPDATE SET
                     title = excluded.title,
                     status = excluded.status,
+                    package_mode = excluded.package_mode,
                     progress = excluded.progress,
                     completed_count = excluded.completed_count,
                     total_count = excluded.total_count,
@@ -174,6 +192,7 @@ class DownloadRepository:
                     task.get("title", ""),
                     task.get("status", "pending"),
                     task.get("download_type", "folder"),
+                    task.get("package_mode", "album"),
                     int(task.get("progress", 0)),
                     int(task.get("completed_count", 0)),
                     int(task.get("total_count", 0)),
@@ -216,6 +235,13 @@ class DownloadRepository:
             await conn.execute("DELETE FROM download_tasks WHERE status NOT IN ('running', 'pending')")
             await conn.commit()
 
+    async def list_completed_album_ids(self) -> Set[str]:
+        async with self.db.connect() as conn:
+            cur = await conn.execute(
+                "SELECT DISTINCT album_id FROM download_tasks WHERE status = 'completed'"
+            )
+            return {str(row[0]).strip() for row in await cur.fetchall() if row[0]}
+
 
 class LibraryRepository:
     def __init__(self, database: Database = default_db):
@@ -235,6 +261,7 @@ class LibraryRepository:
                 int(item.get("page_count", 0)),
                 item.get("cover_path", ""),
                 int(item.get("size_bytes", 0)),
+                1 if item.get("from_jmlis") else 0,
                 int(item.get("scanned_at", now)),
             )
             for item in items
@@ -246,8 +273,8 @@ class LibraryRepository:
                     """
                     INSERT INTO local_library (
                         album_id, title, author, tags_json, path, format,
-                        chapter_count, page_count, cover_path, size_bytes, scanned_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        chapter_count, page_count, cover_path, size_bytes, from_jmlis, scanned_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     rows,
                 )
@@ -261,6 +288,7 @@ class LibraryRepository:
             for r in await cur.fetchall():
                 d = dict(r)
                 d["tags"] = json.loads(d.pop("tags_json", "[]"))
+                d["from_jmlis"] = bool(d.get("from_jmlis"))
                 out.append(d)
             return out
 
@@ -273,6 +301,7 @@ class LibraryRepository:
                 return None
             d = dict(row)
             d["tags"] = json.loads(d.pop("tags_json", "[]"))
+            d["from_jmlis"] = bool(d.get("from_jmlis"))
             return d
 
     async def delete_item(self, album_id: str) -> None:
@@ -286,17 +315,28 @@ class LibraryRepository:
         title: str,
         author: str,
         tags: List[str],
+        from_jmlis: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
-            await conn.execute(
-                """
-                UPDATE local_library
-                SET title = ?, author = ?, tags_json = ?
-                WHERE album_id = ?
-                """,
-                (title, author, json.dumps(tags, ensure_ascii=False), str(album_id)),
-            )
+            if from_jmlis is None:
+                await conn.execute(
+                    """
+                    UPDATE local_library
+                    SET title = ?, author = ?, tags_json = ?
+                    WHERE album_id = ?
+                    """,
+                    (title, author, json.dumps(tags, ensure_ascii=False), str(album_id)),
+                )
+            else:
+                await conn.execute(
+                    """
+                    UPDATE local_library
+                    SET title = ?, author = ?, tags_json = ?, from_jmlis = ?
+                    WHERE album_id = ?
+                    """,
+                    (title, author, json.dumps(tags, ensure_ascii=False), 1 if from_jmlis else 0, str(album_id)),
+                )
             await conn.commit()
             cur = await conn.execute("SELECT * FROM local_library WHERE album_id = ?", (str(album_id),))
             row = await cur.fetchone()
@@ -304,6 +344,7 @@ class LibraryRepository:
                 return None
             d = dict(row)
             d["tags"] = json.loads(d.pop("tags_json", "[]"))
+            d["from_jmlis"] = bool(d.get("from_jmlis"))
             return d
 
 
@@ -351,7 +392,7 @@ class BookmarkRepository:
         photo_id = str(item["photo_id"])
         page_index = int(item.get("page_index") or 0)
         source = str(item.get("source") or "online")
-        if source not in ("online", "local"):
+        if source not in ("online", "local", "offline"):
             source = "online"
         bookmark_id = str(item.get("bookmark_id") or f"{source}:{album_id}:{photo_id}:{page_index}")
         created_at = int(item.get("created_at") or now_ms)

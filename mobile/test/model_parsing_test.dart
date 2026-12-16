@@ -220,4 +220,104 @@ void main() {
     final filtered = filterBlockedComics(comics, ['ntr', '猎奇']);
     expect(filtered.map((c) => c.albumId).toList(), ['1']);
   });
+
+  test('HistoryRecord and resolveHistoryNavigation distinguish JMLis vs external imports', () {
+    final extLocal = HistoryRecord.fromJson({
+      'album_id': '20260101',
+      'photo_id': '1',
+      'source': 'local',
+      'title': 'External Folder',
+      'page_index': 3,
+      'total_pages': 12,
+      'updated_at': 1000,
+      'from_jmlis': false,
+      'local_format': 'folder',
+    });
+    expect(extLocal.fromJmlis, isFalse);
+    expect(extLocal.localFormat, 'folder');
+    expect(extLocal.toJson()['from_jmlis'], isFalse);
+
+    final navExtLocal = resolveHistoryNavigation(extLocal);
+    expect(navExtLocal.openReaderDirectly, isTrue);
+    expect(navExtLocal.showResumeButton, isFalse);
+    expect(navExtLocal.isPdf, isFalse);
+    expect(navExtLocal.readerSource, 'local');
+
+    final extPdf = HistoryRecord(
+      albumId: '556677',
+      photoId: '1',
+      source: 'local',
+      title: 'Local PDF',
+      pageIndex: 0,
+      totalPages: 1,
+      updatedAt: 1000,
+      fromJmlis: false,
+      localFormat: 'pdf',
+    );
+    final navPdf = resolveHistoryNavigation(extPdf);
+    expect(navPdf.openReaderDirectly, isTrue);
+    expect(navPdf.showResumeButton, isFalse);
+    expect(navPdf.isPdf, isTrue);
+
+    final jmlisLocal = HistoryRecord(
+      albumId: '422866',
+      photoId: '1',
+      source: 'local',
+      title: 'JMLis Downloaded',
+      pageIndex: 4,
+      totalPages: 20,
+      updatedAt: 1000,
+      fromJmlis: true,
+      localFormat: 'folder',
+    );
+    final navJmlis = resolveHistoryNavigation(jmlisLocal);
+    expect(navJmlis.openReaderDirectly, isFalse);
+    expect(navJmlis.showResumeButton, isTrue);
+    expect(navJmlis.readerSource, 'local');
+
+    const offlineImportGroup = OfflineAlbumGroup(
+      albumId: 'imp_abc123',
+      title: 'Imported Zip',
+      coverUrl: 'file:///data/covers/imp_abc123.jpg',
+      fromJmlis: false,
+    );
+    const offlineJmGroup = OfflineAlbumGroup(
+      albumId: '987654',
+      title: 'Cached JM',
+      coverUrl: 'https://cdn.example/987654.jpg',
+      fromJmlis: true,
+    );
+    const offlineImportHist = HistoryRecord(
+      albumId: 'imp_abc123',
+      photoId: 'imp_abc123_c1',
+      source: 'offline',
+      title: 'Imported Zip',
+      pageIndex: 1,
+      totalPages: 10,
+      updatedAt: 1000,
+    );
+    const offlineJmHist = HistoryRecord(
+      albumId: '987654',
+      photoId: '987654',
+      source: 'offline',
+      title: 'Cached JM',
+      pageIndex: 1,
+      totalPages: 10,
+      updatedAt: 1000,
+    );
+
+    final navOfflineImport = resolveHistoryNavigation(
+      offlineImportHist,
+      offlineAlbums: [offlineImportGroup, offlineJmGroup],
+    );
+    expect(navOfflineImport.openReaderDirectly, isTrue);
+    expect(navOfflineImport.showResumeButton, isFalse);
+
+    final navOfflineJm = resolveHistoryNavigation(
+      offlineJmHist,
+      offlineAlbums: [offlineImportGroup, offlineJmGroup],
+    );
+    expect(navOfflineJm.openReaderDirectly, isFalse);
+    expect(navOfflineJm.showResumeButton, isTrue);
+  });
 }

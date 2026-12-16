@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Clock, Flame, Search, Sparkles } from 'lucide-react';
-import { api, withPanelToken, type AlbumSummary } from '../../api/client';
+import { api, withPanelToken, type AlbumSummary, type LocalComic } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { useI18n } from '../../i18n/useI18n';
 import { ComicCard } from '../../components/liquid/ComicCard';
@@ -12,6 +12,7 @@ import { SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags } from '../../utils/categories';
 import { filterBlockedAlbums } from '../../utils/filter';
 import { lookupComicById } from '../../utils/albumJump';
+import { resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
 
 import { cleanSectionTitle } from './SectionListPage';
 
@@ -122,12 +123,18 @@ export function HomePage() {
   const queryClient = useQueryClient();
   const [keyword, setKeyword] = useState('');
   const [searchingId, setSearchingId] = useState(false);
-  const { quickTags, blockedTags, addRecentSearch, showCovers, coverPrivacyMode } = useAppStore();
+  const { quickTags, blockedTags, addRecentSearch, showCovers, coverPrivacyMode, showToast } = useAppStore();
   const canShowBackdrop = coverPrivacyMode ? coverPrivacyMode === 'show' : showCovers;
 
   const { data: history = [] } = useQuery({
     queryKey: ['history'],
     queryFn: api.listHistory,
+  });
+
+  const { data: localLibrary = [] } = useQuery({
+    queryKey: ['library'],
+    queryFn: api.listLibrary,
+    staleTime: 30_000,
   });
 
   const { data: promote, isLoading: promoteLoading, error: promoteError, refetch } = useQuery({
@@ -198,7 +205,18 @@ export function HomePage() {
     const firstSection = promote?.sections?.[0]?.albums || [];
     return filterBlockedAlbums(firstSection, blockedTags).visible[0] || firstSection[0];
   }, [promote, blockedTags]);
+  const localLibraryMap = React.useMemo(() => {
+    const map = new Map<string, LocalComic>();
+    for (const item of localLibrary) {
+      map.set(String(item.album_id), item);
+    }
+    return map;
+  }, [localLibrary]);
   const latestResume = visibleHistory[0];
+  const latestResumeNav = React.useMemo(
+    () => (latestResume ? resolveHistoryNavigation(latestResume, localLibraryMap.get(String(latestResume.album_id))) : null),
+    [latestResume, localLibraryMap]
+  );
 
   return (
     <div className="space-y-12">
@@ -296,15 +314,23 @@ export function HomePage() {
 
           {/* Right Action Capsules over Scene */}
           <div className="flex flex-wrap lg:flex-col items-stretch sm:items-end gap-2.5 shrink-0">
-            {latestResume && (
+            {latestResume && latestResumeNav && latestResumeNav.kind !== 'phone_only' && (
               <LiquidGlass variant="clear" tone="dark" radius={999} interactive className="inline-block">
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    if (latestResumeNav.kind === 'pdf') {
+                      window.open(latestResumeNav.url, '_blank');
+                      return;
+                    }
+                    if (latestResumeNav.kind === 'reader') {
+                      navigate(latestResumeNav.path);
+                      return;
+                    }
                     navigate(
-                      `/read/${latestResume.source || 'online'}/${latestResume.album_id}/${latestResume.photo_id}?page=${latestResume.page_index}`
-                    )
-                  }
+                      `/read/${latestResumeNav.resumeSource}/${latestResume.album_id}/${latestResumeNav.resumePhotoId}?page=${latestResume.page_index}`
+                    );
+                  }}
                   className="min-h-[46px] px-5 py-2.5 rounded-full inline-flex items-center gap-2 text-[13.5px] font-semibold text-white cursor-pointer liquid-focus-ring"
                 >
                   <BookOpen className="w-4 h-4 text-[#C7E4E5]" />
@@ -348,23 +374,35 @@ export function HomePage() {
               const pct = item.total_pages
                 ? Math.min(100, Math.round(((item.page_index + 1) / item.total_pages) * 100))
                 : 0;
+              const localItem = localLibraryMap.get(String(item.album_id));
+              const nav = resolveHistoryNavigation(item, localItem);
+              const coverSrc = resolveHistoryCoverUrl(item, localItem);
+              const openCard = () => {
+                if (nav.kind === 'pdf') {
+                  window.open(nav.url, '_blank');
+                } else if (nav.kind === 'phone_only') {
+                  showToast(t('home.phoneOnlyOffline'));
+                } else {
+                  navigate(nav.path);
+                }
+              };
               return (
                 <div
                   key={item.album_id}
                   role="button"
                   tabIndex={0}
-                  onClick={() => navigate(`/album/${item.album_id}`)}
+                  onClick={openCard}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      navigate(`/album/${item.album_id}`);
+                      openCard();
                     }
                   }}
                   className="w-40 shrink-0 text-left liquid-solid-card liquid-card-hover p-2.5 cursor-pointer group flex flex-col gap-2.5 liquid-focus-ring"
                 >
                   <div className="relative aspect-[3/4] w-full rounded-[15px] overflow-hidden">
                     <CoverImage
-                      src={item.cover_url || `/api/v2/media/cover/${item.album_id}`}
+                      src={coverSrc}
                       alt={item.title}
                       fallbackTitle={item.title || `JM${item.album_id}`}
                       className="group-hover:scale-[1.04] transition-transform duration-300"
@@ -387,17 +425,21 @@ export function HomePage() {
                           total: item.total_pages || '?',
                         })}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate(`/read/${item.source || 'online'}/${item.album_id}/${item.photo_id}?page=${item.page_index}`);
-                        }}
-                        className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
-                        style={{ backgroundColor: 'var(--liquid-scene)' }}
-                      >
-                        {t('common.resume')}
-                      </button>
+                      {nav.showResumeButton && nav.kind === 'detail' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(
+                              `/read/${nav.resumeSource}/${item.album_id}/${nav.resumePhotoId}?page=${item.page_index}`
+                            );
+                          }}
+                          className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
+                          style={{ backgroundColor: 'var(--liquid-scene)' }}
+                        >
+                          {t('common.resume')}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

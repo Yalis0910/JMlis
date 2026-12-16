@@ -324,11 +324,15 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     );
   }
 
-  Future<void> _triggerServerDownload(String downloadType) async {
+  Future<void> _triggerServerDownload(String downloadType, {String packageMode = 'album'}) async {
     final i18n = ref.read(appI18nProvider);
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
-      final taskId = await src.createServerDownload(widget.albumId, downloadType: downloadType);
+      final taskId = await src.createServerDownload(
+        widget.albumId,
+        downloadType: downloadType,
+        packageMode: packageMode,
+      );
       if (mounted) {
         showCupertinoDialog(
           context: context,
@@ -590,6 +594,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               },
               child: Text(i18n.s.dlServerZip),
             ),
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _triggerServerDownload('cbz');
+              },
+              child: Text(i18n.s.dlServerCbz),
+            ),
+            if (d.episodes.length > 1)
+              CupertinoActionSheetAction(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _triggerServerDownload('cbz', packageMode: 'chapter');
+                },
+                child: Text(i18n.s.dlServerCbzByChapter),
+              ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);

@@ -2,10 +2,10 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
-from jmcomic import JmOption
+from jmcomic import JmModuleConfig, JmOption
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger("jm_panel.config")
@@ -79,6 +79,7 @@ class ServerSettings(BaseModel):
     proxy_url: str = ""
     proxy_username: str = ""
     proxy_password: str = ""
+    pinned_image_domains: List[str] = Field(default_factory=list)
 
 
 class ConfigManager:
@@ -164,6 +165,32 @@ class ConfigManager:
         updated = self.save_settings(next_settings)
         self._sync_option_from_settings(updated)
         return updated
+
+    def apply_pinned_image_domains(self, domains: Optional[List[str]] = None) -> List[str]:
+        pinned = [str(d).strip() for d in (domains if domains is not None else self.get_settings().pinned_image_domains) if str(d).strip()]
+        if not pinned:
+            return list(JmModuleConfig.DOMAIN_IMAGE_LIST or [])
+        existing = [str(d).strip() for d in (JmModuleConfig.DOMAIN_IMAGE_LIST or []) if str(d).strip()]
+        merged: List[str] = []
+        seen = set()
+        for dom in pinned + existing:
+            if dom not in seen:
+                seen.add(dom)
+                merged.append(dom)
+        JmModuleConfig.DOMAIN_IMAGE_LIST = merged
+        return merged
+
+    def apply_pinned_api_domains(self) -> None:
+        try:
+            opt_dict = self.get_option_dict()
+            raw_domain = (opt_dict.get("client") or {}).get("domain")
+            api_list = raw_domain.get("api") if isinstance(raw_domain, dict) else (raw_domain if isinstance(raw_domain, list) else None)
+            if isinstance(api_list, list) and api_list:
+                clean = [str(d).strip() for d in api_list if str(d).strip()]
+                if clean:
+                    JmModuleConfig.DOMAIN_API_UPDATED_LIST = clean
+        except Exception:
+            pass
 
     def _effective_proxy_for_option(self, settings: ServerSettings) -> Any:
         if settings.proxy_enabled and settings.proxy_url:

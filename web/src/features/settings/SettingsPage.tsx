@@ -134,6 +134,11 @@ export function SettingsPage() {
   const [proxyPassword, setProxyPassword] = useState('');
   const [showProxyPassword, setShowProxyPassword] = useState(false);
   const [proxyTestMsg, setProxyTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [domainProbe, setDomainProbe] = useState<{
+    api: Array<{ domain: string; reachable: boolean; latency_ms: number | null; status_code: number | null; error: string }>;
+    html: Array<{ domain: string; reachable: boolean; latency_ms: number | null; status_code: number | null; error: string }>;
+    image: Array<{ domain: string; reachable: boolean; latency_ms: number | null; status_code: number | null; error: string }>;
+  } | null>(null);
   const [retryTimes, setRetryTimes] = useState(5);
 
   const [pinEnabled, setPinEnabled] = useState(false);
@@ -364,6 +369,24 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['settings'] });
       queryClient.invalidateQueries({ queryKey: ['health'] });
       queryClient.invalidateQueries({ queryKey: ['networkInfo'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const probeDomainsMutation = useMutation({
+    mutationFn: api.probeDomains,
+    onSuccess: (res) => {
+      setDomainProbe(res);
+      showToast(t('settings.toastProbeDone'), 'success');
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const pinDomainMutation = useMutation({
+    mutationFn: (payload: { kind: 'api' | 'html' | 'image'; domain?: string; order?: string[] }) => api.pinDomain(payload),
+    onSuccess: () => {
+      showToast(t('settings.toastDomainPinned'), 'success');
+      queryClient.invalidateQueries({ queryKey: ['domains'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
   });
@@ -856,9 +879,22 @@ export function SettingsPage() {
                 <InsetGroup title={t('settings.groupDomains')}>
                   <InsetRow label={t('settings.apiDomains')} sublabel={domains.api_domains.join(', ')} />
                   <InsetRow label={t('settings.htmlDomains')} sublabel={domains.html_domains.join(', ')} />
+                  {domains.image_domains && domains.image_domains.length > 0 && (
+                    <InsetRow label={t('settings.imageDomains')} sublabel={domains.image_domains.join(', ')} />
+                  )}
+                  <InsetRow
+                    label={t('settings.probeDomains')}
+                    sublabel={t('settings.probeDomainsDesc')}
+                    onClick={() => probeDomainsMutation.mutate()}
+                    right={
+                      <span className="text-[13.5px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
+                        {probeDomainsMutation.isPending ? t('settings.probing') : t('settings.probeDomains')}
+                      </span>
+                    }
+                  />
                   <InsetRow
                     label={t('settings.refreshDomains')}
-                    isLast
+                    isLast={!domainProbe}
                     onClick={() => refetchDomains()}
                     right={
                       <span className="text-[13.5px] font-semibold" style={{ color: 'var(--liquid-accent)' }}>
@@ -866,6 +902,84 @@ export function SettingsPage() {
                       </span>
                     }
                   />
+                  {domainProbe && (
+                    <div className="px-5 py-3.5 space-y-3">
+                      {(
+                        [
+                          { kind: 'api', title: t('settings.apiDomains'), current: domains.api_domains, rows: domainProbe.api },
+                          { kind: 'html', title: t('settings.htmlDomains'), current: domains.html_domains, rows: domainProbe.html },
+                          { kind: 'image', title: t('settings.imageDomains'), current: domains.image_domains || [], rows: domainProbe.image },
+                        ] as const
+                      ).map((group) => {
+                        const reachableOrder = group.rows.filter((r) => r.reachable).map((r) => r.domain);
+                        return (
+                          <div key={group.kind} className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[12px] font-semibold" style={{ color: 'var(--liquid-muted)' }}>
+                                {group.title}
+                              </span>
+                              {reachableOrder.length > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={pinDomainMutation.isPending}
+                                  onClick={() => pinDomainMutation.mutate({ kind: group.kind, order: reachableOrder })}
+                                  className="text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                                  style={{ color: 'var(--liquid-accent)' }}
+                                >
+                                  {t('settings.pinFastest')}
+                                </button>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              {group.rows.map((r) => {
+                                const isPrimary = group.current[0] === r.domain;
+                                return (
+                                  <div
+                                    key={r.domain}
+                                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[10px] text-[12.5px]"
+                                    style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                                  >
+                                    <div className="min-w-0 flex items-center gap-2">
+                                      <span className="truncate font-mono">{r.domain}</span>
+                                      {isPrimary && (
+                                        <span
+                                          className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0"
+                                          style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+                                        >
+                                          {t('settings.pinnedBadge')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span
+                                        className="tabular-nums font-medium"
+                                        style={{ color: r.reachable ? 'var(--liquid-success)' : 'var(--liquid-danger)' }}
+                                      >
+                                        {r.reachable && r.latency_ms !== null
+                                          ? `${r.latency_ms}ms`
+                                          : r.error || t('settings.unreachable')}
+                                      </span>
+                                      {r.reachable && !isPrimary && (
+                                        <button
+                                          type="button"
+                                          disabled={pinDomainMutation.isPending}
+                                          onClick={() => pinDomainMutation.mutate({ kind: group.kind, domain: r.domain })}
+                                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold cursor-pointer"
+                                          style={{ backgroundColor: 'var(--liquid-solid)', color: 'var(--liquid-accent)' }}
+                                        >
+                                          {t('settings.pinThis')}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </InsetGroup>
               )}
             </>
