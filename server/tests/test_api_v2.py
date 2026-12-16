@@ -274,6 +274,10 @@ def test_extended_discovery_and_daily_apis(tmp_path: Path, monkeypatch):
             calls.append(("filter", page, time, category, order_by, sub_category))
             return FakePage()
 
+        def search_site(self, search_query, page=1, order_by="mr", time="a", category="0", sub_category=None):
+            calls.append(("search_site", search_query, page, time, category, order_by, sub_category))
+            return FakePage()
+
         def forum_pagination(self, page=1):
             comment = SimpleNamespace(
                 comment_id="88",
@@ -312,6 +316,8 @@ def test_extended_discovery_and_daily_apis(tmp_path: Path, monkeypatch):
                     {"id": "0", "name": "全部", "slug": ""},
                     {"id": "7", "name": "Cosplay", "slug": "another_cosplay", "type": "search"},
                     {"id": "8", "name": "3D", "slug": "3D", "type": "search"},
+                    {"id": "9", "name": "禁漫漢化組", "slug": "禁漫漢化組", "type": "search"},
+                    {"id": "10", "name": "未知捷徑", "slug": "unknown_shortcut", "type": "search"},
                 ],
                 "blocks": [{"title": "热门", "content": ["全彩", "无修正"]}],
             }
@@ -323,6 +329,10 @@ def test_extended_discovery_and_daily_apis(tmp_path: Path, monkeypatch):
     class FakeHtmlClient(FakeClient):
         def categories_filter(self, page, time, category, order_by, sub_category=None):
             html_calls.append((page, time, category, order_by, sub_category))
+            return FakePage()
+
+        def search_site(self, search_query, page=1, order_by="mr", time="a", category="0", sub_category=None):
+            html_calls.append(("search_site", search_query, page, time, category, order_by, sub_category))
             return FakePage()
 
     monkeypatch.setattr(jm_adapter, "get_client", lambda impl=None, prefer_auth=True: fake_client)
@@ -360,11 +370,19 @@ def test_extended_discovery_and_daily_apis(tmp_path: Path, monkeypatch):
         cats_data = r_cats.json()["data"]
         assert "doujin" in cats_data["sub_categories"]
         assert "meiman" in cats_data["sub_categories"]
-        assert [c["slug"] for c in cats_data["categories"]] == ["", "another_cosplay"]
+        assert [c["slug"] for c in cats_data["categories"]] == ["", "another_cosplay", "3D", "禁漫漢化組"]
 
         r_3d = client.get("/api/v2/discovery/ranking/all?category=3D")
         assert r_3d.status_code == 200
         assert html_calls[-1] == (1, "a", "another", "mv", "3d")
+
+        r_jm_team_rank = client.get("/api/v2/discovery/ranking/day?category=禁漫漢化組")
+        assert r_jm_team_rank.status_code == 200
+        assert calls[-1] == ("search_site", "禁漫漢化組", 1, "t", "0", "mv", None)
+
+        r_jm_team_filter = client.get("/api/v2/discovery/filter?category=禁漫汉化组&order_by=tr&time=w")
+        assert r_jm_team_filter.status_code == 200
+        assert html_calls[-1] == ("search_site", "禁漫漢化組", 1, "w", "0", "tr", None)
 
         r_forum = client.get("/api/v2/discovery/forum?page=1")
         assert r_forum.status_code == 200
@@ -1352,3 +1370,293 @@ def test_shelves_merge_tracked_tombstone_and_pending_boot(tmp_path: Path):
         assert pend_row["status"] == "pending"
 
     asyncio.run(_check_boot_pending())
+
+
+def test_per_chapter_packaging_and_multi_archive_library(tmp_path: Path, monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    from app.core.config import config_manager
+    from app.db.database import db
+    from app.main import app
+    from app.services import download_service as dl_mod
+    from app.services.library_service import _scan_dir_sync, library_service
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    dl_dir = tmp_path / "dl"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    config_manager.update_settings({"download_dir": str(dl_dir)})
+
+    # 1. 验证 _configure_chapter_packaging 与任务去重区分 package_mode
+    opt = dl_mod.DownloadManager()._build_option("cbz", is_single_photo=False)
+    assert "after_album" in opt.plugins.src_dict
+    assert opt.plugins.src_dict["after_album"][0]["kwargs"]["suffix"] == "cbz"
+
+    chap_dir = dl_dir / "AuthorP" / "MultiBook"
+    dl_mod.DownloadManager._configure_chapter_packaging(opt, "cbz", chap_dir)
+    assert "after_album" not in opt.plugins.src_dict
+    assert "after_photo" in opt.plugins.src_dict
+    assert opt.plugins.src_dict["after_photo"][0]["kwargs"]["zip_dir"] == str(chap_dir)
+    assert opt.plugins.src_dict["after_photo"][0]["kwargs"]["suffix"] == "cbz"
+    assert opt.plugins.src_dict["after_photo"][0]["kwargs"]["filename_rule"] == "Pchap_label"
+
+    async def _check_dedup_and_execute():
+        await db.init()
+        mgr = dl_mod.DownloadManager()
+        mgr._loop = asyncio.get_running_loop()
+        monkeypatch.setattr(mgr, "_ensure_dispatcher", lambda: None)
+        t_album = await mgr.start_download("991122", download_type="cbz", package_mode="album")
+        t_chap = await mgr.start_download("991122", download_type="cbz", package_mode="chapter")
+        t_chap_dup = await mgr.start_download("991122", download_type="cbz", package_mode="chapter")
+        assert t_album["task_id"] != t_chap["task_id"]
+        assert t_chap["package_mode"] == "chapter"
+        assert t_chap_dup["_deduplicated"] is True
+        await mgr.delete_task(t_album["task_id"])
+        await mgr.delete_task(t_chap["task_id"])
+
+    asyncio.run(_check_dedup_and_execute())
+
+    # 2. 验证多章 CBZ 目录聚合识别（带 .jmlis-meta.json）vs 普通父目录下散落多本 ZIP（不聚合）
+    with zipfile.ZipFile(chap_dir / "001_序章.cbz", "w") as zf:
+        zf.writestr("00001.png", _make_png_bytes())
+    with zipfile.ZipFile(chap_dir / "002_正文.cbz", "w") as zf:
+        zf.writestr("00001.png", _make_png_bytes())
+        zf.writestr("00002.png", _make_png_bytes())
+    (chap_dir / ".jmlis-meta.json").write_text(
+        json.dumps(
+            {
+                "album_id": "991122",
+                "title": "MultiBook",
+                "author": "AuthorP",
+                "tags": ["长篇", "汉化"],
+                "package_mode": "chapter",
+                "archive_format": "cbz",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 无 .jmlis-meta.json 的作者目录里多本独立 ZIP 应保持各自独立
+    other_author = dl_dir / "AuthorSeparate"
+    other_author.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(other_author / "Book1_334455.zip", "w") as zf:
+        zf.writestr("001.png", _make_png_bytes())
+    with zipfile.ZipFile(other_author / "Book2_334456.zip", "w") as zf:
+        zf.writestr("001.png", _make_png_bytes())
+
+    # 多章 PDF 目录聚合识别
+    pdf_dir = dl_dir / "AuthorP" / "MultiPdfBook"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    (pdf_dir / "001_Ch1.pdf").write_bytes(b"%PDF-1.4\n1")
+    (pdf_dir / "002_Ch2.pdf").write_bytes(b"%PDF-1.4\n2")
+    (pdf_dir / ".jmlis-meta.json").write_text(
+        json.dumps({"album_id": "991133", "title": "MultiPdfBook", "author": "AuthorP", "package_mode": "chapter"}),
+        encoding="utf-8",
+    )
+
+    scanned = _scan_dir_sync(dl_dir)
+    by_id = {it["album_id"]: it for it in scanned}
+    assert "991122" in by_id
+    assert by_id["991122"]["format"] == "zip"
+    assert by_id["991122"]["chapter_count"] == 2
+    assert by_id["991122"]["page_count"] == 3
+
+    assert "334455" in by_id
+    assert "334456" in by_id
+
+    assert "991133" in by_id
+    assert by_id["991133"]["format"] == "pdf"
+    assert by_id["991133"]["chapter_count"] == 2
+
+    with TestClient(app) as client:
+        r_scan = client.post("/api/v2/library/scan")
+        assert r_scan.status_code == 200
+
+        r_detail = client.get("/api/v2/library/991122")
+        assert r_detail.status_code == 200
+        chapters = r_detail.json()["data"]["chapters"]
+        assert [c["name"] for c in chapters] == ["001_序章", "002_正文"]
+        assert [c["page_count"] for c in chapters] == [1, 2]
+
+        r_pages = client.get("/api/v2/library/991122/chapters/2")
+        assert r_pages.status_code == 200
+        assert len(r_pages.json()["data"]["pages"]) == 2
+
+        r_img = client.get("/api/v2/library/991122/page/2/1")
+        assert r_img.status_code == 200
+        assert r_img.content.startswith(b"\x89PNG")
+
+        r_cov = client.get("/api/v2/library/991122/cover")
+        assert r_cov.status_code == 200
+        assert r_cov.content.startswith(b"\x89PNG")
+
+        # 导出整本聚合归档 & 导出单章 PDF
+        r_exp_all = client.get("/api/v2/library/991122/export?format=cbz")
+        assert r_exp_all.status_code == 200
+        r_exp_pdf_ch = client.get("/api/v2/library/991133/export?inline=true&chapter_id=2")
+        assert r_exp_pdf_ch.status_code == 200
+        assert r_exp_pdf_ch.content == b"%PDF-1.4\n2"
+        r_exp_pdf_all = client.get("/api/v2/library/991133/export")
+        assert r_exp_pdf_all.status_code == 200
+        assert r_exp_pdf_all.headers["content-type"] == "application/zip"
+
+
+def test_domain_probe_and_pin(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from jmcomic.jm_option import JmModuleConfig
+
+    from app.core.config import config_manager
+    from app.main import app
+    from app.services.jm_adapter import jm_adapter
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    monkeypatch.setattr(JmModuleConfig, "DOMAIN_IMAGE_LIST", ["slow-cdn.example", "fast-cdn.example"])
+    monkeypatch.setattr(
+        jm_adapter,
+        "test_domains",
+        lambda: {
+            "api_domains": ["slow-api.example", "fast-api.example"],
+            "html_domains": ["html-one.example"],
+            "image_domains": list(JmModuleConfig.DOMAIN_IMAGE_LIST),
+        },
+    )
+
+    from curl_cffi import requests as curl_requests
+
+    def fake_get(url, **kwargs):
+        if "slow-api" in url:
+            raise TimeoutError("slow timeout")
+        if "fast-api" in url:
+            return SimpleNamespace(status_code=200, text='{"code":200}', content=b'{"code":200}')
+        if "html-one" in url:
+            return SimpleNamespace(status_code=200, text="<html>ok</html>", content=b"<html>ok</html>")
+        if "slow-cdn" in url:
+            return SimpleNamespace(status_code=503, text="err", content=b"")
+        return SimpleNamespace(status_code=200, text="", content=b"img-bytes")
+
+    monkeypatch.setattr(curl_requests, "get", fake_get)
+
+    with TestClient(app) as client:
+        r_probe = client.post("/api/v2/system/domains/probe")
+        assert r_probe.status_code == 200
+        probe = r_probe.json()["data"]
+        assert probe["api"][0]["domain"] == "fast-api.example"
+        assert probe["api"][0]["reachable"] is True
+        assert probe["api"][1]["reachable"] is False
+        assert probe["image"][0]["domain"] == "fast-cdn.example"
+
+    # 还原真实 test_domains 并验证 pin_domain 持久化
+    monkeypatch.undo()
+    monkeypatch.setattr(JmModuleConfig, "DOMAIN_IMAGE_LIST", ["slow-cdn.example", "fast-cdn.example"])
+    res_img = jm_adapter.pin_domain("image", domain="fast-cdn.example")
+    assert res_img["image_domains"][0] == "fast-cdn.example"
+    assert config_manager.get_settings().pinned_image_domains[0] == "fast-cdn.example"
+
+
+def test_library_from_jmlis_and_history_enrichment(tmp_path: Path):
+    import json
+    from fastapi.testclient import TestClient
+    from app.core.config import config_manager
+    from app.main import app
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    dl_dir = Path(config_manager.get_settings().download_dir)
+
+    # 1. 外部导入漫画（带 8 位日期数字但无 .jmlis-meta.json）
+    ext_num_dir = dl_dir / "[20260101] External Art"
+    ext_num_dir.mkdir(parents=True, exist_ok=True)
+    (ext_num_dir / "001.png").write_bytes(_make_png_bytes((200, 10, 10)))
+
+    # 2. 外部导入漫画（无数字 -> local_xxxx）
+    ext_txt_dir = dl_dir / "My Pure Local Doujin"
+    ext_txt_dir.mkdir(parents=True, exist_ok=True)
+    (ext_txt_dir / "001.png").write_bytes(_make_png_bytes((10, 200, 10)))
+
+    # 3. 外部导入 PDF（带 6 位数字）
+    ext_pdf = dl_dir / "Sample_556677.pdf"
+    ext_pdf.write_bytes(b"%PDF-1.4\ntest")
+
+    # 4. 新版 JMLis 下载漫画（带 from_jmlis: True）
+    jm_new_dir = dl_dir / "JMLis Downloaded 422866"
+    jm_new_dir.mkdir(parents=True, exist_ok=True)
+    (jm_new_dir / "001.png").write_bytes(_make_png_bytes((10, 10, 200)))
+    (jm_new_dir / ".jmlis-meta.json").write_text(
+        json.dumps(
+            {
+                "album_id": "422866",
+                "title": "JM Demo",
+                "author": "AuthorA",
+                "tags": ["全彩"],
+                "from_jmlis": True,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 5. 旧版 JMLis 下载漫画（无 from_jmlis 字段，但有完整 JM 元数据）
+    jm_legacy_dir = dl_dir / "Legacy JMLis 334455"
+    jm_legacy_dir.mkdir(parents=True, exist_ok=True)
+    (jm_legacy_dir / "001.png").write_bytes(_make_png_bytes((120, 120, 10)))
+    (jm_legacy_dir / ".jmlis-meta.json").write_text(
+        json.dumps(
+            {
+                "album_id": "334455",
+                "title": "Legacy JM",
+                "author": "LegacyAuth",
+                "tags": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with TestClient(app) as client:
+        r_lib = client.get("/api/v2/library")
+        assert r_lib.status_code == 200
+        by_id = {item["album_id"]: item for item in r_lib.json()["data"]}
+
+        assert by_id["20260101"]["from_jmlis"] is False
+        assert by_id["556677"]["from_jmlis"] is False
+        assert by_id["556677"]["format"] == "pdf"
+        pure_local_id = next(aid for aid, it in by_id.items() if it["title"] == "My Pure Local Doujin")
+        assert pure_local_id.startswith("local_")
+        assert by_id[pure_local_id]["from_jmlis"] is False
+        assert by_id["422866"]["from_jmlis"] is True
+        assert by_id["334455"]["from_jmlis"] is True
+
+        # 手动编辑外部导入漫画元信息后，仍应保持 from_jmlis == False
+        r_patch = client.patch(
+            "/api/v2/library/20260101/meta",
+            json={"title": "Edited External", "author": "Custom", "tags": ["自定义"]},
+        )
+        assert r_patch.status_code == 200
+        assert r_patch.json()["data"]["from_jmlis"] is False
+
+        # 写入各类阅读历史并验证富化字段与 source='offline' 保留
+        for rec in [
+            {"album_id": "20260101", "photo_id": "1", "source": "local", "title": "Edited External", "page_index": 0, "total_pages": 1},
+            {"album_id": "556677", "photo_id": "1", "source": "local", "title": "Sample PDF", "page_index": 0, "total_pages": 1},
+            {"album_id": "422866", "photo_id": "1", "source": "local", "title": "JM Demo", "page_index": 0, "total_pages": 1},
+            {"album_id": "imp_deadbeef01", "photo_id": "imp_deadbeef01_c1", "source": "offline", "title": "Phone Zip", "page_index": 2, "total_pages": 10},
+        ]:
+            assert client.put("/api/v2/sync/history", json=rec).status_code == 200
+
+        r_hist = client.get("/api/v2/sync/history")
+        assert r_hist.status_code == 200
+        h_map = {h["album_id"]: h for h in r_hist.json()["data"]}
+        assert h_map["20260101"]["from_jmlis"] is False
+        assert h_map["20260101"]["local_format"] == "folder"
+        assert h_map["556677"]["from_jmlis"] is False
+        assert h_map["556677"]["local_format"] == "pdf"
+        assert h_map["422866"]["from_jmlis"] is True
+        assert h_map["imp_deadbeef01"]["source"] == "offline"
+        assert h_map["imp_deadbeef01"]["from_jmlis"] is None
+
+

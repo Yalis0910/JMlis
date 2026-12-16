@@ -148,7 +148,7 @@ class LanServerSource implements ComicDataSource {
       if (raw is! Map) continue;
       final m = Map<String, dynamic>.from(raw);
       final slug = '${m['slug'] ?? ''}'.trim();
-      if ('${m['type'] ?? ''}' == 'search' && slug != 'another_cosplay') continue;
+      if ('${m['type'] ?? ''}' == 'search' && !CategoryMetaResult.allowedSearchCategorySlugs.contains(slug)) continue;
       final val = slug.isNotEmpty ? slug : '${m['id'] ?? ''}'.trim();
       final label = '${m['name'] ?? m['title'] ?? ''}'.trim();
       if (val.isNotEmpty && label.isNotEmpty && !catMap.containsKey(val) && seenLabels.add(label.toLowerCase())) {
@@ -569,6 +569,7 @@ class LanServerSource implements ComicDataSource {
         pageCount: parseJsonInt(m['page_count']),
         sizeBytes: parseJsonInt(m['size_bytes']),
         coverUrl: _absUrl('/api/v2/library/$aid/cover'),
+        fromJmlis: m['from_jmlis'] == true,
       );
     }).toList();
   }
@@ -626,12 +627,18 @@ class LanServerSource implements ComicDataSource {
   }
 
   @override
-  Future<String> createServerDownload(String albumId, {String downloadType = 'folder', String? photoId}) async {
+  Future<String> createServerDownload(
+    String albumId, {
+    String downloadType = 'folder',
+    String? photoId,
+    String packageMode = 'album',
+  }) async {
     final resp = await _dio.post(
       '/api/v2/download/tasks',
       data: {
         'album_id': albumId,
         'download_type': downloadType,
+        'package_mode': packageMode,
         if (photoId != null && photoId.isNotEmpty) 'photo_id': photoId,
       },
     );

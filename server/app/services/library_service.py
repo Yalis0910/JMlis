@@ -10,15 +10,16 @@ import threading
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.core.config import config_manager
 from app.core.executor import run_blocking
-from app.db.repositories import LibraryRepository
+from app.db.repositories import DownloadRepository, LibraryRepository
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
 ARCHIVE_EXTS = {".zip", ".cbz"}
 _JM_ID_RE = re.compile(r"(?:^|\D)(\d{5,8})(?:\D|$)")
+_PLACEHOLDER_TAGS = {"本地目录", "本地ZIP", "本地CBZ", "本地PDF"}
 
 
 class _ChapterIndexCache:
@@ -58,7 +59,7 @@ def _zip_signature(zip_path: Path) -> Tuple[int, int]:
 
 
 def _folder_signature(album_dir: Path) -> Tuple[int, int]:
-    """轻量检测目录自身与一层子目录的最新修改时间，避免深层遍历。"""
+    """轻量检测目录自身、一层子目录与直接子文件（归档/PDF/元信息）的最新修改时间。"""
     max_mtime = album_dir.stat().st_mtime_ns
     sub_count = 0
     for entry in album_dir.iterdir():
@@ -70,16 +71,27 @@ def _folder_signature(album_dir: Path) -> Tuple[int, int]:
                     max_mtime = mt
             except OSError:
                 pass
+        elif entry.is_file() and (
+            entry.suffix.lower() in ARCHIVE_EXTS
+            or entry.suffix.lower() == ".pdf"
+            or entry.name == ".jmlis-meta.json"
+        ):
+            try:
+                mt = entry.stat().st_mtime_ns
+                if mt > max_mtime:
+                    max_mtime = mt
+            except OSError:
+                pass
     return (max_mtime, sub_count)
 
 
-def _inspect_folder_chapters_cached(album_dir: Path) -> List[Dict[str, Any]]:
-    key = f"dir:{album_dir}"
+def _inspect_folder_chapters_cached(album_dir: Path, split_direct_images: bool = False) -> List[Dict[str, Any]]:
+    key = f"dir:{album_dir}:split={int(split_direct_images)}"
     sig = _folder_signature(album_dir)
     cached = _chapter_cache.get(key, sig)
     if cached is not None:
         return cached
-    chapters = _inspect_folder_chapters(album_dir)
+    chapters = _inspect_folder_chapters(album_dir, split_direct_images=split_direct_images)
     _chapter_cache.put(key, sig, chapters)
     return chapters
 
@@ -107,6 +119,27 @@ def _extract_album_id(name: str, full_path: Path) -> str:
     return f"local_{digest}"
 
 
+def _is_from_jmlis(
+    aid: str,
+    meta: Dict[str, Any],
+    tags: List[str],
+    completed_ids: Optional[Set[str]] = None,
+) -> bool:
+    """判断本地漫画是否来自 JMLis 下载（或已验证绑定同名 JM 车号），非纯外部导入。"""
+    if not str(aid).isdigit():
+        return False
+    if "from_jmlis" in meta:
+        return bool(meta.get("from_jmlis"))
+    if completed_ids and str(aid) in completed_ids:
+        return True
+    if meta and str(meta.get("album_id") or "") == str(aid):
+        raw_tags = [str(t) for t in (meta.get("tags") or [])] if isinstance(meta.get("tags"), list) else []
+        has_placeholder = bool(raw_tags) and set(raw_tags).issubset(_PLACEHOLDER_TAGS)
+        if not has_placeholder:
+            return True
+    return False
+
+
 def _meta_file_for_entry(entry: Path) -> Path:
     if entry.is_dir():
         return entry / ".jmlis-meta.json"
@@ -132,7 +165,71 @@ def _write_entry_meta(entry: Path, meta: Dict[str, Any]) -> None:
     )
 
 
-def _inspect_folder_chapters(album_dir: Path) -> List[Dict[str, Any]]:
+def _inspect_archive_dir_chapters(album_dir: Path) -> List[Dict[str, Any]]:
+    archive_files = sorted(
+        [
+            p
+            for p in album_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in ARCHIVE_EXTS
+        ],
+        key=lambda p: _natural_key(p.name),
+    )
+    chapters: List[Dict[str, Any]] = []
+    chap_idx = 1
+    for zf_path in archive_files:
+        try:
+            inner = _inspect_zip_chapters_cached(zf_path)
+        except zipfile.BadZipFile:
+            continue
+        if not inner:
+            continue
+        if len(inner) == 1:
+            chapters.append(
+                {
+                    "chapter_id": str(chap_idx),
+                    "name": zf_path.stem,
+                    "archive": zf_path,
+                    "files": inner[0]["files"],
+                }
+            )
+            chap_idx += 1
+        else:
+            for ic in inner:
+                chapters.append(
+                    {
+                        "chapter_id": str(chap_idx),
+                        "name": f"{zf_path.stem} · {ic['name']}",
+                        "archive": zf_path,
+                        "files": ic["files"],
+                    }
+                )
+                chap_idx += 1
+    return chapters
+
+
+def _inspect_archive_dir_chapters_cached(album_dir: Path) -> List[Dict[str, Any]]:
+    key = f"arcdir:{album_dir}"
+    sig = _folder_signature(album_dir)
+    cached = _chapter_cache.get(key, sig)
+    if cached is not None:
+        return cached
+    chapters = _inspect_archive_dir_chapters(album_dir)
+    _chapter_cache.put(key, sig, chapters)
+    return chapters
+
+
+def _inspect_pdf_dir_files(album_dir: Path) -> List[Path]:
+    return sorted(
+        [
+            p
+            for p in album_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() == ".pdf"
+        ],
+        key=lambda p: _natural_key(p.name),
+    )
+
+
+def _inspect_folder_chapters(album_dir: Path, split_direct_images: bool = False) -> List[Dict[str, Any]]:
     direct_imgs = sorted(
         [p for p in album_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS],
         key=lambda p: _natural_key(p.name),
@@ -144,7 +241,11 @@ def _inspect_folder_chapters(album_dir: Path) -> List[Dict[str, Any]]:
 
     chapters: List[Dict[str, Any]] = []
     if direct_imgs and not sub_dirs:
-        chapters.append({"chapter_id": "1", "name": album_dir.name, "files": direct_imgs})
+        if split_direct_images and len(direct_imgs) > 1:
+            for idx, img in enumerate(direct_imgs, start=1):
+                chapters.append({"chapter_id": str(idx), "name": img.stem, "files": [img]})
+        else:
+            chapters.append({"chapter_id": "1", "name": album_dir.name, "files": direct_imgs})
         return chapters
 
     for idx, sub in enumerate(sub_dirs, start=1):
@@ -221,7 +322,11 @@ def _is_comic_folder(entry: Path) -> bool:
     )
 
 
-def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
+def _scan_dir_sync(
+    base_dir: Path,
+    max_depth: int = 3,
+    completed_ids: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
     if not base_dir.exists():
         return []
 
@@ -245,31 +350,89 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
 
             if entry.is_dir():
                 if _is_comic_folder(entry) or depth >= max_depth:
-                    chapters = _inspect_folder_chapters_cached(entry)
-                    if not chapters:
-                        continue
                     meta = _read_folder_meta(entry)
-                    total_pages = sum(len(c["files"]) for c in chapters)
-                    first_img = chapters[0]["files"][0]
-                    total_size = sum(f.stat().st_size for c in chapters for f in c["files"])
-                    aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
-                    author = str(meta.get("author") or parent_author or "")
-                    tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地目录"]
-                    items.append(
-                        {
-                            "album_id": aid,
-                            "title": str(meta.get("title") or entry.name),
-                            "author": author,
-                            "tags": [str(t) for t in tags],
-                            "path": str(entry),
-                            "format": "folder",
-                            "chapter_count": len(chapters),
-                            "page_count": total_pages,
-                            "cover_path": str(first_img),
-                            "size_bytes": total_size,
-                            "scanned_at": now,
-                        }
-                    )
+                    split_direct = meta.get("package_mode") == "chapter" and meta.get("archive_format") == "long_img"
+                    chapters = _inspect_folder_chapters_cached(entry, split_direct_images=split_direct)
+                    if chapters:
+                        total_pages = sum(len(c["files"]) for c in chapters)
+                        first_img = chapters[0]["files"][0]
+                        total_size = sum(f.stat().st_size for c in chapters for f in c["files"])
+                        aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
+                        author = str(meta.get("author") or parent_author or "")
+                        tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地目录"]
+                        tag_list = [str(t) for t in tags]
+                        items.append(
+                            {
+                                "album_id": aid,
+                                "title": str(meta.get("title") or entry.name),
+                                "author": author,
+                                "tags": tag_list,
+                                "path": str(entry),
+                                "format": "folder",
+                                "chapter_count": len(chapters),
+                                "page_count": total_pages,
+                                "cover_path": str(first_img),
+                                "size_bytes": total_size,
+                                "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
+                                "scanned_at": now,
+                            }
+                        )
+                        continue
+
+                    if meta:
+                        arc_chapters = _inspect_archive_dir_chapters_cached(entry)
+                        if arc_chapters:
+                            total_pages = sum(len(c["files"]) for c in arc_chapters)
+                            seen_arcs = {c["archive"] for c in arc_chapters}
+                            total_size = sum(p.stat().st_size for p in seen_arcs)
+                            aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
+                            author = str(meta.get("author") or parent_author or "")
+                            has_cbz = any(p.suffix.lower() == ".cbz" for p in seen_arcs)
+                            default_tag = "本地CBZ" if has_cbz else "本地ZIP"
+                            tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else [default_tag]
+                            tag_list = [str(t) for t in tags]
+                            items.append(
+                                {
+                                    "album_id": aid,
+                                    "title": str(meta.get("title") or entry.name),
+                                    "author": author,
+                                    "tags": tag_list,
+                                    "path": str(entry),
+                                    "format": "zip",
+                                    "chapter_count": len(arc_chapters),
+                                    "page_count": total_pages,
+                                    "cover_path": "",
+                                    "size_bytes": total_size,
+                                    "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
+                                    "scanned_at": now,
+                                }
+                            )
+                            continue
+
+                        pdf_files = _inspect_pdf_dir_files(entry)
+                        if pdf_files:
+                            total_size = sum(p.stat().st_size for p in pdf_files)
+                            aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
+                            author = str(meta.get("author") or parent_author or "")
+                            tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地PDF"]
+                            tag_list = [str(t) for t in tags]
+                            items.append(
+                                {
+                                    "album_id": aid,
+                                    "title": str(meta.get("title") or entry.name),
+                                    "author": author,
+                                    "tags": tag_list,
+                                    "path": str(entry),
+                                    "format": "pdf",
+                                    "chapter_count": len(pdf_files),
+                                    "page_count": 0,
+                                    "cover_path": "",
+                                    "size_bytes": total_size,
+                                    "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
+                                    "scanned_at": now,
+                                }
+                            )
+                            continue
                 else:
                     next_author = parent_author or (entry.name if depth == 1 else "")
                     _walk(entry, depth + 1, parent_author=next_author)
@@ -283,18 +446,21 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
                     total_pages = sum(len(c["files"]) for c in chapters)
                     ext_label = "本地CBZ" if entry.suffix.lower() == ".cbz" else "本地ZIP"
                     tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else [ext_label]
+                    tag_list = [str(t) for t in tags]
+                    aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.stem, entry)), entry)
                     items.append(
                         {
-                            "album_id": _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.stem, entry)), entry),
+                            "album_id": aid,
                             "title": str(meta.get("title") or entry.stem),
                             "author": str(meta.get("author") or parent_author),
-                            "tags": [str(t) for t in tags],
+                            "tags": tag_list,
                             "path": str(entry),
                             "format": "zip",
                             "chapter_count": len(chapters),
                             "page_count": total_pages,
                             "cover_path": chapters[0]["files"][0],
                             "size_bytes": entry.stat().st_size,
+                            "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
                             "scanned_at": now,
                         }
                     )
@@ -304,18 +470,21 @@ def _scan_dir_sync(base_dir: Path, max_depth: int = 3) -> List[Dict[str, Any]]:
             elif entry.is_file() and entry.suffix.lower() == ".pdf":
                 meta = _read_folder_meta(entry)
                 tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地PDF"]
+                tag_list = [str(t) for t in tags]
+                aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.stem, entry)), entry)
                 items.append(
                     {
-                        "album_id": _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.stem, entry)), entry),
+                        "album_id": aid,
                         "title": str(meta.get("title") or entry.stem),
                         "author": str(meta.get("author") or parent_author),
-                        "tags": [str(t) for t in tags],
+                        "tags": tag_list,
                         "path": str(entry),
                         "format": "pdf",
                         "chapter_count": 1,
                         "page_count": 0,
                         "cover_path": "",
                         "size_bytes": entry.stat().st_size,
+                        "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
                         "scanned_at": now,
                     }
                 )
@@ -331,7 +500,8 @@ class LocalLibraryService:
     async def scan(self) -> List[Dict[str, Any]]:
         _chapter_cache.clear()
         base_dir = Path(config_manager.get_settings().download_dir)
-        items = await run_blocking(_scan_dir_sync, base_dir)
+        completed_ids = await DownloadRepository().list_completed_album_ids()
+        items = await run_blocking(_scan_dir_sync, base_dir, 3, completed_ids)
         await self.repo.replace_all(items)
         return items
 
@@ -344,7 +514,10 @@ class LocalLibraryService:
             return None
         path = Path(item["path"])
         if item["format"] == "zip":
-            raw_chapters = await run_blocking(_inspect_zip_chapters_cached, path)
+            if path.is_dir():
+                raw_chapters = await run_blocking(_inspect_archive_dir_chapters_cached, path)
+            else:
+                raw_chapters = await run_blocking(_inspect_zip_chapters_cached, path)
             chapters = [
                 {
                     "chapter_id": c["chapter_id"],
@@ -355,9 +528,18 @@ class LocalLibraryService:
                 for idx, c in enumerate(raw_chapters, start=1)
             ]
         elif item["format"] == "pdf":
-            chapters = [{"chapter_id": "1", "index": 1, "name": item["title"], "page_count": 0}]
+            if path.is_dir():
+                pdf_files = await run_blocking(_inspect_pdf_dir_files, path)
+                chapters = [
+                    {"chapter_id": str(idx), "index": idx, "name": p.stem, "page_count": 0}
+                    for idx, p in enumerate(pdf_files, start=1)
+                ]
+            else:
+                chapters = [{"chapter_id": "1", "index": 1, "name": item["title"], "page_count": 0}]
         else:
-            raw_chapters = await run_blocking(_inspect_folder_chapters_cached, path)
+            meta = await run_blocking(_read_folder_meta, path)
+            split_direct = meta.get("package_mode") == "chapter" and meta.get("archive_format") == "long_img"
+            raw_chapters = await run_blocking(_inspect_folder_chapters_cached, path, split_direct)
             chapters = [
                 {
                     "chapter_id": c["chapter_id"],
@@ -377,7 +559,10 @@ class LocalLibraryService:
         if item["format"] == "pdf":
             return []
         if item["format"] == "zip":
-            chapters = await run_blocking(_inspect_zip_chapters_cached, path)
+            if path.is_dir():
+                chapters = await run_blocking(_inspect_archive_dir_chapters_cached, path)
+            else:
+                chapters = await run_blocking(_inspect_zip_chapters_cached, path)
             target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
             if not target:
                 raise FileNotFoundError("本地章节不存在")
@@ -390,7 +575,9 @@ class LocalLibraryService:
                 for idx, name in enumerate(target["files"])
             ]
 
-        chapters = await run_blocking(_inspect_folder_chapters_cached, path)
+        meta = await run_blocking(_read_folder_meta, path)
+        split_direct = meta.get("package_mode") == "chapter" and meta.get("archive_format") == "long_img"
+        chapters = await run_blocking(_inspect_folder_chapters_cached, path, split_direct)
         target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
         if not target:
             raise FileNotFoundError("本地章节不存在")
@@ -410,20 +597,26 @@ class LocalLibraryService:
         path = Path(item["path"])
 
         if item["format"] == "zip":
-            chapters = await run_blocking(_inspect_zip_chapters_cached, path)
+            if path.is_dir():
+                chapters = await run_blocking(_inspect_archive_dir_chapters_cached, path)
+            else:
+                chapters = await run_blocking(_inspect_zip_chapters_cached, path)
             target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
             if not target or page_index < 0 or page_index >= len(target["files"]):
                 raise IndexError("页码越界")
             name = target["files"][page_index]
+            archive_path = target.get("archive", path)
 
             def _read_zip():
-                with zipfile.ZipFile(path, "r") as zf:
+                with zipfile.ZipFile(archive_path, "r") as zf:
                     mime = mimetypes.guess_type(name)[0] or "image/webp"
                     return zf.read(name), mime
 
             return await run_blocking(_read_zip)
 
-        chapters = await run_blocking(_inspect_folder_chapters_cached, path)
+        meta = await run_blocking(_read_folder_meta, path)
+        split_direct = meta.get("package_mode") == "chapter" and meta.get("archive_format") == "long_img"
+        chapters = await run_blocking(_inspect_folder_chapters_cached, path, split_direct)
         target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
         if not target or page_index < 0 or page_index >= len(target["files"]):
             raise FileNotFoundError("本地页面不存在")
@@ -445,7 +638,12 @@ class LocalLibraryService:
         mime = mimetypes.guess_type(cover_path.name)[0] or "image/webp"
         return await run_blocking(cover_path.read_bytes), mime
 
-    async def prepare_export(self, album_id: str, export_format: str = "zip") -> Tuple[Path, str, str, bool]:
+    async def prepare_export(
+        self,
+        album_id: str,
+        export_format: str = "zip",
+        chapter_id: Optional[str] = None,
+    ) -> Tuple[Path, str, str, bool]:
         """准备导出文件，返回 (file_path, filename, media_type, is_temp)。"""
         fmt = "cbz" if str(export_format).lower() == "cbz" else "zip"
         item = await self.repo.get_item(album_id)
@@ -455,16 +653,75 @@ class LocalLibraryService:
         if not path.exists():
             raise FileNotFoundError("源文件已不存在")
 
+        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", item["title"] or f"JM{album_id}").strip() or f"JM{album_id}"
+
         if item["format"] == "pdf":
-            return path, path.name, "application/pdf", False
+            if path.is_file():
+                return path, path.name, "application/pdf", False
+            pdf_files = await run_blocking(_inspect_pdf_dir_files, path)
+            if not pdf_files:
+                raise FileNotFoundError("本地 PDF 文件不存在")
+            if chapter_id is not None:
+                try:
+                    idx = int(str(chapter_id)) - 1
+                except ValueError as exc:
+                    raise FileNotFoundError("章节不存在") from exc
+                if idx < 0 or idx >= len(pdf_files):
+                    raise FileNotFoundError("章节不存在")
+                target_pdf = pdf_files[idx]
+                return target_pdf, target_pdf.name, "application/pdf", False
+            if len(pdf_files) == 1:
+                return pdf_files[0], pdf_files[0].name, "application/pdf", False
+
+            def _make_pdf_bundle() -> Path:
+                fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=".zip")
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                    for p in pdf_files:
+                        zf.write(p, arcname=p.name)
+                return tmp_path
+
+            tmp_pdf_zip = await run_blocking(_make_pdf_bundle)
+            return tmp_pdf_zip, f"{safe_title}.zip", "application/zip", True
 
         if item["format"] == "zip":
-            if fmt == "cbz" and path.suffix.lower() != ".cbz":
-                return path, f"{path.stem}.cbz", "application/vnd.comicbook+zip", False
-            if fmt == "zip" and path.suffix.lower() == ".cbz":
-                return path, f"{path.stem}.zip", "application/zip", False
+            if path.is_file():
+                if fmt == "cbz" and path.suffix.lower() != ".cbz":
+                    return path, f"{path.stem}.cbz", "application/vnd.comicbook+zip", False
+                if fmt == "zip" and path.suffix.lower() == ".cbz":
+                    return path, f"{path.stem}.zip", "application/zip", False
+                media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
+                return path, path.name, media_type, False
+
+            chapters = await run_blocking(_inspect_archive_dir_chapters_cached, path)
+            if not chapters:
+                raise FileNotFoundError("本地归档章节不存在")
+            if chapter_id is not None:
+                target = next((c for c in chapters if c["chapter_id"] == str(chapter_id)), None)
+                if not target:
+                    raise FileNotFoundError("章节不存在")
+                arc_path = target["archive"]
+                media_type = "application/vnd.comicbook+zip" if arc_path.suffix.lower() == ".cbz" else "application/zip"
+                return arc_path, arc_path.name, media_type, False
+
+            def _make_merged_archive() -> Path:
+                suffix = f".{fmt}"
+                fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=suffix)
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as out_zf:
+                    for chap in chapters:
+                        arc_path = chap["archive"]
+                        chap_dir = re.sub(r'[\\/:*?"<>|]+', "_", chap["name"]).strip() or chap["chapter_id"]
+                        with zipfile.ZipFile(arc_path, "r") as in_zf:
+                            for member in chap["files"]:
+                                out_zf.writestr(f"{chap_dir}/{Path(member).name}", in_zf.read(member))
+                return tmp_path
+
+            tmp_merged = await run_blocking(_make_merged_archive)
             media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
-            return path, path.name, media_type, False
+            return tmp_merged, f"{safe_title}.{fmt}", media_type, True
 
         def _make_temp_zip() -> Path:
             suffix = f".{fmt}"
@@ -478,7 +735,6 @@ class LocalLibraryService:
             return tmp_path
 
         tmp_zip = await run_blocking(_make_temp_zip)
-        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", item["title"] or f"JM{album_id}").strip() or f"JM{album_id}"
         media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
         return tmp_zip, f"{safe_title}.{fmt}", media_type, True
 
@@ -488,6 +744,7 @@ class LocalLibraryService:
         title: Optional[str] = None,
         author: Optional[str] = None,
         tags: Optional[List[str]] = None,
+        from_jmlis: Optional[bool] = None,
     ) -> Dict[str, Any]:
         item = await self.repo.get_item(album_id)
         if not item:
@@ -497,6 +754,15 @@ class LocalLibraryService:
         next_title = (title if title is not None else item.get("title") or "").strip() or item.get("title") or album_id
         next_author = (author if author is not None else item.get("author") or "").strip()
         next_tags = [str(t).strip() for t in (tags if tags is not None else item.get("tags") or []) if str(t).strip()]
+        if from_jmlis is not None:
+            next_from_jmlis = bool(from_jmlis) and str(album_id).isdigit()
+        elif "from_jmlis" in existing_meta:
+            next_from_jmlis = bool(existing_meta.get("from_jmlis")) and str(album_id).isdigit()
+        elif item.get("from_jmlis") is not None:
+            next_from_jmlis = bool(item.get("from_jmlis")) and str(album_id).isdigit()
+        else:
+            next_from_jmlis = _is_from_jmlis(str(album_id), existing_meta, next_tags)
+
         if entry.exists():
             payload = {
                 **existing_meta,
@@ -504,10 +770,23 @@ class LocalLibraryService:
                 "title": next_title,
                 "author": next_author,
                 "tags": next_tags,
+                "from_jmlis": next_from_jmlis,
             }
             await run_blocking(_write_entry_meta, entry, payload)
-        updated = await self.repo.update_item_meta(album_id, next_title, next_author, next_tags)
-        return updated or {**item, "title": next_title, "author": next_author, "tags": next_tags}
+        updated = await self.repo.update_item_meta(
+            album_id,
+            next_title,
+            next_author,
+            next_tags,
+            from_jmlis=next_from_jmlis,
+        )
+        return updated or {
+            **item,
+            "title": next_title,
+            "author": next_author,
+            "tags": next_tags,
+            "from_jmlis": next_from_jmlis,
+        }
 
     async def scrape_metadata(self, album_id: str, jm_album_id: Optional[str] = None) -> Dict[str, Any]:
         from app.services.jm_adapter import jm_adapter
@@ -531,7 +810,14 @@ class LocalLibraryService:
         authors = detail.get("authors") or []
         author_str = ", ".join(str(a) for a in authors if a) if isinstance(authors, list) else str(authors or "")
         tags = [str(t) for t in (detail.get("tags") or []) if t]
-        return await self.update_metadata(album_id, title=title, author=author_str, tags=tags)
+        matched_jm_id = str(candidate) == str(album_id) and str(album_id).isdigit()
+        return await self.update_metadata(
+            album_id,
+            title=title,
+            author=author_str,
+            tags=tags,
+            from_jmlis=True if matched_jm_id else None,
+        )
 
     async def delete_item(self, album_id: str, remove_files: bool = False) -> None:
         item = await self.repo.get_item(album_id)

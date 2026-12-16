@@ -110,6 +110,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
+    final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
     final visibleLatestAlbums = filterBlockedComics(_latestAlbums, blockedTags);
     final isLan = activeMode == ActiveMode.lanServer;
     final modeText = isLan ? i18n.s.modeLan : i18n.s.modeDirect;
@@ -397,8 +398,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           final pct = h.totalPages > 0
                               ? ((h.pageIndex + 1) / h.totalPages).clamp(0.0, 1.0)
                               : 0.0;
+                          final nav = resolveHistoryNavigation(h, offlineAlbums: offlineAlbums);
                           return LiquidSpringControl(
-                            onTap: () => openAlbumDetailScreen(context, h.albumId),
+                            onTap: () {
+                              if (nav.isPdf) {
+                                showCupertinoDialog<void>(
+                                  context: context,
+                                  builder: (dCtx) => CupertinoAlertDialog(
+                                    title: Text(h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title)),
+                                    content: Text(i18n.s.localPdfAlertMsg),
+                                    actions: [
+                                      CupertinoDialogAction(
+                                        child: Text(i18n.s.ok),
+                                        onPressed: () => Navigator.pop(dCtx),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              } else if (nav.openReaderDirectly) {
+                                openReaderScreen(
+                                  context,
+                                  albumId: h.albumId,
+                                  photoId: h.photoId,
+                                  title: h.title,
+                                  source: nav.readerSource,
+                                  coverUrl: h.coverUrl,
+                                  initialPage: h.pageIndex,
+                                );
+                              } else {
+                                openAlbumDetailScreen(context, h.albumId);
+                              }
+                            },
                             child: SizedBox(
                               width: 128,
                               child: LiquidSolidCard(
@@ -454,17 +484,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                             style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
                                           ),
                                         ),
-                                        GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: () => openReaderScreen(
-                                            context,
-                                            albumId: h.albumId,
-                                            photoId: h.photoId,
-                                            title: h.title,
-                                            source: h.source,
-                                            coverUrl: h.coverUrl,
-                                            initialPage: h.pageIndex,
-                                          ),
+                                        if (nav.showResumeButton)
+                                          GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () => openReaderScreen(
+                                              context,
+                                              albumId: h.albumId,
+                                              photoId: h.photoId,
+                                              title: h.title,
+                                              source: nav.readerSource,
+                                              coverUrl: h.coverUrl,
+                                              initialPage: h.pageIndex,
+                                            ),
                                             child: Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                               decoration: BoxDecoration(
@@ -480,7 +511,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                 ),
                                               ),
                                             ),
-                                        ),
+                                          ),
                                       ],
                                     ),
                                   ],

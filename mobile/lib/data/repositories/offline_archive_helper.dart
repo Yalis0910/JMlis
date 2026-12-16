@@ -409,6 +409,16 @@ ImportArchiveResult importZipOrCbzSync(ImportArchiveArgs args) {
       throw const FormatException('压缩包内未解出有效图片数据');
     }
 
+    final bool fromJmlis;
+    if (meta['from_jmlis'] is bool) {
+      fromJmlis = meta['from_jmlis'] as bool;
+    } else {
+      final metaAid = '${meta['album_id'] ?? ''}'.trim();
+      fromJmlis = meta.isNotEmpty &&
+          RegExp(r'^\d+$').hasMatch(candidateAlbumId) &&
+          metaAid == candidateAlbumId;
+    }
+
     final albumMetaJson = {
       'album_id': candidateAlbumId,
       'title': resolvedTitle,
@@ -416,6 +426,7 @@ ImportArchiveResult importZipOrCbzSync(ImportArchiveArgs args) {
       'cover_url': localCoverPath.isNotEmpty ? 'file://$localCoverPath' : '',
       'local_cover_path': localCoverPath,
       'folder_id': args.folderId,
+      'from_jmlis': fromJmlis,
       'updated_at': args.nowMs,
     };
 

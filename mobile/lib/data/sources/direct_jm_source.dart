@@ -12,6 +12,22 @@ import '../../core/utils/html_cleaner.dart';
 import '../models/comic_models.dart';
 import 'comic_data_source.dart';
 
+class DirectDomainProbeResult {
+  final String domain;
+  final bool reachable;
+  final int? latencyMs;
+  final int? statusCode;
+  final String error;
+
+  const DirectDomainProbeResult({
+    required this.domain,
+    required this.reachable,
+    this.latencyMs,
+    this.statusCode,
+    this.error = '',
+  });
+}
+
 class DirectJmSource implements ComicDataSource {
   static const List<String> defaultApiDomains = [
     'www.cdnbtd.cc',
@@ -41,6 +57,8 @@ class DirectJmSource implements ComicDataSource {
   static const _kPassword = 'direct_jm_password';
   static const _kAvs = 'direct_jm_avs';
   static const _kProfile = 'direct_jm_profile';
+  static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
+  static const _kPinnedImageDomains = 'direct_jm_pinned_image_domains';
 
   final Dio _dio = Dio(
     BaseOptions(
@@ -56,6 +74,8 @@ class DirectJmSource implements ComicDataSource {
 
   List<String> _apiDomains = List.of(defaultApiDomains);
   List<String> _imageDomains = List.of(defaultImageDomains);
+  List<String> _pinnedApiDomains = const [];
+  List<String> _pinnedImageDomains = const [];
   final Map<String, DateTime> _demotedImageHosts = {};
   bool _domainsInitialized = false;
   DateTime? _lastInitAttempt;
@@ -112,7 +132,12 @@ class DirectJmSource implements ComicDataSource {
   bool get supportsServerDownload => false;
 
   @override
-  Future<String> createServerDownload(String albumId, {String downloadType = 'folder', String? photoId}) {
+  Future<String> createServerDownload(
+    String albumId, {
+    String downloadType = 'folder',
+    String? photoId,
+    String packageMode = 'album',
+  }) {
     throw UnsupportedError('直连模式不支持创建服务端下载任务');
   }
 
@@ -136,12 +161,36 @@ class DirectJmSource implements ComicDataSource {
     }
   }
 
+  static List<String> _mergePinnedFirst(List<String> pinned, List<String> candidates) {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final raw in [...pinned, ...candidates]) {
+      final clean = raw.trim().replaceFirst(RegExp(r'^https?://'), '').split('/').first;
+      if (clean.isNotEmpty && seen.add(clean)) {
+        out.add(clean);
+      }
+    }
+    return out;
+  }
+
+  void _applyPinnedDomains() {
+    if (_pinnedApiDomains.isNotEmpty) {
+      _apiDomains = _mergePinnedFirst(_pinnedApiDomains, _apiDomains);
+    }
+    if (_pinnedImageDomains.isNotEmpty) {
+      _imageDomains = _mergePinnedFirst(_pinnedImageDomains, _imageDomains);
+    }
+  }
+
   Future<void> _ensureSessionLoaded() async {
     if (_sessionLoaded) return;
     _sessionLoaded = true;
     final prefs = await SharedPreferences.getInstance();
     final avs = prefs.getString(_kAvs) ?? '';
     final rawProfile = prefs.getString(_kProfile);
+    _pinnedApiDomains = prefs.getStringList(_kPinnedApiDomains) ?? const [];
+    _pinnedImageDomains = prefs.getStringList(_kPinnedImageDomains) ?? const [];
+    _applyPinnedDomains();
     if (avs.isNotEmpty) {
       _cookies['AVS'] = avs;
     }
@@ -198,7 +247,7 @@ class DirectJmSource implements ComicDataSource {
           final parsed = jsonDecode(decoded) as Map<String, dynamic>;
           final servers = (parsed['Server'] as List?)?.map((e) => '$e').toList();
           if (servers != null && servers.isNotEmpty) {
-            _apiDomains = servers;
+            _apiDomains = _mergePinnedFirst(_pinnedApiDomains, servers);
             gotDomains = true;
             break;
           }
@@ -240,7 +289,10 @@ class DirectJmSource implements ComicDataSource {
             if (data is Map) {
               final imgHost = '${data['img_host'] ?? ''}'.replaceFirst(RegExp(r'^https?://'), '').replaceAll('/', '');
               if (imgHost.isNotEmpty) {
-                _imageDomains = [imgHost, ..._imageDomains.where((d) => d != imgHost)];
+                _imageDomains = _mergePinnedFirst(
+                  _pinnedImageDomains,
+                  [imgHost, ..._imageDomains.where((d) => d != imgHost)],
+                );
                 _demotedImageHosts.remove(imgHost);
               }
               final jm3Ver = '${data['jm3_version'] ?? ''}'.trim();
@@ -331,10 +383,156 @@ class DirectJmSource implements ComicDataSource {
   }
 
   List<String> _coverUrls(String albumId) {
-    return _imageDomains
+    return _orderedImageDomains
         .take(3)
         .map((host) => 'https://$host/media/albums/${albumId}_3x4.jpg')
         .toList();
+  }
+
+  Future<({List<String> api, List<String> image})> getDomainSnapshot() async {
+    await _ensureSessionLoaded();
+    return (
+      api: List<String>.unmodifiable(_apiDomains),
+      image: List<String>.unmodifiable(_imageDomains),
+    );
+  }
+
+  Future<({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})> probeDomains() async {
+    await _ensureSessionLoaded();
+    final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final auth = JmCrypto.buildHeadersAuth(ts);
+
+    Future<DirectDomainProbeResult> probeApi(String dom) async {
+      final clean = dom.trim().split('/').first;
+      final sw = Stopwatch()..start();
+      try {
+        final resp = await _dio
+            .get<String>(
+              'https://$clean/setting',
+              options: Options(
+                receiveTimeout: const Duration(seconds: 5),
+                headers: {
+                  'token': auth.token,
+                  'tokenparam': auth.tokenparam,
+                  if (_cookieHeader.isNotEmpty) 'Cookie': _cookieHeader,
+                },
+              ),
+            )
+            .timeout(const Duration(seconds: 6));
+        sw.stop();
+        final status = resp.statusCode ?? 0;
+        final ok = status >= 200 && status < 400 && (resp.data?.isNotEmpty ?? false);
+        return DirectDomainProbeResult(
+          domain: clean,
+          reachable: ok,
+          latencyMs: ok ? sw.elapsedMilliseconds : null,
+          statusCode: status,
+          error: ok ? '' : 'HTTP $status',
+        );
+      } catch (e) {
+        sw.stop();
+        return DirectDomainProbeResult(
+          domain: clean,
+          reachable: false,
+          error: e is DioException ? (e.message ?? 'Timeout') : '$e',
+        );
+      }
+    }
+
+    Future<DirectDomainProbeResult> probeImage(String dom) async {
+      final clean = dom.trim().split('/').first;
+      final sw = Stopwatch()..start();
+      try {
+        final resp = await _dio
+            .get<List<int>>(
+              'https://$clean/media/albums/220980_3x4.jpg',
+              options: Options(
+                responseType: ResponseType.bytes,
+                receiveTimeout: const Duration(seconds: 5),
+                headers: {
+                  'X-Requested-With': 'com.JMComic3.app',
+                  'Referer': 'https://${_apiDomains.first}',
+                },
+              ),
+            )
+            .timeout(const Duration(seconds: 6));
+        sw.stop();
+        final status = resp.statusCode ?? 0;
+        final ok = status >= 200 && status < 400 && (resp.data?.isNotEmpty ?? false);
+        return DirectDomainProbeResult(
+          domain: clean,
+          reachable: ok,
+          latencyMs: ok ? sw.elapsedMilliseconds : null,
+          statusCode: status,
+          error: ok ? '' : 'HTTP $status',
+        );
+      } catch (e) {
+        sw.stop();
+        return DirectDomainProbeResult(
+          domain: clean,
+          reachable: false,
+          error: e is DioException ? (e.message ?? 'Timeout') : '$e',
+        );
+      }
+    }
+
+    int compareProbe(DirectDomainProbeResult a, DirectDomainProbeResult b) {
+      if (a.reachable != b.reachable) return a.reachable ? -1 : 1;
+      return (a.latencyMs ?? 999999).compareTo(b.latencyMs ?? 999999);
+    }
+
+    final results = await Future.wait([
+      Future.wait(_apiDomains.map(probeApi)),
+      Future.wait(_imageDomains.map(probeImage)),
+    ]);
+    final apiRes = List<DirectDomainProbeResult>.of(results[0])..sort(compareProbe);
+    final imgRes = List<DirectDomainProbeResult>.of(results[1])..sort(compareProbe);
+    return (api: apiRes, image: imgRes);
+  }
+
+  Future<({List<String> api, List<String> image})> pinDomains({
+    required String kind,
+    String? domain,
+    List<String>? order,
+  }) async {
+    await _ensureSessionLoaded();
+    final prefs = await SharedPreferences.getInstance();
+    final targetInput = <String>[
+      if (order != null) ...order,
+      if (domain != null && domain.trim().isNotEmpty) domain.trim(),
+    ];
+    if (kind == 'api') {
+      final merged = _mergePinnedFirst(targetInput, _apiDomains);
+      if (merged.isNotEmpty) {
+        _pinnedApiDomains = merged;
+        _apiDomains = merged;
+        _domainsInitialized = true;
+        await prefs.setStringList(_kPinnedApiDomains, merged);
+      }
+    } else if (kind == 'image') {
+      final merged = _mergePinnedFirst(targetInput, _imageDomains);
+      if (merged.isNotEmpty) {
+        _pinnedImageDomains = merged;
+        _imageDomains = merged;
+        _demotedImageHosts.clear();
+        await prefs.setStringList(_kPinnedImageDomains, merged);
+      }
+    }
+    return getDomainSnapshot();
+  }
+
+  Future<({List<String> api, List<String> image})> resetPinnedDomains() async {
+    final prefs = await SharedPreferences.getInstance();
+    _pinnedApiDomains = const [];
+    _pinnedImageDomains = const [];
+    _apiDomains = List.of(defaultApiDomains);
+    _imageDomains = List.of(defaultImageDomains);
+    _demotedImageHosts.clear();
+    _domainsInitialized = false;
+    _lastInitAttempt = null;
+    await prefs.remove(_kPinnedApiDomains);
+    await prefs.remove(_kPinnedImageDomains);
+    return getDomainSnapshot();
   }
 
   ComicSummary _parseRawAlbum(Map<String, dynamic> m) {
@@ -519,7 +717,7 @@ class DirectJmSource implements ComicDataSource {
       if (item is! Map) continue;
       final m = Map<String, dynamic>.from(item);
       final slug = '${m['slug'] ?? ''}'.trim();
-      if ('${m['type'] ?? ''}' == 'search' && slug != 'another_cosplay') continue;
+      if ('${m['type'] ?? ''}' == 'search' && !CategoryMetaResult.allowedSearchCategorySlugs.contains(slug)) continue;
       final id = '${m['id'] ?? ''}'.trim();
       final val = slug.isNotEmpty ? slug : id;
       final label = '${m['name'] ?? m['title'] ?? ''}'.trim();
@@ -587,12 +785,25 @@ class DirectJmSource implements ComicDataSource {
     if (c.isEmpty || c == 'ALL') return '0';
     if (c == 'english_site') return 'meiman';
     if (c == 'doujin_cosplay') return 'another_cosplay';
+    if (c == '禁漫汉化组') return '禁漫漢化組';
     return c;
   }
 
   @override
   Future<PagedComicsResult> getRanking(String type, {int page = 1, String category = '0'}) async {
     final cat = _normalizeCategory(category);
+    if (cat == '禁漫漢化組') {
+      final (time, orderBy) = switch (type) {
+        'day' => ('t', 'mv'),
+        'week' => ('w', 'mv'),
+        'month' => ('m', 'mv'),
+        'all' => ('a', 'mv'),
+        'likes' => ('a', 'tf'),
+        'latest' => ('a', 'mr'),
+        _ => ('t', 'mv'),
+      };
+      return search('禁漫漢化組', type: 'all', page: page, orderBy: orderBy, time: time);
+    }
     final o = switch (type) {
       'day' => 'mv_t',
       'week' => 'mv_w',
@@ -622,6 +833,9 @@ class DirectJmSource implements ComicDataSource {
   }) async {
     final cat = _normalizeCategory(category);
     final safeOrder = (orderBy == 'tr' || orderBy == 'md') ? 'mv' : orderBy;
+    if (cat == '禁漫漢化組') {
+      return search('禁漫漢化組', type: 'all', page: page, orderBy: safeOrder, time: time);
+    }
     final o = time == 'a' ? safeOrder : '${safeOrder}_$time';
     return _fetchVirtualPaged(
       'filter|$time|$safeOrder|$cat',
@@ -781,7 +995,9 @@ class DirectJmSource implements ComicDataSource {
     final match = RegExp(r'var scramble_id = (\d+);').firstMatch('$scrambleHtml');
     final scrambleId = int.tryParse(match?.group(1) ?? '') ?? 220980;
     final hosts = _orderedImageDomains;
-    final imgHost = hosts[Random().nextInt(min(2, hosts.length))];
+    final imgHost = (_pinnedImageDomains.isNotEmpty && hosts.isNotEmpty && !_isHostDemoted(hosts.first))
+        ? hosts.first
+        : hosts[Random().nextInt(min(2, hosts.length))];
     final images = _extractImageNames(d['images']);
     if (images.isEmpty) {
       throw Exception('章节暂无图片 (photoId=$photoId)');

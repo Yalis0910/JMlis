@@ -51,7 +51,7 @@ export function SearchPage() {
   });
 
   const categories = useMemo(
-    () => resolveCategories(categoriesMetaQuery.data),
+    () => resolveCategories(categoriesMetaQuery.data).filter((c) => c.value !== '禁漫漢化組'),
     [categoriesMetaQuery.data]
   );
 

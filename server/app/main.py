@@ -19,7 +19,9 @@ WEB_DIST_DIR = REPO_ROOT / "web" / "dist"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     config_manager.get_settings()
+    config_manager.apply_pinned_image_domains()
     config_manager.ensure_option_file()
+    config_manager.apply_pinned_api_domains()
     await db.init()
     await download_manager.startup()
     await library_service.scan()

@@ -101,6 +101,8 @@ class AppI18n {
     'meiman': 'English / 美漫',
     'another': '其他',
     'another_cosplay': 'Cosplay',
+    '3D': '3D',
+    '禁漫漢化組': '禁漫汉化组',
   };
 
   static const _catZhHant = <String, String>{
@@ -112,6 +114,8 @@ class AppI18n {
     'meiman': 'English / 美漫',
     'another': '其他',
     'another_cosplay': 'Cosplay',
+    '3D': '3D',
+    '禁漫漢化組': '禁漫漢化組',
   };
 
   static const _catEn = <String, String>{
@@ -123,6 +127,8 @@ class AppI18n {
     'meiman': 'English Manga',
     'another': 'Other',
     'another_cosplay': 'Cosplay',
+    '3D': '3D',
+    '禁漫漢化組': 'JM Fansub',
   };
 
   static const _subCatZhHans = <String, String>{
@@ -329,6 +335,8 @@ class AppStrings {
   final String downloadAllToPhoneTpl;
   final String dlServerFolder;
   final String dlServerZip;
+  final String dlServerCbz;
+  final String dlServerCbzByChapter;
   final String dlServerPdf;
   final String dlServerLongImg;
   final String directCommentUnsupported;
@@ -678,6 +686,17 @@ class AppStrings {
   final String proxySavedOnMsgTpl;
   final String proxySavedOffMsg;
   final String proxyFooterNote;
+  final String sectionDirectDomains;
+  final String directApiDomainsLabel;
+  final String directImageDomainsLabel;
+  final String probeDirectDomainsBtn;
+  final String probingDirectDomainsBtn;
+  final String resetDirectDomainsBtn;
+  final String pinFastestNodes;
+  final String pinNode;
+  final String primaryNodeBadge;
+  final String nodeUnreachable;
+  final String directDomainsNote;
   final String sectionBlockedTags;
   final String blockedTagsPlaceholder;
   final String blockedTagsEmpty;
@@ -916,6 +935,8 @@ class AppStrings {
     required this.downloadAllToPhoneTpl,
     required this.dlServerFolder,
     required this.dlServerZip,
+    required this.dlServerCbz,
+    required this.dlServerCbzByChapter,
     required this.dlServerPdf,
     required this.dlServerLongImg,
     required this.directCommentUnsupported,
@@ -1259,6 +1280,17 @@ class AppStrings {
     required this.proxySavedOnMsgTpl,
     required this.proxySavedOffMsg,
     required this.proxyFooterNote,
+    required this.sectionDirectDomains,
+    required this.directApiDomainsLabel,
+    required this.directImageDomainsLabel,
+    required this.probeDirectDomainsBtn,
+    required this.probingDirectDomainsBtn,
+    required this.resetDirectDomainsBtn,
+    required this.pinFastestNodes,
+    required this.pinNode,
+    required this.primaryNodeBadge,
+    required this.nodeUnreachable,
+    required this.directDomainsNote,
     required this.sectionBlockedTags,
     required this.blockedTagsPlaceholder,
     required this.blockedTagsEmpty,
@@ -1497,6 +1529,8 @@ const AppStrings _zhHans = AppStrings(
   downloadAllToPhoneTpl: '下载全部到手机 ({count} 话)',
   dlServerFolder: '下载到电脑服务端 · 图片文件夹',
   dlServerZip: '下载到电脑服务端 · ZIP 压缩包',
+  dlServerCbz: '下载到电脑服务端 · CBZ 归档',
+  dlServerCbzByChapter: '下载到电脑服务端 · 按章节独立 CBZ',
   dlServerPdf: '下载到电脑服务端 · PDF 文档',
   dlServerLongImg: '下载到电脑服务端 · 长图 PNG',
   directCommentUnsupported: '暂不支持直连发表评论',
@@ -1840,6 +1874,17 @@ const AppStrings _zhHans = AppStrings(
   proxySavedOnMsgTpl: '已启用代理：{scheme}://{host}:{port}',
   proxySavedOffMsg: '配置已保存；当前代理开关为关闭状态（仍走直连）。',
   proxyFooterNote: '支持 HTTP（含 Basic/Digest 账密认证）与 SOCKS5 代理，也支持直接粘贴 http://用户名:密码@代理IP:端口；关闭开关将恢复直连并保留配置。LAN 服务端与内网地址自动直连。',
+  sectionDirectDomains: '直连节点测速与置顶',
+  directApiDomainsLabel: '直连 API 节点',
+  directImageDomainsLabel: '直连图床 CDN',
+  probeDirectDomainsBtn: '一键测速直连节点',
+  probingDirectDomainsBtn: '正在测速节点...',
+  resetDirectDomainsBtn: '恢复默认自动调度',
+  pinFastestNodes: '按最快置顶',
+  pinNode: '置顶',
+  primaryNodeBadge: '当前优先',
+  nodeUnreachable: '不可达',
+  directDomainsNote: '仅作用于手机直连模式，置顶顺序会保存在本地；若当前优先节点不可用仍会自动回退备选节点。',
   sectionBlockedTags: '内容屏蔽词 / 标签黑名单',
   blockedTagsPlaceholder: '输入需屏蔽的标签或关键词...',
   blockedTagsEmpty: '当前未设置屏蔽词（连入局域网后将与电脑端自动合并同步）',
@@ -2077,6 +2122,8 @@ const AppStrings _zhHant = AppStrings(
   downloadAllToPhoneTpl: '下載全部到手機 ({count} 話)',
   dlServerFolder: '下載到電腦服務端 · 圖片資料夾',
   dlServerZip: '下載到電腦服務端 · ZIP 壓縮包',
+  dlServerCbz: '下載到電腦服務端 · CBZ 歸檔',
+  dlServerCbzByChapter: '下載到電腦服務端 · 按章節獨立 CBZ',
   dlServerPdf: '下載到電腦服務端 · PDF 文件',
   dlServerLongImg: '下載到電腦服務端 · 長圖 PNG',
   directCommentUnsupported: '暫不支援直連發表評論',
@@ -2420,6 +2467,17 @@ const AppStrings _zhHant = AppStrings(
   proxySavedOnMsgTpl: '已啟用代理：{scheme}://{host}:{port}',
   proxySavedOffMsg: '設定已儲存；目前代理開關為關閉狀態（仍走直連）。',
   proxyFooterNote: '支援 HTTP（含 Basic/Digest 帳密驗證）與 SOCKS5 代理，也支援直接貼上 http://使用者名稱:密碼@代理IP:連接埠；關閉開關將恢復直連並保留設定。LAN 服務端與內網位址自動直連。',
+  sectionDirectDomains: '直連節點測速與置頂',
+  directApiDomainsLabel: '直連 API 節點',
+  directImageDomainsLabel: '直連圖床 CDN',
+  probeDirectDomainsBtn: '一鍵測速直連節點',
+  probingDirectDomainsBtn: '正在測速節點...',
+  resetDirectDomainsBtn: '恢復預設自動調度',
+  pinFastestNodes: '按最快置頂',
+  pinNode: '置頂',
+  primaryNodeBadge: '目前優先',
+  nodeUnreachable: '不可達',
+  directDomainsNote: '僅作用於手機直連模式，置頂順序會儲存在本機；若目前優先節點不可用仍會自動回退備選節點。',
   sectionBlockedTags: '內容屏蔽詞 / 標籤黑名單',
   blockedTagsPlaceholder: '輸入需屏蔽的標籤或關鍵字...',
   blockedTagsEmpty: '目前未設定屏蔽詞（連入區域網路後將與電腦端自動合併同步）',
@@ -2657,6 +2715,8 @@ const AppStrings _en = AppStrings(
   downloadAllToPhoneTpl: 'Download All to Phone ({count} ch.)',
   dlServerFolder: 'Download to Server · Image Folder',
   dlServerZip: 'Download to Server · ZIP Archive',
+  dlServerCbz: 'Download to Server · CBZ Archive',
+  dlServerCbzByChapter: 'Download to Server · Per-Chapter CBZ',
   dlServerPdf: 'Download to Server · PDF Document',
   dlServerLongImg: 'Download to Server · Long PNG',
   directCommentUnsupported: 'Comments unavailable in Direct mode',
@@ -3000,6 +3060,17 @@ const AppStrings _en = AppStrings(
   proxySavedOnMsgTpl: 'Proxy enabled: {scheme}://{host}:{port}',
   proxySavedOffMsg: 'Saved; proxy switch is currently off (direct connection).',
   proxyFooterNote: 'Supports HTTP (Basic/Digest auth) and SOCKS5, or http://user:pass@host:port. LAN server and private IPs always connect directly.',
+  sectionDirectDomains: 'DIRECT MODE DOMAIN SPEED TEST',
+  directApiDomainsLabel: 'Direct API Hosts',
+  directImageDomainsLabel: 'Direct Image CDNs',
+  probeDirectDomainsBtn: 'Speed Test Direct Hosts',
+  probingDirectDomainsBtn: 'Probing hosts...',
+  resetDirectDomainsBtn: 'Restore Default Auto Order',
+  pinFastestNodes: 'Pin Fastest',
+  pinNode: 'Pin',
+  primaryNodeBadge: 'Primary',
+  nodeUnreachable: 'Unreachable',
+  directDomainsNote: 'Applies to Mobile Direct mode and persists locally; automatic fallback to backup hosts remains active if primary fails.',
   sectionBlockedTags: 'BLOCKED KEYWORDS / TAGS',
   blockedTagsPlaceholder: 'Enter tag or keyword to block...',
   blockedTagsEmpty: 'No blocked keywords (syncs automatically with LAN server)',

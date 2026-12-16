@@ -23,6 +23,7 @@ import {
   SoftTagRow,
 } from '../../components/liquid/LiquidControls';
 import { useComicGrid } from '../../utils/grid';
+import { resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
 import { useI18n } from '../../i18n/useI18n';
 
 export function FavoritesPage() {
@@ -103,8 +104,16 @@ export function FavoritesPage() {
   const { data: localLibrary = [], isLoading: libraryLoading } = useQuery({
     queryKey: ['library'],
     queryFn: api.listLibrary,
-    enabled: activeTab === 'shelves',
+    enabled: activeTab === 'shelves' || activeTab === 'history',
   });
+
+  const localLibraryMap = useMemo(() => {
+    const m = new Map<string, LocalComic>();
+    for (const item of localLibrary) {
+      m.set(String(item.album_id), item);
+    }
+    return m;
+  }, [localLibrary]);
 
   const { data: downloadTasks = [] } = useQuery({
     queryKey: ['downloads'],
@@ -1268,16 +1277,28 @@ export function FavoritesPage() {
                 const pct = h.total_pages
                   ? Math.min(100, Math.round(((h.page_index + 1) / h.total_pages) * 100))
                   : 0;
+                const localItem = localLibraryMap.get(String(h.album_id));
+                const nav = resolveHistoryNavigation(h, localItem);
+                const coverSrc = resolveHistoryCoverUrl(h, localItem);
+                const openHistoryItem = () => {
+                  if (nav.kind === 'pdf') {
+                    window.open(nav.url, '_blank');
+                  } else if (nav.kind === 'phone_only') {
+                    showToast(t('home.phoneOnlyOffline'));
+                  } else {
+                    navigate(nav.path);
+                  }
+                };
                 return (
                   <div
                     key={h.album_id}
-                    onClick={() => navigate(`/album/${h.album_id}`)}
+                    onClick={openHistoryItem}
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        navigate(`/album/${h.album_id}`);
+                        openHistoryItem();
                       }
                     }}
                     className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
@@ -1285,14 +1306,14 @@ export function FavoritesPage() {
                     }`}
                   >
                     <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={h.cover_url || `/api/v2/media/cover/${h.album_id}`} alt={td(h.title)} allowPreview={false} />
+                      <CoverImage src={coverSrc} alt={td(h.title)} allowPreview={false} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center gap-2">
                         <span className="text-[14.5px] font-semibold truncate">
                           {h.title ? td(h.title) : `JM${h.album_id}`}
                         </span>
-                        {h.source === 'local' && (
+                        {(h.source === 'local' || h.source === 'offline') && (
                           <span
                             className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0"
                             style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
@@ -1308,17 +1329,19 @@ export function FavoritesPage() {
                         <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: 'var(--liquid-focus)' }} />
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/read/${h.source || 'online'}/${h.album_id}/${h.photo_id}?page=${h.page_index}`);
-                      }}
-                      className="min-h-[34px] px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
-                      style={{ backgroundColor: 'var(--liquid-scene)' }}
-                    >
-                      {t('common.resume')}
-                    </button>
+                    {nav.showResumeButton && nav.kind === 'detail' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/read/${nav.resumeSource}/${h.album_id}/${nav.resumePhotoId}?page=${h.page_index}`);
+                        }}
+                        className="min-h-[34px] px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
+                        style={{ backgroundColor: 'var(--liquid-scene)' }}
+                      >
+                        {t('common.resume')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={async (e) => {
@@ -1532,19 +1555,48 @@ export function FavoritesPage() {
               </button>
             )}
             {selectedDownloaded.format === 'pdf' ? (
-              <InsetGroup title={t('fav.pdfGroupTitle')}>
-                <InsetRow
-                  label={t('fav.openPdfBrowser')}
-                  onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, true), '_blank')}
-                  right={<BookOpen className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
-                />
-                <InsetRow
-                  label={t('fav.downloadPdfLocal')}
-                  isLast
-                  onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id), '_blank')}
-                  right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
-                />
-              </InsetGroup>
+              (selectedDownloadedDetail?.chapters?.length || selectedDownloaded.chapter_count) > 1 ? (
+                <InsetGroup
+                  title={t('fav.chaptersGroup', {
+                    count: selectedDownloadedDetail?.chapters?.length || selectedDownloaded.chapter_count,
+                  })}
+                >
+                  {(selectedDownloadedDetail?.chapters || []).map((ch) => (
+                    <InsetRow
+                      key={ch.chapter_id}
+                      label={td(ch.name)}
+                      sublabel="PDF"
+                      onClick={() =>
+                        window.open(
+                          api.getLibraryExportUrl(selectedDownloaded.album_id, true, 'zip', ch.chapter_id),
+                          '_blank'
+                        )
+                      }
+                      right={<BookOpen className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                    />
+                  ))}
+                  <InsetRow
+                    label={t('fav.downloadAllPdfZip')}
+                    isLast
+                    onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id), '_blank')}
+                    right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                </InsetGroup>
+              ) : (
+                <InsetGroup title={t('fav.pdfGroupTitle')}>
+                  <InsetRow
+                    label={t('fav.openPdfBrowser')}
+                    onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id, true), '_blank')}
+                    right={<BookOpen className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                  <InsetRow
+                    label={t('fav.downloadPdfLocal')}
+                    isLast
+                    onClick={() => window.open(api.getLibraryExportUrl(selectedDownloaded.album_id), '_blank')}
+                    right={<Download className="w-4 h-4" style={{ color: 'var(--liquid-accent)' }} />}
+                  />
+                </InsetGroup>
+              )
             ) : (
               <>
                 <InsetGroup title={t('fav.chaptersGroup', { count: selectedDownloadedDetail?.chapters?.length || selectedDownloaded.chapter_count })}>

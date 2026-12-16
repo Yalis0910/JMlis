@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS download_tasks (
     title TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     download_type TEXT NOT NULL DEFAULT 'folder',
+    package_mode TEXT NOT NULL DEFAULT 'album',
     progress INTEGER NOT NULL DEFAULT 0,
     completed_count INTEGER NOT NULL DEFAULT 0,
     total_count INTEGER NOT NULL DEFAULT 0,
@@ -98,6 +99,7 @@ CREATE TABLE IF NOT EXISTS local_library (
     page_count INTEGER NOT NULL DEFAULT 0,
     cover_path TEXT NOT NULL DEFAULT '',
     size_bytes INTEGER NOT NULL DEFAULT 0,
+    from_jmlis INTEGER NOT NULL DEFAULT 0,
     scanned_at INTEGER NOT NULL
 );
 
@@ -149,6 +151,18 @@ class Database:
             if "deleted" not in tr_cols:
                 await db.execute(
                     "ALTER TABLE tracked_comics ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
+                )
+            cur_dl = await db.execute("PRAGMA table_info(download_tasks)")
+            dl_cols = {row[1] for row in await cur_dl.fetchall()}
+            if "package_mode" not in dl_cols:
+                await db.execute(
+                    "ALTER TABLE download_tasks ADD COLUMN package_mode TEXT NOT NULL DEFAULT 'album'"
+                )
+            cur_lib = await db.execute("PRAGMA table_info(local_library)")
+            lib_cols = {row[1] for row in await cur_lib.fetchall()}
+            if "from_jmlis" not in lib_cols:
+                await db.execute(
+                    "ALTER TABLE local_library ADD COLUMN from_jmlis INTEGER NOT NULL DEFAULT 0"
                 )
             await db.commit()
 

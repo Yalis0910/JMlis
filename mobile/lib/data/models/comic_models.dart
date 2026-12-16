@@ -293,6 +293,12 @@ class CategoryMetaResult {
     this.subCategories = const {},
   });
 
+  static const allowedSearchCategorySlugs = <String>{
+    'another_cosplay',
+    '3D',
+    '禁漫漢化組',
+  };
+
   static const fallbackCategories = [
     CategoryOptionItem(value: '0', label: '全部'),
     CategoryOptionItem(value: 'doujin', label: '同人'),
@@ -302,6 +308,8 @@ class CategoryMetaResult {
     CategoryOptionItem(value: 'meiman', label: 'English / 美漫'),
     CategoryOptionItem(value: 'another', label: '其他'),
     CategoryOptionItem(value: 'another_cosplay', label: 'Cosplay'),
+    CategoryOptionItem(value: '3D', label: '3D'),
+    CategoryOptionItem(value: '禁漫漢化組', label: '禁漫汉化组'),
   ];
 
   static const fallbackSubCategories = <String, List<SubCategoryOptionItem>>{
@@ -483,6 +491,8 @@ class HistoryRecord {
   final int totalPages;
   final int updatedAt;
   final bool deleted;
+  final bool? fromJmlis;
+  final String localFormat;
 
   const HistoryRecord({
     required this.albumId,
@@ -495,6 +505,8 @@ class HistoryRecord {
     required this.totalPages,
     required this.updatedAt,
     this.deleted = false,
+    this.fromJmlis,
+    this.localFormat = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -508,6 +520,8 @@ class HistoryRecord {
         'total_pages': totalPages,
         'updated_at': updatedAt,
         'deleted': deleted,
+        if (fromJmlis != null) 'from_jmlis': fromJmlis,
+        if (localFormat.isNotEmpty) 'local_format': localFormat,
       };
 
   factory HistoryRecord.fromJson(Map<String, dynamic> json) => HistoryRecord(
@@ -521,6 +535,8 @@ class HistoryRecord {
         totalPages: parseJsonInt(json['total_pages']),
         updatedAt: parseJsonInt(json['updated_at']),
         deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
+        fromJmlis: json['from_jmlis'] is bool ? json['from_jmlis'] as bool : null,
+        localFormat: '${json['local_format'] ?? ''}',
       );
 }
 
@@ -784,6 +800,7 @@ class OfflineAlbumMeta {
   final String coverUrl;
   final String localCoverPath;
   final String folderId;
+  final bool? fromJmlis;
   final int updatedAt;
 
   const OfflineAlbumMeta({
@@ -793,6 +810,7 @@ class OfflineAlbumMeta {
     this.coverUrl = '',
     this.localCoverPath = '',
     this.folderId = '',
+    this.fromJmlis,
     this.updatedAt = 0,
   });
 
@@ -803,6 +821,7 @@ class OfflineAlbumMeta {
     String? coverUrl,
     String? localCoverPath,
     String? folderId,
+    bool? fromJmlis,
     int? updatedAt,
   }) =>
       OfflineAlbumMeta(
@@ -812,6 +831,7 @@ class OfflineAlbumMeta {
         coverUrl: coverUrl ?? this.coverUrl,
         localCoverPath: localCoverPath ?? this.localCoverPath,
         folderId: folderId ?? this.folderId,
+        fromJmlis: fromJmlis ?? this.fromJmlis,
         updatedAt: updatedAt ?? this.updatedAt,
       );
 
@@ -822,6 +842,7 @@ class OfflineAlbumMeta {
         'cover_url': coverUrl,
         'local_cover_path': localCoverPath,
         'folder_id': folderId,
+        if (fromJmlis != null) 'from_jmlis': fromJmlis,
         'updated_at': updatedAt,
       };
 
@@ -832,6 +853,7 @@ class OfflineAlbumMeta {
         coverUrl: '${json['cover_url'] ?? ''}',
         localCoverPath: '${json['local_cover_path'] ?? ''}',
         folderId: '${json['folder_id'] ?? ''}',
+        fromJmlis: json['from_jmlis'] is bool ? json['from_jmlis'] as bool : null,
         updatedAt: parseJsonInt(json['updated_at']),
       );
 }
@@ -985,6 +1007,7 @@ class OfflineAlbumGroup {
   final String coverUrl;
   final String localCoverPath;
   final String folderId;
+  final bool? fromJmlis;
   final List<OfflineChapterMeta> chapters;
   final List<OfflineDownloadTask> tasks;
   final int updatedAt;
@@ -996,10 +1019,14 @@ class OfflineAlbumGroup {
     this.coverUrl = '',
     this.localCoverPath = '',
     this.folderId = '',
+    this.fromJmlis,
     this.chapters = const [],
     this.tasks = const [],
     this.updatedAt = 0,
   });
+
+  bool get isJmSource =>
+      fromJmlis ?? (RegExp(r'^\d+$').hasMatch(albumId) && !coverUrl.startsWith('file://'));
 
   int get totalPages => chapters.fold(0, (sum, c) => sum + c.pageCount);
   bool get hasActiveDownload => tasks.any((t) => t.status.isActive);
@@ -1108,6 +1135,7 @@ List<OfflineAlbumGroup> buildOfflineAlbumGroups({
         coverUrl: rawCover,
         localCoverPath: rawLocalCover,
         folderId: resolvedFolder,
+        fromJmlis: meta?.fromJmlis,
         chapters: chList,
         tasks: tList,
         updatedAt: latest,
@@ -1129,6 +1157,7 @@ class LocalLibraryItem {
   final int pageCount;
   final int sizeBytes;
   final String coverUrl;
+  final bool fromJmlis;
 
   const LocalLibraryItem({
     required this.albumId,
@@ -1140,7 +1169,89 @@ class LocalLibraryItem {
     this.pageCount = 0,
     this.sizeBytes = 0,
     this.coverUrl = '',
+    this.fromJmlis = false,
   });
+}
+
+class HistoryNavDecision {
+  final bool openReaderDirectly;
+  final bool showResumeButton;
+  final bool isPdf;
+  final String readerSource;
+
+  const HistoryNavDecision({
+    required this.openReaderDirectly,
+    required this.showResumeButton,
+    this.isPdf = false,
+    required this.readerSource,
+  });
+}
+
+/// 判定阅读历史条目的跳转行为：
+/// 仅在线漫画或 JMLis 下载（已验证 JM 来源）的本地/离线漫画进入详情页并显示「续读」按钮；
+/// 外部导入的非 JM 漫画直接进入阅读器（或 PDF 提示）并隐藏「续读」按钮。
+HistoryNavDecision resolveHistoryNavigation(
+  HistoryRecord h, {
+  List<OfflineAlbumGroup> offlineAlbums = const [],
+  List<LocalLibraryItem> lanLibrary = const [],
+}) {
+  final isNumericId = RegExp(r'^\d+$').hasMatch(h.albumId);
+  if (h.source == 'offline') {
+    OfflineAlbumGroup? group;
+    for (final g in offlineAlbums) {
+      if (g.albumId == h.albumId) {
+        group = g;
+        break;
+      }
+    }
+    final isJm = group != null
+        ? group.isJmSource
+        : (h.fromJmlis ?? (isNumericId && !h.coverUrl.startsWith('file://')));
+    if (!isJm) {
+      return const HistoryNavDecision(
+        openReaderDirectly: true,
+        showResumeButton: false,
+        readerSource: 'offline',
+      );
+    }
+    return const HistoryNavDecision(
+      openReaderDirectly: false,
+      showResumeButton: true,
+      readerSource: 'offline',
+    );
+  }
+  if (h.source == 'local') {
+    LocalLibraryItem? libItem;
+    for (final item in lanLibrary) {
+      if (item.albumId == h.albumId) {
+        libItem = item;
+        break;
+      }
+    }
+    final fmt = libItem?.format ?? h.localFormat;
+    final isPdf = fmt == 'pdf';
+    final isJm = libItem != null
+        ? libItem.fromJmlis
+        : (h.fromJmlis ?? isNumericId);
+    if (!isJm) {
+      return HistoryNavDecision(
+        openReaderDirectly: true,
+        showResumeButton: false,
+        isPdf: isPdf,
+        readerSource: 'local',
+      );
+    }
+    return const HistoryNavDecision(
+      openReaderDirectly: false,
+      showResumeButton: true,
+      readerSource: 'local',
+    );
+  }
+  return HistoryNavDecision(
+    openReaderDirectly: false,
+    showResumeButton: true,
+    readerSource: h.source.isNotEmpty ? h.source : 'online',
+  );
 }
 
 class ServerDownloadTask {

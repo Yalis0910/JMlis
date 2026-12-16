@@ -41,6 +41,10 @@ def _cleanup_empty_download_artifacts(base_dir: Path, album_dir: Optional[Path] 
 
     if album_dir is not None:
         try:
+            if album_dir.is_dir():
+                for sub in list(album_dir.iterdir()):
+                    if sub.is_dir() and not sub.name.startswith(".") and not any(sub.iterdir()):
+                        sub.rmdir()
             if album_dir.resolve() != base_dir.resolve() and album_dir.is_dir():
                 if not any(album_dir.iterdir()):
                     album_dir.rmdir()
@@ -200,7 +204,13 @@ class DownloadManager:
             )
             worker.start()
 
-    def _worker_wrapper(self, task_id: str, album_id: str, download_type: str, photo_id: Optional[str]) -> None:
+    def _worker_wrapper(
+        self,
+        task_id: str,
+        album_id: str,
+        download_type: str,
+        photo_id: Optional[str],
+    ) -> None:
         try:
             self._worker_run(task_id, album_id, download_type, photo_id)
         finally:
@@ -270,9 +280,13 @@ class DownloadManager:
         album_id: str,
         download_type: str = "folder",
         photo_id: Optional[str] = None,
+        package_mode: str = "album",
     ) -> Dict[str, Any]:
-        if download_type not in ("folder", "zip", "pdf", "long_img"):
-            raise ValueError("download_type 必须是 folder/zip/pdf/long_img")
+        if download_type not in ("folder", "zip", "cbz", "pdf", "long_img"):
+            raise ValueError("download_type 必须是 folder/zip/cbz/pdf/long_img")
+        norm_pkg_mode = str(package_mode or "album").strip().lower()
+        if norm_pkg_mode not in ("album", "chapter"):
+            raise ValueError("package_mode 必须是 album 或 chapter")
 
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
@@ -282,6 +296,8 @@ class DownloadManager:
         norm_photo = str(photo_id).strip() if photo_id else None
         if not norm_album:
             raise ValueError("album_id 不能为空")
+        if download_type == "folder" or norm_photo is not None:
+            norm_pkg_mode = "album"
 
         with self._cond:
             for existing in self._tasks.values():
@@ -290,6 +306,7 @@ class DownloadManager:
                     and str(existing.get("album_id")) == norm_album
                     and (existing.get("photo_id") or None) == norm_photo
                     and existing.get("download_type") == download_type
+                    and (existing.get("package_mode") or "album") == norm_pkg_mode
                 ):
                     dup = dict(existing)
                     dup["_deduplicated"] = True
@@ -304,6 +321,7 @@ class DownloadManager:
             "title": "",
             "status": "pending",
             "download_type": download_type,
+            "package_mode": norm_pkg_mode,
             "progress": 0,
             "completed_count": 0,
             "total_count": 0,
@@ -327,6 +345,7 @@ class DownloadManager:
         self,
         items: List[Dict[str, Optional[str]]],
         default_download_type: str = "folder",
+        default_package_mode: str = "album",
     ) -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
         for item in items:
@@ -334,8 +353,14 @@ class DownloadManager:
             if not aid:
                 continue
             dl_type = str(item.get("download_type") or default_download_type or "folder")
+            pkg_mode = str(item.get("package_mode") or default_package_mode or "album")
             pid = item.get("photo_id")
-            t = await self.start_download(album_id=aid, download_type=dl_type, photo_id=pid)
+            t = await self.start_download(
+                album_id=aid,
+                download_type=dl_type,
+                photo_id=pid,
+                package_mode=pkg_mode,
+            )
             t.pop("_deduplicated", None)
             results.append(t)
         return results
@@ -403,13 +428,14 @@ class DownloadManager:
         plugin_hook = "after_photo" if is_single_photo else "after_album"
         name_rule = "Ptitle" if is_single_photo else "Atitle"
 
-        if download_type == "zip":
+        if download_type in ("zip", "cbz"):
+            suffix = "cbz" if download_type == "cbz" else "zip"
             option.plugins.src_dict[plugin_hook] = [
                 {
                     "plugin": "zip",
                     "kwargs": {
                         "filename_rule": name_rule,
-                        "suffix": "zip",
+                        "suffix": suffix,
                         "zip_dir": base_dir,
                         "delete_original_file": True,
                     },
@@ -438,6 +464,66 @@ class DownloadManager:
                 }
             ]
         return option
+
+    @staticmethod
+    def _ensure_chap_label_advice() -> None:
+        def _chap_label(photo: Any) -> str:
+            idx = int(getattr(photo, "index", 1) or 1)
+            raw_name = str(getattr(photo, "name", "") or "").strip()
+            if not raw_name:
+                return f"{idx:03d}"
+            return f"{idx:03d}_{raw_name}"
+
+        JmModuleConfig.PFIELD_ADVICE.setdefault("chap_label", _chap_label)
+
+    @classmethod
+    def _configure_chapter_packaging(
+        cls,
+        option: Any,
+        download_type: str,
+        target_dir: Path,
+    ) -> None:
+        cls._ensure_chap_label_advice()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        src_dict = getattr(getattr(option, "plugins", None), "src_dict", None)
+        if not isinstance(src_dict, dict):
+            return
+        src_dict.pop("after_album", None)
+        if download_type in ("zip", "cbz"):
+            suffix = "cbz" if download_type == "cbz" else "zip"
+            src_dict["after_photo"] = [
+                {
+                    "plugin": "zip",
+                    "kwargs": {
+                        "filename_rule": "Pchap_label",
+                        "suffix": suffix,
+                        "zip_dir": str(target_dir),
+                        "delete_original_file": True,
+                    },
+                }
+            ]
+        elif download_type == "pdf":
+            src_dict["after_photo"] = [
+                {
+                    "plugin": "img2pdf",
+                    "kwargs": {
+                        "pdf_dir": str(target_dir),
+                        "filename_rule": "Pchap_label",
+                        "delete_original_file": True,
+                    },
+                }
+            ]
+        elif download_type == "long_img":
+            src_dict["after_photo"] = [
+                {
+                    "plugin": "long_img",
+                    "kwargs": {
+                        "img_dir": str(target_dir),
+                        "filename_rule": "Pchap_label",
+                        "delete_original_file": True,
+                    },
+                }
+            ]
 
     def _persist_async(self, task_snapshot: Dict[str, Any]) -> None:
         if self._loop:
@@ -480,15 +566,24 @@ class DownloadManager:
         except OSError as exc:
             logger.debug("写入 .jmlis-meta.json 失败: %s", exc)
 
-    def _worker_run(self, task_id: str, album_id: str, download_type: str, photo_id: Optional[str]) -> None:
+    def _worker_run(
+        self,
+        task_id: str,
+        album_id: str,
+        download_type: str,
+        photo_id: Optional[str],
+    ) -> None:
         max_retries = max(0, min(3, int(config_manager.get_settings().download_auto_retry)))
+        with self._lock:
+            task_ref = self._tasks.get(task_id)
+            package_mode = str((task_ref or {}).get("package_mode") or "album")
         try:
             for attempt in range(max_retries + 1):
                 stop_ev = self.get_stop_event(task_id)
                 if stop_ev and stop_ev.is_set():
                     return
                 try:
-                    self._execute_download_once(task_id, album_id, download_type, photo_id)
+                    self._execute_download_once(task_id, album_id, download_type, photo_id, package_mode)
                     return
                 except Exception as exc:
                     if stop_ev and stop_ev.is_set():
@@ -581,15 +676,23 @@ class DownloadManager:
 
         return True, actual_downloaded, saved_dirs, exported_files
 
-    def _execute_download_once(self, task_id: str, album_id: str, download_type: str, photo_id: Optional[str]) -> None:
+    def _execute_download_once(
+        self,
+        task_id: str,
+        album_id: str,
+        download_type: str,
+        photo_id: Optional[str],
+        package_mode: str = "album",
+    ) -> None:
         stop_ev = self.get_stop_event(task_id)
         if stop_ev and stop_ev.is_set():
             return
 
         option = self._build_option(download_type, is_single_photo=bool(photo_id))
         client = option.new_jm_client()
-        meta_payload: Dict[str, Any] = {"album_id": str(album_id)}
+        meta_payload: Dict[str, Any] = {"album_id": str(album_id), "from_jmlis": True}
         album_obj = None
+        is_chapter_pkg = (package_mode == "chapter") and (not photo_id) and (download_type != "folder")
 
         if photo_id:
             from app.services.jm_adapter import jm_adapter
@@ -629,6 +732,23 @@ class DownloadManager:
                 }
             )
 
+        chapter_export_dir: Optional[Path] = None
+        if is_chapter_pkg and album_obj is not None:
+            import re
+
+            base_dir_path = Path(option.dir_rule.base_dir)
+            try:
+                candidate_dir = Path(option.dir_rule.decide_album_root_dir(album_obj))
+            except Exception:
+                candidate_dir = base_dir_path
+            if candidate_dir.resolve() == base_dir_path.resolve():
+                safe_name = re.sub(r'[\\/:*?"<>|]+', "_", title or f"JM{album_id}").strip() or f"JM{album_id}"
+                candidate_dir = base_dir_path / safe_name
+            chapter_export_dir = candidate_dir
+            meta_payload["package_mode"] = "chapter"
+            meta_payload["archive_format"] = download_type
+            self._configure_chapter_packaging(option, download_type, chapter_export_dir)
+
         with self._lock:
             task = self._tasks.get(task_id)
             if task:
@@ -659,6 +779,8 @@ class DownloadManager:
             if cur_impl != "html":
                 logger.warning("任务 %s (%s) 主客户端下载 0 张图片，自动切换 HTML 客户端重试", task_id, album_id)
                 fallback_opt = self._build_option(download_type, is_single_photo=bool(photo_id))
+                if is_chapter_pkg and chapter_export_dir is not None:
+                    self._configure_chapter_packaging(fallback_opt, download_type, chapter_export_dir)
                 if hasattr(fallback_opt, "client"):
                     fallback_opt.client.impl = "html"
                 active_option = fallback_opt
@@ -676,14 +798,19 @@ class DownloadManager:
         primary_output_path = active_option.dir_rule.base_dir
 
         if valid_exports:
-            primary_output_path = str(valid_exports[0])
-            for fp in valid_exports:
-                try:
-                    _write_entry_meta(fp, meta_payload)
-                except OSError as exc:
-                    logger.debug("写入导出元信息失败: %s", exc)
-            album_dir = Path(active_option.dir_rule.decide_album_root_dir(album_obj)) if album_obj is not None else None
-            _cleanup_empty_download_artifacts(base_dir, album_dir, None)
+            if is_chapter_pkg and chapter_export_dir is not None:
+                self._write_album_metadata(chapter_export_dir, meta_payload)
+                primary_output_path = str(chapter_export_dir)
+                _cleanup_empty_download_artifacts(base_dir, chapter_export_dir, None)
+            else:
+                primary_output_path = str(valid_exports[0])
+                for fp in valid_exports:
+                    try:
+                        _write_entry_meta(fp, meta_payload)
+                    except OSError as exc:
+                        logger.debug("写入导出元信息失败: %s", exc)
+                album_dir = Path(active_option.dir_rule.decide_album_root_dir(album_obj)) if album_obj is not None else None
+                _cleanup_empty_download_artifacts(base_dir, album_dir, None)
         else:
             meta_written = False
             if album_obj is not None:

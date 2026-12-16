@@ -79,5 +79,10 @@ abstract class ComicDataSource {
   Future<DailyCheckinInfo> getDailyInfo();
   Future<CheckinResult> dailyCheckin();
   Future<void> postComment(String albumId, String comment, {String? commentId, bool spoiler = false});
-  Future<String> createServerDownload(String albumId, {String downloadType = 'folder', String? photoId});
+  Future<String> createServerDownload(
+    String albumId, {
+    String downloadType = 'folder',
+    String? photoId,
+    String packageMode = 'album',
+  });
 }

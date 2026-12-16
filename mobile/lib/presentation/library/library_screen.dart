@@ -488,7 +488,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final lan = ref.read(hybridControllerProvider.notifier).lanSource;
     final eps = await lan.getLocalEpisodes(item.albumId);
     if (!mounted || eps.isEmpty) return;
-    final isNumericId = RegExp(r'^\d+$').hasMatch(item.albumId);
+    final isNumericId = item.fromJmlis;
     await showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
@@ -930,6 +930,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
 
     final ctrl = ref.read(hybridControllerProvider.notifier);
+    final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
     return [
       SliverToBoxAdapter(
         child: Padding(
@@ -964,17 +965,36 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             (ctx, idx) {
               final h = history[idx];
               final pct = h.totalPages > 0 ? ((h.pageIndex + 1) / h.totalPages).clamp(0.0, 1.0) : 0.0;
+              final nav = resolveHistoryNavigation(
+                h,
+                offlineAlbums: offlineAlbums,
+                lanLibrary: _lanLibrary,
+              );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: LiquidSpringControl(
                   onTap: () {
-                    if (h.source == 'offline' && !RegExp(r'^\d+$').hasMatch(h.albumId)) {
+                    if (nav.isPdf) {
+                      showCupertinoDialog<void>(
+                        context: context,
+                        builder: (dCtx) => CupertinoAlertDialog(
+                          title: Text(h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title)),
+                          content: Text(i18n.s.localPdfAlertMsg),
+                          actions: [
+                            CupertinoDialogAction(
+                              child: Text(i18n.s.ok),
+                              onPressed: () => Navigator.pop(dCtx),
+                            ),
+                          ],
+                        ),
+                      );
+                    } else if (nav.openReaderDirectly) {
                       openReaderScreen(
                         context,
                         albumId: h.albumId,
                         photoId: h.photoId,
                         title: h.title,
-                        source: 'offline',
+                        source: nav.readerSource,
                         coverUrl: h.coverUrl,
                         initialPage: h.pageIndex,
                       );
@@ -1002,7 +1022,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               const SizedBox(height: 4),
                               Text(
                                 i18n.fmt(i18n.s.historyProgressTpl, {
-                                  'prefix': h.source == 'local' ? i18n.s.historyLocalPrefix : '',
+                                  'prefix': (h.source == 'local' || h.source == 'offline') ? i18n.s.historyLocalPrefix : '',
                                   'page': h.pageIndex + 1,
                                   'total': h.totalPages,
                                 }),
@@ -1024,34 +1044,36 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => openReaderScreen(
-                            context,
-                            albumId: h.albumId,
-                            photoId: h.photoId,
-                            title: h.title,
-                            source: h.source,
-                            coverUrl: h.coverUrl,
-                            initialPage: h.pageIndex,
-                          ),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: LiquidTokens.scene(ctx),
-                              borderRadius: BorderRadius.circular(999),
+                        if (nav.showResumeButton) ...[
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => openReaderScreen(
+                              context,
+                              albumId: h.albumId,
+                              photoId: h.photoId,
+                              title: h.title,
+                              source: nav.readerSource,
+                              coverUrl: h.coverUrl,
+                              initialPage: h.pageIndex,
                             ),
-                            child: Text(
-                              i18n.s.resume,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: CupertinoColors.white,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: LiquidTokens.scene(ctx),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                i18n.s.resume,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: CupertinoColors.white,
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                        ],
                         CupertinoButton(
                           padding: const EdgeInsets.only(left: 6, right: 2),
                           onPressed: () => ctrl.deleteHistoryItem(h.albumId),
@@ -1705,7 +1727,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           }
           resumeChapter ??= g.chapters.isNotEmpty ? g.chapters.first : null;
 
-          final isJmOnlineAlbum = RegExp(r'^\d+$').hasMatch(g.albumId);
+          final isJmOnlineAlbum = g.isJmSource;
           final readerCoverUrl = g.coverUrl.isNotEmpty
               ? g.coverUrl
               : (g.localCoverPath.isNotEmpty ? 'file://${g.localCoverPath}' : '');

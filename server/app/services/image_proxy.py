@@ -320,7 +320,15 @@ def _resolve_page_cache_key(url: str, scramble_id: Optional[str]) -> Tuple[str, 
 def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
     client = jm_adapter.get_client()
     parsed = urlsplit(url)
-    candidates = [url]
+    pinned = [str(d).strip().split("/")[0] for d in (config_manager.get_settings().pinned_image_domains or []) if str(d).strip()]
+    candidates = []
+    if parsed.scheme and parsed.netloc:
+        for clean_dom in pinned:
+            alt_url = urlunsplit((parsed.scheme, clean_dom, parsed.path, parsed.query, parsed.fragment))
+            if alt_url not in candidates:
+                candidates.append(alt_url)
+    if url not in candidates:
+        candidates.append(url)
     if parsed.scheme and parsed.netloc:
         for dom in JmModuleConfig.DOMAIN_IMAGE_LIST or []:
             clean_dom = str(dom).strip().split("/")[0]

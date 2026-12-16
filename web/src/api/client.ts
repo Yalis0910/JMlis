@@ -111,7 +111,8 @@ export interface DownloadTask {
   photo_id?: string | null;
   title: string;
   status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
-  download_type: 'folder' | 'zip' | 'pdf' | 'long_img';
+  download_type: 'folder' | 'zip' | 'cbz' | 'pdf' | 'long_img';
+  package_mode?: 'album' | 'chapter';
   progress: number;
   completed_count: number;
   total_count: number;
@@ -133,13 +134,14 @@ export interface LocalComic {
   chapter_count: number;
   page_count: number;
   size_bytes: number;
+  from_jmlis?: boolean;
   scanned_at: number;
 }
 
 export interface HistoryItem {
   album_id: string;
   photo_id: string;
-  source?: 'online' | 'local';
+  source?: 'online' | 'local' | 'offline';
   title: string;
   chapter_title: string;
   cover_url: string;
@@ -147,6 +149,8 @@ export interface HistoryItem {
   total_pages: number;
   updated_at: number;
   deleted?: number | boolean;
+  from_jmlis?: boolean | null;
+  local_format?: 'folder' | 'zip' | 'pdf' | null;
 }
 
 export interface BookmarkItem {
@@ -276,7 +280,18 @@ export const api = {
       body: JSON.stringify({ enabled, pin }),
     }),
   clearCache: () => request('/system/cache/clear', { method: 'POST' }),
-  getDomains: () => request<{ api_domains: string[]; html_domains: string[] }>('/system/domains'),
+  getDomains: () => request<{ api_domains: string[]; html_domains: string[]; image_domains?: string[] }>('/system/domains'),
+  probeDomains: () =>
+    request<{
+      api: Array<{ domain: string; reachable: boolean; latency_ms: number | null; status_code: number | null; error: string }>;
+      html: Array<{ domain: string; reachable: boolean; latency_ms: number | null; status_code: number | null; error: string }>;
+      image: Array<{ domain: string; reachable: boolean; latency_ms: number | null; status_code: number | null; error: string }>;
+    }>('/system/domains/probe', { method: 'POST' }),
+  pinDomain: (payload: { kind: 'api' | 'html' | 'image'; domain?: string; order?: string[] }) =>
+    request<{ api_domains: string[]; html_domains: string[]; image_domains?: string[] }>('/system/domains/pin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getPromote: (page = 1) =>
     request<{
@@ -343,13 +358,35 @@ export const api = {
   dailyCheckin: () => request<{ code: number; msg: string; already_checked_in: boolean }>('/user/checkin', { method: 'POST' }),
 
   listDownloads: () => request<DownloadTask[]>('/download/tasks'),
-  createDownload: (albumId: string, downloadType: DownloadTask['download_type'] = 'folder', photoId?: string) =>
-    request<DownloadTask>('/download/tasks', { method: 'POST', body: JSON.stringify({ album_id: albumId, download_type: downloadType, photo_id: photoId }) }),
-  createBatchDownload: (
-    items: Array<{ album_id: string; photo_id?: string; download_type?: DownloadTask['download_type'] }>,
-    downloadType: DownloadTask['download_type'] = 'folder'
+  createDownload: (
+    albumId: string,
+    downloadType: DownloadTask['download_type'] = 'folder',
+    photoId?: string,
+    packageMode: 'album' | 'chapter' = 'album'
   ) =>
-    request<DownloadTask[]>('/download/batch', { method: 'POST', body: JSON.stringify({ items, download_type: downloadType }) }),
+    request<DownloadTask>('/download/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        album_id: albumId,
+        download_type: downloadType,
+        photo_id: photoId,
+        package_mode: packageMode,
+      }),
+    }),
+  createBatchDownload: (
+    items: Array<{
+      album_id: string;
+      photo_id?: string;
+      download_type?: DownloadTask['download_type'];
+      package_mode?: 'album' | 'chapter';
+    }>,
+    downloadType: DownloadTask['download_type'] = 'folder',
+    packageMode: 'album' | 'chapter' = 'album'
+  ) =>
+    request<DownloadTask[]>('/download/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items, download_type: downloadType, package_mode: packageMode }),
+    }),
   cancelDownload: (taskId: string) => request(`/download/tasks/${taskId}/cancel`, { method: 'POST' }),
   retryDownload: (taskId: string) => request<DownloadTask>(`/download/tasks/${taskId}/retry`, { method: 'POST' }),
   deleteDownload: (taskId: string) => request(`/download/tasks/${taskId}`, { method: 'DELETE' }),
@@ -361,10 +398,11 @@ export const api = {
     request<LocalComic & { chapters: { chapter_id: string; index: number; name: string; page_count: number }[] }>(`/library/${albumId}`),
   getLibraryChapter: (albumId: string, chapterId: string) =>
     request<{ album_id: string; chapter_id: string; pages: { index: number; filename: string; url: string }[] }>(`/library/${albumId}/chapters/${chapterId}`),
-  getLibraryExportUrl: (albumId: string, inline = false, format: 'zip' | 'cbz' = 'zip') => {
+  getLibraryExportUrl: (albumId: string, inline = false, format: 'zip' | 'cbz' = 'zip', chapterId?: string) => {
     const qs = new URLSearchParams();
     if (inline) qs.set('inline', 'true');
     if (format !== 'zip') qs.set('format', format);
+    if (chapterId) qs.set('chapter_id', chapterId);
     const q = qs.toString();
     return withPanelToken(`/api/v2/library/${encodeURIComponent(albumId)}/export${q ? `?${q}` : ''}`);
   },

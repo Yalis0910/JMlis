@@ -8,6 +8,7 @@ import '../../core/network/pairing_uri.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
+import '../../data/sources/direct_jm_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
@@ -30,8 +31,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late TextEditingController _blockTagCtrl;
   bool _obscureProxyPass = true;
   bool _testingProxy = false;
+  bool _probingDomains = false;
   bool _checkingIn = false;
+  ({List<String> api, List<String> image})? _domainSnapshot;
+  ({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})? _domainProbe;
   String _tab = 'account';
+
+  Future<void> _refreshDirectDomains() async {
+    final snap = await ref.read(hybridControllerProvider.notifier).directSource.getDomainSnapshot();
+    if (mounted) setState(() => _domainSnapshot = snap);
+  }
 
   @override
   void initState() {
@@ -43,6 +52,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _proxyUserCtrl = TextEditingController(text: s.proxyUsername);
     _proxyPassCtrl = TextEditingController(text: s.proxyPassword);
     _blockTagCtrl = TextEditingController();
+    Future.microtask(_refreshDirectDomains);
   }
 
   @override
@@ -1661,6 +1671,242 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
           child: Text(
             i18n.s.proxyFooterNote,
+            style: TextStyle(fontSize: 11.5, height: 1.45, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Padding(
+          padding: const EdgeInsets.only(left: 12, bottom: 8),
+          child: Text(
+            i18n.s.sectionDirectDomains,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        LiquidSolidCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              CupertinoListTile(
+                title: Text(i18n.s.directApiDomainsLabel),
+                subtitle: Text(
+                  (_domainSnapshot != null && _domainSnapshot!.api.isNotEmpty)
+                      ? _domainSnapshot!.api.first
+                      : DirectJmSource.defaultApiDomains.first,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              CupertinoListTile(
+                title: Text(i18n.s.directImageDomainsLabel),
+                subtitle: Text(
+                  (_domainSnapshot != null && _domainSnapshot!.image.isNotEmpty)
+                      ? _domainSnapshot!.image.first
+                      : DirectJmSource.defaultImageDomains.first,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              CupertinoListTile(
+                title: Text(
+                  _probingDomains ? i18n.s.probingDirectDomainsBtn : i18n.s.probeDirectDomainsBtn,
+                  style: TextStyle(
+                    color: LiquidTokens.accentStrong(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                trailing: _probingDomains ? const CupertinoActivityIndicator() : null,
+                onTap: _probingDomains
+                    ? null
+                    : () async {
+                        setState(() => _probingDomains = true);
+                        try {
+                          final direct = ctrl.directSource;
+                          final res = await direct.probeDomains();
+                          final snap = await direct.getDomainSnapshot();
+                          if (mounted) {
+                            setState(() {
+                              _domainProbe = res;
+                              _domainSnapshot = snap;
+                            });
+                          }
+                        } finally {
+                          if (mounted) setState(() => _probingDomains = false);
+                        }
+                      },
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              CupertinoListTile(
+                title: Text(
+                  i18n.s.resetDirectDomainsBtn,
+                  style: TextStyle(color: LiquidTokens.muted(context)),
+                ),
+                onTap: () async {
+                  final snap = await ctrl.directSource.resetPinnedDomains();
+                  if (mounted) {
+                    setState(() {
+                      _domainSnapshot = snap;
+                      _domainProbe = null;
+                    });
+                  }
+                },
+              ),
+              if (_domainProbe != null) ...[
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final group in [
+                        (
+                          kind: 'api',
+                          title: i18n.s.directApiDomainsLabel,
+                          current: _domainSnapshot?.api ?? const <String>[],
+                          rows: _domainProbe!.api,
+                        ),
+                        (
+                          kind: 'image',
+                          title: i18n.s.directImageDomainsLabel,
+                          current: _domainSnapshot?.image ?? const <String>[],
+                          rows: _domainProbe!.image,
+                        ),
+                      ]) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              group.title,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: LiquidTokens.muted(context),
+                              ),
+                            ),
+                            if (group.rows.any((r) => r.reachable))
+                              CupertinoButton(
+                                padding: EdgeInsets.zero,
+                                minimumSize: const Size(24, 24),
+                                onPressed: () async {
+                                  final order = group.rows
+                                      .where((r) => r.reachable)
+                                      .map((r) => r.domain)
+                                      .toList();
+                                  final snap = await ctrl.directSource.pinDomains(
+                                    kind: group.kind,
+                                    order: order,
+                                  );
+                                  if (mounted) setState(() => _domainSnapshot = snap);
+                                },
+                                child: Text(
+                                  i18n.s.pinFastestNodes,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: LiquidTokens.accentStrong(context),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        for (final r in group.rows)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: LiquidTokens.fillSoft(context),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          r.domain,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 12.5),
+                                        ),
+                                      ),
+                                      if (group.current.isNotEmpty && group.current.first == r.domain) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: LiquidTokens.accentStrong(context).withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            i18n.s.primaryNodeBadge,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: LiquidTokens.accentStrong(context),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  r.reachable && r.latencyMs != null
+                                      ? '${r.latencyMs}ms'
+                                      : i18n.s.nodeUnreachable,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: r.reachable
+                                        ? const Color(0xFF2A7B62)
+                                        : CupertinoColors.systemRed,
+                                  ),
+                                ),
+                                if (r.reachable &&
+                                    (group.current.isEmpty || group.current.first != r.domain)) ...[
+                                  const SizedBox(width: 8),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    minimumSize: const Size(24, 24),
+                                    color: LiquidTokens.solid(context),
+                                    borderRadius: BorderRadius.circular(999),
+                                    onPressed: () async {
+                                      final snap = await ctrl.directSource.pinDomains(
+                                        kind: group.kind,
+                                        domain: r.domain,
+                                      );
+                                      if (mounted) setState(() => _domainSnapshot = snap);
+                                    },
+                                    child: Text(
+                                      i18n.s.pinNode,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: LiquidTokens.accentStrong(context),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Text(
+            i18n.s.directDomainsNote,
             style: TextStyle(fontSize: 11.5, height: 1.45, color: LiquidTokens.muted(context)),
           ),
         ),

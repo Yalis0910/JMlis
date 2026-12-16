@@ -363,6 +363,7 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   LanServerSource get lanSource => _getLanSource();
+  DirectJmSource get directSource => _directSource;
 
   LanServerSource _getLanSource() {
     final existing = _lanSource;
@@ -1715,6 +1716,7 @@ class HybridController extends StateNotifier<HybridState> {
         coverUrl: groupMatch?.coverUrl ?? '',
         localCoverPath: groupMatch?.localCoverPath ?? '',
         folderId: folderId,
+        fromJmlis: groupMatch?.fromJmlis,
         updatedAt: now,
       );
     }
@@ -1757,6 +1759,7 @@ class HybridController extends StateNotifier<HybridState> {
       coverUrl: detail.coverUrl.isNotEmpty ? detail.coverUrl : (prevAlbum?.coverUrl ?? ''),
       localCoverPath: prevAlbum?.localCoverPath ?? '',
       folderId: resolvedFolder,
+      fromJmlis: true,
       updatedAt: now,
     );
     await _writeOfflineAlbums(albums);
@@ -1844,6 +1847,7 @@ class HybridController extends StateNotifier<HybridState> {
       coverUrl: item.coverUrl.isNotEmpty ? item.coverUrl : (prevAlbum?.coverUrl ?? ''),
       localCoverPath: prevAlbum?.localCoverPath ?? '',
       folderId: resolvedFolder,
+      fromJmlis: item.fromJmlis,
       updatedAt: now,
     );
     await _writeOfflineAlbums(albums);
