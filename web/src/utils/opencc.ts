@@ -5,13 +5,22 @@ export type RemoteConversionMode = 'auto' | 'always' | 'off';
 
 const MAX_CACHE_SIZE = 2000;
 const conversionCache = new Map<string, string>();
+const charConversionCache = new Map<string, string>();
 let twpToCnConverter: ((text: string) => string) | null = null;
+let tToCnConverter: ((text: string) => string) | null = null;
 
 function getConverter(): (text: string) => string {
   if (!twpToCnConverter) {
     twpToCnConverter = Converter({ from: 'twp', to: 'cn' });
   }
   return twpToCnConverter;
+}
+
+function getCharConverter(): (text: string) => string {
+  if (!tToCnConverter) {
+    tToCnConverter = Converter({ from: 't', to: 'cn' });
+  }
+  return tToCnConverter;
 }
 
 function isAsciiOnly(text: string): boolean {
@@ -55,5 +64,30 @@ export function convertTraditionalToSimplified(text?: string | null): string {
     }
   }
   conversionCache.set(text, converted);
+  return converted;
+}
+
+/**
+ * Convert Traditional Chinese characters to Simplified Chinese (t -> cn, without regional phrase substitution).
+ */
+export function convertTraditionalCharsToSimplified(text?: string | null): string {
+  if (!text) return '';
+  if (isAsciiOnly(text)) return text;
+
+  const cached = charConversionCache.get(text);
+  if (cached !== undefined) {
+    charConversionCache.delete(text);
+    charConversionCache.set(text, cached);
+    return cached;
+  }
+
+  const converted = getCharConverter()(text);
+  if (charConversionCache.size >= MAX_CACHE_SIZE) {
+    const oldestKey = charConversionCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      charConversionCache.delete(oldestKey);
+    }
+  }
+  charConversionCache.set(text, converted);
   return converted;
 }

@@ -7,6 +7,7 @@ import {
   Bell,
   BellRing,
   Bookmark,
+  BookmarkPlus,
   BookOpen,
   Check,
   Download,
@@ -16,6 +17,7 @@ import {
   List,
   MessageCircle,
   Send,
+  ShieldBan,
   Star,
   Trash2,
   X,
@@ -28,10 +30,20 @@ import { CommentCard } from '../../components/liquid/CommentCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { LocalShelfSheet } from '../../components/liquid/LocalShelfSheet';
+import { TagCollectSheet } from '../../components/liquid/TagCollectSheet';
 import { cleanHtmlText } from '../../utils/text';
-import { filterBlockedAlbums } from '../../utils/filter';
+import {
+  filterBlockedAlbums,
+  findMatchingBlockRule as matchRuleByTerm,
+  formatScopedBlockRule,
+  isSameCanonicalTag,
+  matchBlockedAlbum,
+  type BlockRuleScope,
+} from '../../utils/filter';
+import { seedResolvedAlbumTags } from '../../hooks/useBlockedTagEnrichment';
 import { useComicGrid } from '../../utils/grid';
 import { toggleDefaultLocalFavorite } from '../../utils/localFav';
+import { pushBlockedTags, pushLocalFavoriteTags } from '../../utils/tagSync';
 import { useI18n } from '../../i18n/useI18n';
 
 export function AlbumDetailPage() {
@@ -40,8 +52,22 @@ export function AlbumDetailPage() {
   const queryClient = useQueryClient();
   const { t, td } = useI18n();
   const { gridClass } = useComicGrid();
-  const { showToast, showCovers, coverPrivacyMode, blockedTags } = useAppStore();
+  const {
+    showToast,
+    showCovers,
+    coverPrivacyMode,
+    blockedTags,
+    addBlockedTag,
+    removeBlockedTag,
+    quickTags,
+    addQuickTag,
+  } = useAppStore();
   const canShowBackdrop = coverPrivacyMode ? coverPrivacyMode === 'show' : showCovers;
+
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [collectTagTarget, setCollectTagTarget] = useState<string | null>(null);
+  const [quickBlockOpen, setQuickBlockOpen] = useState(false);
+  const [revealBlocked, setRevealBlocked] = useState(false);
 
   const [dlSheetOpen, setDlSheetOpen] = useState(false);
   const [dlTargetPhotoId, setDlTargetPhotoId] = useState<string | null>(null);
@@ -63,6 +89,7 @@ export function AlbumDetailPage() {
   useEffect(() => {
     setCommentPage(1);
     setDescExpanded(false);
+    setRevealBlocked(false);
   }, [id]);
 
   const { data: album, isLoading, error } = useQuery({
@@ -71,13 +98,63 @@ export function AlbumDetailPage() {
     enabled: !!id,
   });
 
+  useEffect(() => {
+    if (album?.album_id && Array.isArray(album.tags)) {
+      seedResolvedAlbumTags(album.album_id, album.tags);
+    }
+  }, [album?.album_id, album?.tags]);
+
+  const blockedMatch = useMemo(
+    () => (album ? matchBlockedAlbum(album, blockedTags) : null),
+    [album, blockedTags]
+  );
+
+  const findMatchingBlockRule = (term: string, scope: BlockRuleScope): string | null =>
+    matchRuleByTerm(blockedTags, term, scope);
+
+  const toggleQuickBlockItem = (term: string, scope: BlockRuleScope) => {
+    const existing = findMatchingBlockRule(term, scope);
+    if (existing) {
+      removeBlockedTag(existing);
+      showToast(t('tags.toastBlockRemoved', { rule: existing }));
+    } else {
+      const rule = formatScopedBlockRule(term, scope, false);
+      if (!rule) return;
+      addBlockedTag(rule);
+      showToast(t('tags.toastBlockAdded', { rule }), 'success');
+    }
+    const nextState = useAppStore.getState();
+    void pushBlockedTags(nextState.blockedTags, nextState.blockedTagsUpdatedAt);
+  };
+
   const { data: userStatus } = useQuery({
     queryKey: ['userStatus'],
     queryFn: api.getUserStatus,
   });
 
+  const { data: cloudTagsData } = useQuery({
+    queryKey: ['favoriteTags', userStatus?.username || ''],
+    queryFn: api.getFavoriteTags,
+    enabled: Boolean(userStatus?.is_logged_in),
+    staleTime: 60_000,
+  });
+
+  const triggerCollectTag = (rawTag: string) => {
+    const clean = rawTag.trim();
+    if (!clean) return;
+    const inLocal = quickTags.some((x) => isSameCanonicalTag(x, clean));
+    if (!userStatus?.is_logged_in && !inLocal) {
+      addQuickTag(clean);
+      const next = useAppStore.getState();
+      void pushLocalFavoriteTags(next.quickTags, next.quickTagsUpdatedAt);
+      showToast(t('tags.toastLocalAdded'), 'success');
+      return;
+    }
+    setCollectTagTarget(clean);
+  };
+
   const { data: favFoldersMeta } = useQuery({
-    queryKey: ['favoritesFolders'],
+    queryKey: ['favoritesFolders', userStatus?.username || ''],
     queryFn: () => api.getFavorites(1, '0', 'mr'),
     enabled: !!userStatus?.is_logged_in,
     staleTime: 5 * 60 * 1000,
@@ -128,6 +205,27 @@ export function AlbumDetailPage() {
     [trackedList, id]
   );
 
+  const { data: cloudTrackingData } = useQuery({
+    queryKey: ['cloudTracking', id, userStatus?.username || ''],
+    queryFn: () => api.getCloudTrackingStatus(id),
+    enabled: Boolean(id && userStatus?.is_logged_in),
+    staleTime: 60_000,
+  });
+  const isCloudTracked = Boolean(cloudTrackingData?.is_tracking);
+
+  const cloudTrackMutation = useMutation({
+    mutationFn: () => api.toggleCloudTracking(id),
+    onSuccess: (res) => {
+      showToast(
+        res.is_tracking ? t('album.toastCloudTrackAdded') : t('album.toastCloudTrackRemoved'),
+        'success'
+      );
+      queryClient.invalidateQueries({ queryKey: ['cloudTracking', id] });
+      queryClient.invalidateQueries({ queryKey: ['cloudTrackingList'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
   const trackMutation = useMutation({
     mutationFn: async () => {
       if (isTracked) {
@@ -158,11 +256,23 @@ export function AlbumDetailPage() {
   });
 
   const favMutation = useMutation({
-    mutationFn: ({ isFav, folderId = '0' }: { isFav: boolean; folderId?: string }) =>
-      isFav ? api.removeFavorite(id) : api.addFavorite(id, folderId),
+    mutationFn: ({ action, folderId = '0' }: { action: 'add' | 'move' | 'remove'; folderId?: string }) => {
+      if (action === 'remove') return api.removeFavorite(id);
+      if (action === 'move') {
+        return api.manageFavoriteFolder({ type: 'move', folder_id: folderId, album_id: id });
+      }
+      return api.addFavorite(id, folderId);
+    },
     onSuccess: (_, vars) => {
       setFavSheetOpen(false);
-      showToast(vars.isFav ? t('album.toastFavRemoved') : t('album.toastFavAdded'), 'success');
+      showToast(
+        vars.action === 'remove'
+          ? t('album.toastFavRemoved')
+          : vars.action === 'move'
+            ? t('fav.toastMovedToFolder')
+            : t('album.toastFavAdded'),
+        'success'
+      );
       queryClient.invalidateQueries({ queryKey: ['album', id] });
       queryClient.invalidateQueries({ queryKey: ['favorites'] });
     },
@@ -395,24 +505,72 @@ export function AlbumDetailPage() {
                       {t('album.actorPrefix', { name: td(act) })}
                     </button>
                   ))}
-                  {album.tags.map((tag) => (
+                  {album.tags.map((tag) => {
+                    const isFavorited =
+                      quickTags.some((x) => isSameCanonicalTag(x, tag)) ||
+                      (cloudTagsData?.tags || []).some((x) => isSameCanonicalTag(x.tag, tag));
+                    return (
+                      <button
+                        key={`tag-${tag}`}
+                        type="button"
+                        title={t('tags.detailManageHint')}
+                        onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          triggerCollectTag(tag);
+                        }}
+                        className="min-h-[32px] px-3 py-1 rounded-full text-[12px] cursor-pointer liquid-tactile"
+                        style={{
+                          backgroundColor: isFavorited ? 'rgba(199, 228, 229, 0.24)' : 'rgba(255, 255, 255, 0.11)',
+                          color: isFavorited ? '#E4EFEB' : 'rgba(255, 255, 255, 0.85)',
+                          boxShadow: isFavorited
+                            ? 'inset 0 0 0 1px rgba(199, 228, 229, 0.45)'
+                            : 'inset 0 0 0 1px rgba(255,255,255,0.18)',
+                        }}
+                      >
+                        #{td(tag)}
+                      </button>
+                    );
+                  })}
+                  {album.tags.length > 0 && (
                     <button
-                      key={`tag-${tag}`}
                       type="button"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
-                      className="min-h-[32px] px-3 py-1 rounded-full text-[12px] text-white/85 cursor-pointer liquid-tactile"
+                      onClick={() => {
+                        if (album.tags.length === 1) {
+                          triggerCollectTag(album.tags[0]);
+                        } else {
+                          setTagPickerOpen(true);
+                        }
+                      }}
+                      className="min-h-[32px] inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium text-[#C7E4E5] cursor-pointer liquid-tactile"
                       style={{
-                        backgroundColor: 'rgba(255, 255, 255, 0.11)',
-                        boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.18)',
+                        backgroundColor: 'rgba(126, 179, 176, 0.22)',
+                        boxShadow: 'inset 0 0 0 1px rgba(199, 228, 229, 0.35)',
                       }}
                     >
-                      #{td(tag)}
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      {t('tags.collectTag')}
                     </button>
-                  ))}
+                  )}
+                  {(album.authors.length > 0 || album.tags.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickBlockOpen(true)}
+                      className="min-h-[32px] inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium text-white/90 cursor-pointer liquid-tactile"
+                      style={{
+                        backgroundColor: 'rgba(244, 162, 166, 0.18)',
+                        boxShadow: 'inset 0 0 0 1px rgba(244, 162, 166, 0.35)',
+                      }}
+                    >
+                      <ShieldBan className="w-3.5 h-3.5" />
+                      {t('album.quickBlock')}
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* Floating Clear Glass Action Bar */}
+              {(!blockedMatch || revealBlocked) && (
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 {historyRecord ? (
                   <button
@@ -469,27 +627,29 @@ export function AlbumDetailPage() {
                   </LiquidGlass>
                 )}
 
-                <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const folders = favFoldersMeta?.folders || [];
-                      if (folders.length > 0) {
-                        setFavSheetOpen(true);
-                      } else {
-                        favMutation.mutate({ isFav: album.is_favorite });
-                      }
-                    }}
-                    className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
-                  >
-                    <Heart
-                      className="w-4 h-4"
-                      color={album.is_favorite ? '#F4A2A6' : 'currentColor'}
-                      fill={album.is_favorite ? '#F4A2A6' : 'none'}
-                    />
-                    {album.is_favorite ? t('album.favorited') : t('album.favorite')}
-                  </button>
-                </LiquidGlass>
+                {userStatus?.is_logged_in && (
+                  <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const folders = favFoldersMeta?.folders || [];
+                        if (folders.length > 0) {
+                          setFavSheetOpen(true);
+                        } else {
+                          favMutation.mutate({ action: album.is_favorite ? 'remove' : 'add' });
+                        }
+                      }}
+                      className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
+                    >
+                      <Heart
+                        className="w-4 h-4"
+                        color={album.is_favorite ? '#F4A2A6' : 'currentColor'}
+                        fill={album.is_favorite ? '#F4A2A6' : 'none'}
+                      />
+                      {album.is_favorite ? t('album.favorited') : t('album.favorite')}
+                    </button>
+                  </LiquidGlass>
+                )}
 
                 <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
                   <button
@@ -549,6 +709,24 @@ export function AlbumDetailPage() {
                   </button>
                 </LiquidGlass>
 
+                {userStatus?.is_logged_in && (
+                  <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
+                    <button
+                      type="button"
+                      onClick={() => cloudTrackMutation.mutate()}
+                      disabled={cloudTrackMutation.isPending}
+                      className="min-h-[46px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[14px] font-medium text-white cursor-pointer liquid-focus-ring"
+                    >
+                      {isCloudTracked ? (
+                        <BellRing className="w-4 h-4 text-[#C7E4E5]" />
+                      ) : (
+                        <Bell className="w-4 h-4" />
+                      )}
+                      {isCloudTracked ? t('album.cloudTracking') : t('album.cloudTrack')}
+                    </button>
+                  </LiquidGlass>
+                )}
+
                 <LiquidGlass variant="clear" tone="dark" radius={999} interactive>
                   <button
                     type="button"
@@ -559,12 +737,52 @@ export function AlbumDetailPage() {
                   </button>
                 </LiquidGlass>
               </div>
+              )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* 章节列表（Solid Reading Surface） */}
+      {blockedMatch && !revealBlocked ? (
+        <section
+          className="liquid-solid-card p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          style={{ borderColor: 'rgba(220, 80, 90, 0.35)' }}
+        >
+          <div className="flex items-start gap-3">
+            <ShieldBan className="w-5 h-5 shrink-0 mt-0.5" style={{ color: 'var(--liquid-danger)' }} />
+            <div className="space-y-1">
+              <div className="text-[15px] font-semibold" style={{ color: 'var(--liquid-ink)' }}>
+                {t('album.blockedBannerTitle', { rule: blockedMatch.raw })}
+              </div>
+              <div className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                {t('album.blockedBannerDesc')}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate(-1)}
+              className="min-h-[40px] px-4 py-2 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
+              style={{
+                backgroundColor: 'var(--liquid-fill-soft)',
+                border: '1px solid var(--liquid-separator)',
+              }}
+            >
+              {t('common.back')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRevealBlocked(true)}
+              className="min-h-[40px] px-4 py-2 rounded-full text-[13px] font-semibold text-white cursor-pointer liquid-tactile"
+              style={{ backgroundColor: 'var(--liquid-scene)' }}
+            >
+              {t('album.blockedReveal')}
+            </button>
+          </div>
+        </section>
+      ) : (
+      /* 章节列表（Solid Reading Surface） */
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-[22px] font-semibold tracking-[-0.02em]">
@@ -715,6 +933,7 @@ export function AlbumDetailPage() {
           </InsetGroup>
         )}
       </section>
+      )}
 
       {albumBookmarks.length > 0 && (
         <section className="space-y-3">
@@ -974,7 +1193,7 @@ export function AlbumDetailPage() {
 
       {/* 选夹收藏 / 管理收藏 Sheet */}
       <BottomSheet
-        open={favSheetOpen}
+        open={Boolean(userStatus?.is_logged_in) && favSheetOpen}
         onClose={() => setFavSheetOpen(false)}
         title={album.is_favorite ? t('album.manageCloudFav') : t('album.chooseCloudFav')}
       >
@@ -985,7 +1204,7 @@ export function AlbumDetailPage() {
               sublabel={t('album.defaultFolderDesc')}
               icon={<FolderHeart className="w-4 h-4" />}
               isLast={(favFoldersMeta?.folders?.length || 0) === 0}
-              onClick={() => favMutation.mutate({ isFav: false, folderId: '0' })}
+              onClick={() => favMutation.mutate({ action: album.is_favorite ? 'move' : 'add', folderId: '0' })}
             />
             {(favFoldersMeta?.folders || []).map((f, idx, arr) => (
               <InsetRow
@@ -994,7 +1213,7 @@ export function AlbumDetailPage() {
                 sublabel={t('album.folderIdSub', { id: f.folder_id })}
                 icon={<FolderHeart className="w-4 h-4" />}
                 isLast={idx === arr.length - 1}
-                onClick={() => favMutation.mutate({ isFav: false, folderId: f.folder_id })}
+                onClick={() => favMutation.mutate({ action: album.is_favorite ? 'move' : 'add', folderId: f.folder_id })}
               />
             ))}
           </InsetGroup>
@@ -1006,7 +1225,7 @@ export function AlbumDetailPage() {
                 destructive
                 isLast
                 icon={<Trash2 className="w-4 h-4" />}
-                onClick={() => favMutation.mutate({ isFav: true })}
+                onClick={() => favMutation.mutate({ action: 'remove' })}
               />
             </InsetGroup>
           )}
@@ -1097,6 +1316,112 @@ export function AlbumDetailPage() {
                 hasNext={(commentsData?.comments.length || 0) > 0}
                 onPageChange={setCommentPage}
               />
+            </div>
+          )}
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={tagPickerOpen}
+        onClose={() => setTagPickerOpen(false)}
+        title={t('tags.collectTag')}
+      >
+        <div className="flex flex-wrap gap-2">
+          {album.tags.map((tag) => {
+            const norm = td(tag).toLowerCase();
+            const isFavorited =
+              quickTags.some((x) => x.trim().toLowerCase() === tag.toLowerCase() || td(x).toLowerCase() === norm) ||
+              (cloudTagsData?.tags || []).some(
+                (x) => x.tag.trim().toLowerCase() === tag.toLowerCase() || td(x.tag).toLowerCase() === norm
+              );
+            return (
+              <button
+                key={`pick-${tag}`}
+                type="button"
+                onClick={() => {
+                  setTagPickerOpen(false);
+                  triggerCollectTag(tag);
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
+                style={{
+                  backgroundColor: isFavorited ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
+                  color: isFavorited ? 'var(--liquid-accent)' : 'var(--liquid-ink)',
+                  border: '1px solid var(--liquid-separator)',
+                }}
+              >
+                #{td(tag)}
+              </button>
+            );
+          })}
+        </div>
+      </BottomSheet>
+
+      <TagCollectSheet
+        open={collectTagTarget !== null}
+        tag={collectTagTarget}
+        onClose={() => setCollectTagTarget(null)}
+      />
+
+      <BottomSheet
+        open={quickBlockOpen}
+        onClose={() => setQuickBlockOpen(false)}
+        title={t('album.quickBlockSheetTitle')}
+      >
+        <div className="space-y-4">
+          {album.authors.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-[12px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--liquid-muted)' }}>
+                {t('album.quickBlockAuthors')}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {album.authors.map((a) => {
+                  const active = Boolean(findMatchingBlockRule(a, 'author'));
+                  return (
+                    <button
+                      key={`qblock-author-${a}`}
+                      type="button"
+                      onClick={() => toggleQuickBlockItem(a, 'author')}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
+                      style={{
+                        backgroundColor: active ? 'rgba(220, 80, 90, 0.14)' : 'var(--liquid-fill-soft)',
+                        color: active ? 'var(--liquid-danger)' : 'var(--liquid-ink)',
+                        border: active ? '1px solid rgba(220, 80, 90, 0.45)' : '1px solid var(--liquid-separator)',
+                      }}
+                    >
+                      <ShieldBan className="w-3.5 h-3.5" />
+                      {td(a)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {album.tags.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-[12px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--liquid-muted)' }}>
+                {t('album.quickBlockTags')}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {album.tags.map((tag) => {
+                  const active = Boolean(findMatchingBlockRule(tag, 'tag'));
+                  return (
+                    <button
+                      key={`qblock-tag-${tag}`}
+                      type="button"
+                      onClick={() => toggleQuickBlockItem(tag, 'tag')}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer liquid-tactile"
+                      style={{
+                        backgroundColor: active ? 'rgba(220, 80, 90, 0.14)' : 'var(--liquid-fill-soft)',
+                        color: active ? 'var(--liquid-danger)' : 'var(--liquid-ink)',
+                        border: active ? '1px solid rgba(220, 80, 90, 0.45)' : '1px solid var(--liquid-separator)',
+                      }}
+                    >
+                      <ShieldBan className="w-3.5 h-3.5" />
+                      #{td(tag)}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

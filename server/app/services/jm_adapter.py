@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import html
 import io
@@ -16,6 +17,8 @@ from jmcomic import JmMagicConstants, JmOption, JmcomicText
 
 from app.core.config import config_manager
 from app.core.security import decrypt_secret, encrypt_secret
+from app.db.repositories import album_meta_cache_repo
+from app.services.jm_extra import JMNovelCreatorMixin
 
 logger = logging.getLogger("jm_panel.adapter")
 
@@ -162,13 +165,17 @@ def _normalize_raw_album_list(items: Any) -> List[Dict[str, Any]]:
     return out
 
 
-class JMProtocolAdapter:
+class JMProtocolAdapter(JMNovelCreatorMixin):
     """封装 jmcomic 客户端池、会话持久化和扩展 APP 接口。"""
+
+    _clean_html = staticmethod(clean_html_text)
+    _to_int = staticmethod(_safe_int)
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._anon_clients: Dict[str, Any] = {}
         self._user_client: Any = None
+        self._api_user_client: Any = None
         self._html_user_client: Any = None
         self._user_impl: str = "api"
         self._username: str = ""
@@ -179,6 +186,11 @@ class JMProtocolAdapter:
         self._paged_cache_ttl: float = 60.0
         self._meta_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]" = OrderedDict()
         self._meta_cache_max: int = 256
+        self._album_tags_mem: "OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+        self._album_tags_mem_max: int = 4096
+        self._tag_enrich_sem = threading.Semaphore(2)
+        self._tag_enrich_blocked_until: float = 0.0
+        self._html_enrich_blocked_until: float = 0.0
         self._restore_session()
 
     def _ensure_meta_cache(self) -> "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]":
@@ -238,6 +250,7 @@ class JMProtocolAdapter:
         with self._lock:
             self._anon_clients.clear()
             self._user_client = None
+            self._api_user_client = None
             self._html_user_client = None
             self._paged_cache.clear()
             self._meta_cache.clear()
@@ -296,6 +309,7 @@ class JMProtocolAdapter:
                 }
 
             self._user_client = client
+            self._api_user_client = client if impl == "api" else None
             self._html_user_client = client if impl == "html" else None
             self._user_impl = impl
             self._username = profile.get("username") or username
@@ -310,6 +324,7 @@ class JMProtocolAdapter:
     def logout(self) -> None:
         with self._lock:
             self._user_client = None
+            self._api_user_client = None
             self._html_user_client = None
             self._username = ""
             self._password_enc = ""
@@ -333,6 +348,7 @@ class JMProtocolAdapter:
                 else:
                     client.login(username=self._username, password=password)
                 self._user_client = client
+                self._api_user_client = client if self._user_impl == "api" else None
                 self._html_user_client = client if self._user_impl == "html" else None
                 self._login_time = time.time()
                 self._save_session()
@@ -393,12 +409,419 @@ class JMProtocolAdapter:
             logger.warning("恢复 session.json 失败: %s", exc)
             path.unlink(missing_ok=True)
 
+    # ---------- 漫画标签元信息持久化缓存 & 按需补全 ----------
+
+    def _tags_mem_key(self, album_id: str) -> Tuple[str, str]:
+        return (str(config_manager.db_path), str(album_id).strip())
+
+    def _ensure_album_tags_mem(self) -> "OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]":
+        cache = getattr(self, "_album_tags_mem", None)
+        if cache is None:
+            cache = OrderedDict()
+            self._album_tags_mem = cache
+        return cache
+
+    def _cache_album_meta_items(
+        self, items: List[Dict[str, Any]], *, force_save_empty: bool = False
+    ) -> None:
+        if not items:
+            return
+        empty_lookup_ids: List[str] = []
+        if force_save_empty:
+            with self._lock:
+                mem = self._ensure_album_tags_mem()
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    aid = str(it.get("album_id") or "").strip()
+                    raw_tags = [str(t).strip() for t in (it.get("tags") or []) if str(t).strip()]
+                    if aid and not raw_tags and self._tags_mem_key(aid) not in mem:
+                        empty_lookup_ids.append(aid)
+        db_existing_map = (
+            album_meta_cache_repo.get_many_sync(empty_lookup_ids) if empty_lookup_ids else {}
+        )
+
+        to_persist: List[Dict[str, Any]] = []
+        now = time.monotonic()
+        max_items = getattr(self, "_album_tags_mem_max", 4096)
+
+        with self._lock:
+            mem = self._ensure_album_tags_mem()
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                aid = str(it.get("album_id") or "").strip()
+                if not aid:
+                    continue
+                raw_tags = [str(t).strip() for t in (it.get("tags") or []) if str(t).strip()]
+                if not raw_tags and not force_save_empty:
+                    continue
+                raw_authors = it.get("authors")
+                if raw_authors is None:
+                    author_str = str(it.get("author") or "").strip()
+                    authors = [a.strip() for a in author_str.split(",") if a.strip()] if author_str else []
+                else:
+                    authors = [str(a).strip() for a in raw_authors if str(a).strip()]
+                category = str(it.get("category") or "").strip()
+
+                key = self._tags_mem_key(aid)
+                existing = mem.get(key)
+                db_hit = db_existing_map.get(aid)
+                if existing and not raw_tags and existing[1].get("tags"):
+                    # 不让空 tags 覆盖内存里已有的非空 tags
+                    entry_tags = existing[1]["tags"]
+                elif not raw_tags and db_hit and db_hit.get("tags"):
+                    # 不让空 tags 遮蔽 SQLite 里已有的非空 tags
+                    entry_tags = list(db_hit["tags"])
+                else:
+                    entry_tags = raw_tags
+                entry = {
+                    "tags": entry_tags,
+                    "authors": authors or (existing[1].get("authors", []) if existing else (db_hit.get("authors", []) if db_hit else [])),
+                    "category": category or (existing[1].get("category", "") if existing else (db_hit.get("category", "") if db_hit else "")),
+                }
+                ttl = (14 * 86400.0) if entry["tags"] else 3600.0
+                mem[key] = (now + ttl, entry)
+                mem.move_to_end(key)
+                while len(mem) > max_items:
+                    mem.popitem(last=False)
+                to_persist.append(
+                    {
+                        "album_id": aid,
+                        "tags": entry["tags"],
+                        "authors": entry["authors"],
+                        "category": entry["category"],
+                    }
+                )
+
+        if to_persist:
+            album_meta_cache_repo.upsert_many_sync(to_persist)
+
+    def _lookup_cached_album_meta(self, album_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        clean_ids = []
+        seen = set()
+        for raw in album_ids:
+            aid = str(raw or "").strip()
+            if aid and aid not in seen:
+                seen.add(aid)
+                clean_ids.append(aid)
+        if not clean_ids:
+            return {}
+
+        now = time.monotonic()
+        hits: Dict[str, Dict[str, Any]] = {}
+        misses: List[str] = []
+        with self._lock:
+            mem = self._ensure_album_tags_mem()
+            for aid in clean_ids:
+                key = self._tags_mem_key(aid)
+                item = mem.get(key)
+                if item and now < item[0]:
+                    mem.move_to_end(key)
+                    hits[aid] = item[1]
+                else:
+                    if item:
+                        mem.pop(key, None)
+                    misses.append(aid)
+
+        if misses:
+            db_hits = album_meta_cache_repo.get_many_sync(misses)
+            if db_hits:
+                ttl = 14 * 86400.0
+                max_items = getattr(self, "_album_tags_mem_max", 4096)
+                with self._lock:
+                    mem = self._ensure_album_tags_mem()
+                    for aid, meta in db_hits.items():
+                        entry = {
+                            "tags": meta.get("tags") or [],
+                            "authors": meta.get("authors") or [],
+                            "category": meta.get("category") or "",
+                        }
+                        key = self._tags_mem_key(aid)
+                        mem[key] = (now + ttl, entry)
+                        mem.move_to_end(key)
+                        while len(mem) > max_items:
+                            mem.popitem(last=False)
+                        hits[aid] = entry
+        return hits
+
+    def _hydrate_album_list_tags(self, albums: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not albums:
+            return albums
+        self._cache_album_meta_items(albums, force_save_empty=False)
+        need_ids = [
+            str(it.get("album_id") or "").strip()
+            for it in albums
+            if isinstance(it, dict) and not (it.get("tags") or []) and it.get("album_id")
+        ]
+        if not need_ids:
+            return albums
+        cached_map = self._lookup_cached_album_meta(need_ids)
+        if not cached_map:
+            return albums
+        for idx, it in enumerate(albums):
+            if not isinstance(it, dict):
+                continue
+            aid = str(it.get("album_id") or "").strip()
+            meta = cached_map.get(aid)
+            if not meta:
+                continue
+            cloned: Optional[Dict[str, Any]] = None
+            if not (it.get("tags") or []) and meta.get("tags"):
+                cloned = {**it, "tags": list(meta["tags"])}
+            if not str(it.get("author") or "").strip() and meta.get("authors"):
+                cloned = cloned or {**it}
+                cloned["author"] = ", ".join(meta["authors"])
+            if not str(it.get("category") or "").strip() and meta.get("category"):
+                cloned = cloned or {**it}
+                cloned["category"] = meta["category"]
+            if cloned is not None:
+                albums[idx] = cloned
+        return albums
+
+    def _fetch_html_list_tags(
+        self, html_hint: Dict[str, Any], target_ids: Optional[set] = None
+    ) -> List[Dict[str, Any]]:
+        kind = str(html_hint.get("kind") or "").strip().lower()
+        if kind not in ("latest", "ranking", "filter", "search"):
+            return []
+        if time.monotonic() < getattr(self, "_html_enrich_blocked_until", 0.0):
+            return []
+
+        page = max(1, _safe_int(html_hint.get("page"), 1))
+        page_size = max(5, min(80, _safe_int(html_hint.get("page_size"), 40)))
+        start_idx = (page - 1) * page_size
+        end_idx = page * page_size - 1
+        html_page_start = start_idx // 20 + 1
+        html_page_end = end_idx // 20 + 1
+        html_pages = list(range(html_page_start, min(html_page_end, html_page_start + 1) + 1))
+
+        collected: List[Dict[str, Any]] = []
+        try:
+            html_client = self.get_html_client(prefer_auth=False)
+            for hp in html_pages:
+                if kind == "latest":
+                    res = html_client.categories_filter(
+                        page=hp,
+                        time=JmMagicConstants.TIME_ALL,
+                        category="0",
+                        order_by=JmMagicConstants.ORDER_BY_LATEST,
+                        sub_category=None,
+                    )
+                elif kind == "ranking":
+                    ranking_type = str(html_hint.get("ranking_type") or "all")
+                    category = str(html_hint.get("category") or "0")
+                    cat, sub_cat, _ = self._normalize_category_request(category, None, force_html=True)
+                    if cat == "禁漫漢化組":
+                        t_range, order_by = self._RANKING_SEARCH_PARAMS.get(
+                            ranking_type, (JmMagicConstants.TIME_ALL, JmMagicConstants.ORDER_BY_VIEW)
+                        )
+                        res = html_client.search_site(
+                            search_query="禁漫漢化組",
+                            page=hp,
+                            order_by=order_by,
+                            time=t_range,
+                            category="0",
+                            sub_category=None,
+                        )
+                    else:
+                        t_range, order_by = self._RANKING_SEARCH_PARAMS.get(
+                            ranking_type, (JmMagicConstants.TIME_ALL, JmMagicConstants.ORDER_BY_VIEW)
+                        )
+                        res = html_client.categories_filter(
+                            page=hp,
+                            time=t_range,
+                            category=cat,
+                            order_by=order_by,
+                            sub_category=sub_cat,
+                        )
+                elif kind == "filter":
+                    category = str(html_hint.get("category") or "0")
+                    sub_category = html_hint.get("sub_category") or None
+                    time_range = str(html_hint.get("time_range") or "a")
+                    order_by = str(html_hint.get("order_by") or "mv")
+                    cat, sub_cat, _ = self._normalize_category_request(category, sub_category, force_html=True)
+                    t = JmMagicConstants.TIME_ALL if time_range in ("ALL", "", "a") else time_range
+                    if cat == "禁漫漢化組":
+                        res = html_client.search_site(
+                            search_query="禁漫漢化組",
+                            page=hp,
+                            order_by=order_by,
+                            time=t,
+                            category="0",
+                            sub_category=None,
+                        )
+                    else:
+                        res = html_client.categories_filter(
+                            page=hp,
+                            time=t,
+                            category=cat,
+                            order_by=order_by,
+                            sub_category=sub_cat,
+                        )
+                else:  # search
+                    query = str(html_hint.get("query") or "").strip()
+                    if not query:
+                        return []
+                    search_type = str(html_hint.get("search_type") or "all")
+                    order_by = str(html_hint.get("order_by") or "mr")
+                    time_range = str(html_hint.get("time_range") or "a")
+                    category = str(html_hint.get("category") or "0")
+                    sub_category = html_hint.get("sub_category") or None
+                    cat, sub_cat, _ = self._normalize_category_request(category, sub_category, force_html=True)
+                    method_name_map = {
+                        "all": "search_site",
+                        "work": "search_work",
+                        "author": "search_author",
+                        "tag": "search_tag",
+                        "actor": "search_actor",
+                    }
+                    fn = getattr(html_client, method_name_map.get(search_type, "search_site"))
+                    res = fn(
+                        search_query=query,
+                        page=hp,
+                        order_by=order_by,
+                        time=time_range,
+                        category=cat,
+                        sub_category=sub_cat,
+                    )
+                formatted = _format_page_albums(res)
+                page_albums = formatted.get("albums") or []
+                collected.extend(page_albums)
+                if len(page_albums) < 20:
+                    break
+                if target_ids is not None:
+                    found_ids = {str(it.get("album_id") or "").strip() for it in collected}
+                    if target_ids.issubset(found_ids):
+                        break
+        except Exception as exc:
+            logger.debug("HTML 列表批量补全标签降级 (%s): %s", kind, exc)
+            self._html_enrich_blocked_until = time.monotonic() + 60.0
+            return collected
+        finally:
+            if collected:
+                self._cache_album_meta_items(collected, force_save_empty=True)
+
+        return collected
+
+    def enrich_album_tags(
+        self,
+        album_ids: List[str],
+        fetch_missing: bool = True,
+        html_hint: Optional[Dict[str, Any]] = None,
+        max_fetch: int = 16,
+    ) -> Dict[str, Any]:
+        clean_ids: List[str] = []
+        seen = set()
+        for raw in album_ids:
+            aid = str(raw or "").strip()
+            if aid and aid not in seen:
+                seen.add(aid)
+                clean_ids.append(aid)
+            if len(clean_ids) >= 80:
+                break
+
+        if not clean_ids:
+            return {
+                "tags_map": {},
+                "attempted_ids": [],
+                "truncated": False,
+                "cached": 0,
+                "fetched": 0,
+                "circuit_open": False,
+            }
+
+        cached_meta = self._lookup_cached_album_meta(clean_ids)
+        tags_map: Dict[str, List[str]] = {
+            aid: list(meta.get("tags") or []) for aid, meta in cached_meta.items()
+        }
+        attempted_ids: List[str] = list(tags_map.keys())
+        cached_count = len(tags_map)
+        missing_ids = [aid for aid in clean_ids if aid not in tags_map]
+        fetched_count = 0
+
+        if fetch_missing and missing_ids and isinstance(html_hint, dict):
+            html_albums = self._fetch_html_list_tags(html_hint, target_ids=set(missing_ids))
+            if html_albums:
+                for it in html_albums:
+                    aid = str(it.get("album_id") or "").strip()
+                    if aid in seen and aid not in tags_map:
+                        tags_map[aid] = [str(t).strip() for t in (it.get("tags") or []) if str(t).strip()]
+                        attempted_ids.append(aid)
+                        fetched_count += 1
+                missing_ids = [aid for aid in clean_ids if aid not in tags_map]
+
+        # 仅针对纯数字 JM 车号执行单本详情补全，避免 novel:<id> 等非漫画 ID 误触发限流熔断
+        detail_candidates = [aid for aid in missing_ids if aid.isdigit()]
+        circuit_open = time.monotonic() < getattr(self, "_tag_enrich_blocked_until", 0.0)
+        truncated = False
+        if fetch_missing and detail_candidates and not circuit_open:
+            cap = max(0, min(16, int(max_fetch)))
+            targets = detail_candidates[:cap]
+            truncated = len(detail_candidates) > len(targets)
+            if targets:
+                sem = getattr(self, "_tag_enrich_sem", None) or threading.Semaphore(2)
+                consecutive_failures = 0
+                fail_lock = threading.Lock()
+                abort_flag = False
+
+                def _fetch_one(aid: str) -> Tuple[str, Optional[List[str]]]:
+                    nonlocal consecutive_failures, abort_flag
+                    if abort_flag:
+                        return aid, None
+                    acquired = sem.acquire(timeout=8.0)
+                    if not acquired:
+                        return aid, None
+                    try:
+                        if abort_flag:
+                            return aid, None
+                        detail = self.get_album_detail(aid)
+                        tags = [str(t).strip() for t in (detail.get("tags") or []) if str(t).strip()]
+                        self._cache_album_meta_items([detail], force_save_empty=True)
+                        with fail_lock:
+                            consecutive_failures = 0
+                        return aid, tags
+                    except Exception as exc:
+                        msg = str(exc).lower()
+                        with fail_lock:
+                            consecutive_failures += 1
+                            if "429" in msg or "too many" in msg or "cloudflare" in msg or consecutive_failures >= 3:
+                                abort_flag = True
+                                self._tag_enrich_blocked_until = time.monotonic() + 60.0
+                                circuit_open_local = True
+                            else:
+                                circuit_open_local = False
+                        if circuit_open_local:
+                            logger.warning("标签批量补全触发限流熔断 (60s): %s", exc)
+                        return aid, None
+                    finally:
+                        sem.release()
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    for aid, fetched_tags in pool.map(_fetch_one, targets):
+                        if fetched_tags is not None:
+                            tags_map[aid] = fetched_tags
+                            attempted_ids.append(aid)
+                            fetched_count += 1
+                circuit_open = time.monotonic() < getattr(self, "_tag_enrich_blocked_until", 0.0)
+
+        return {
+            "tags_map": tags_map,
+            "attempted_ids": attempted_ids,
+            "truncated": truncated,
+            "cached": cached_count,
+            "fetched": fetched_count,
+            "circuit_open": circuit_open,
+        }
+
     # ---------- 发现 / 首页 / 每周必看 / 排行 / 分类 ----------
 
     def get_promote(self, page: int = 1) -> Dict[str, Any]:
         cache_key = ("promote", page)
         cached = self._meta_get(cache_key)
         if cached is not None:
+            for sec in cached.get("sections") or []:
+                self._hydrate_album_list_tags(sec.get("albums") or [])
             return cached
         client = self.get_api_client()
         resp = client.req_api("/promote", params={"page": page})
@@ -408,6 +831,7 @@ class JMProtocolAdapter:
             for sec in raw:
                 if not isinstance(sec, dict):
                     continue
+                albums = self._hydrate_album_list_tags(_normalize_raw_album_list(sec.get("content")))
                 sections.append(
                     {
                         "id": str(sec.get("id", "")),
@@ -415,7 +839,7 @@ class JMProtocolAdapter:
                         "slug": str(sec.get("slug", "")),
                         "type": str(sec.get("type", "")),
                         "filter_val": str(sec.get("filter_val") or ""),
-                        "albums": _normalize_raw_album_list(sec.get("content")),
+                        "albums": albums,
                     }
                 )
         return self._meta_set(cache_key, {"sections": sections}, ttl=120.0)
@@ -424,7 +848,7 @@ class JMProtocolAdapter:
         client = self.get_api_client()
         resp = client.req_api("/promote_list", params={"id": promote_id, "page": page})
         data = resp.res_data if isinstance(resp.res_data, dict) else {}
-        albums = _normalize_raw_album_list(data.get("list"))
+        albums = self._hydrate_album_list_tags(_normalize_raw_album_list(data.get("list")))
         raw_total = int(data.get("total") or 0)
         page_size = 27
         if not albums:
@@ -451,10 +875,11 @@ class JMProtocolAdapter:
         cache_key = ("latest", page)
         cached = self._meta_get(cache_key)
         if cached is not None:
+            self._hydrate_album_list_tags(cached.get("albums") or [])
             return cached
         client = self.get_api_client()
         resp = client.req_api("/latest", params={"page": page})
-        albums = _normalize_raw_album_list(resp.res_data)
+        albums = self._hydrate_album_list_tags(_normalize_raw_album_list(resp.res_data))
         return self._meta_set(
             cache_key,
             {
@@ -501,8 +926,9 @@ class JMProtocolAdapter:
         client = self.get_api_client()
         resp = client.req_api("/week/filter", params={"id": category_id, "type": type_id})
         data = resp.res_data if isinstance(resp.res_data, dict) else {}
+        albums = self._hydrate_album_list_tags(_normalize_raw_album_list(data.get("list")))
         return {
-            "albums": _normalize_raw_album_list(data.get("list")),
+            "albums": albums,
             "total": int(data.get("total") or 0),
         }
 
@@ -553,23 +979,136 @@ class JMProtocolAdapter:
             ],
         }
         raw_cats = []
+        dynamic_sub_categories: Dict[str, List[Dict[str, str]]] = {}
         allowed_search_slugs = {"another_cosplay", "3D", "禁漫漢化組"}
         for c in data.get("categories", []) or []:
             if not isinstance(c, dict):
                 continue
+            slug = str(c.get("slug") or "").strip()
             # type == "search" 为 APP 端搜索快捷词（Cosplay / 3D / 禁漫漢化組），仅保留已适配路由的项
-            if c.get("type") == "search" and str(c.get("slug") or "").strip() not in allowed_search_slugs:
+            if c.get("type") == "search" and slug not in allowed_search_slugs:
                 continue
-            raw_cats.append(c)
+            parsed_subs: List[Dict[str, str]] = []
+            seen_sub_slugs = set()
+            for sc in c.get("sub_categories") or []:
+                if not isinstance(sc, dict):
+                    continue
+                sc_slug = str(sc.get("slug") or "").strip()
+                sc_name = str(sc.get("name") or sc.get("title") or "").strip()
+                if not sc_slug or sc_slug in seen_sub_slugs:
+                    continue
+                seen_sub_slugs.add(sc_slug)
+                parsed_subs.append(
+                    {
+                        "cid": str(sc.get("CID") or sc.get("cid") or sc.get("id") or "").strip(),
+                        "slug": sc_slug,
+                        "name": sc_name or sc_slug,
+                    }
+                )
+            cat_key = slug or str(c.get("id") or "").strip()
+            if cat_key and parsed_subs:
+                existing = sub_categories.get(cat_key, [])
+                merged_subs = list(parsed_subs)
+                for ex in existing:
+                    if ex["slug"] not in seen_sub_slugs:
+                        seen_sub_slugs.add(ex["slug"])
+                        merged_subs.append(ex)
+                dynamic_sub_categories[cat_key] = merged_subs
+            cat_item = dict(c)
+            if parsed_subs:
+                cat_item["sub_categories"] = parsed_subs
+            if "total_albums" in c and c.get("total_albums") is not None:
+                cat_item["total_albums"] = str(c.get("total_albums"))
+            raw_cats.append(cat_item)
+
+        merged_sub_categories = {**sub_categories, **dynamic_sub_categories}
+
+        blocks: List[Dict[str, Any]] = []
+        for b in data.get("blocks", []) or []:
+            if not isinstance(b, dict):
+                continue
+            title = str(b.get("title") or "").strip()
+            raw_content = b.get("content") if isinstance(b.get("content"), list) else []
+            tags: List[str] = []
+            seen_tags = set()
+            for entry in raw_content:
+                text = (
+                    str(entry.get("name") or entry.get("title") or "").strip()
+                    if isinstance(entry, dict)
+                    else str(entry or "").strip()
+                )
+                if text and text not in seen_tags:
+                    seen_tags.add(text)
+                    tags.append(text)
+            blocks.append(
+                {
+                    "title": title,
+                    "content": raw_content,
+                    "tags": tags,
+                }
+            )
+
         return self._meta_set(
             ("categories_meta",),
             {
                 "categories": raw_cats,
-                "blocks": data.get("blocks", []),
-                "sub_categories": sub_categories,
+                "blocks": blocks,
+                "sub_categories": merged_sub_categories,
             },
             ttl=1800.0,
         )
+
+    def get_hot_tags(self) -> List[str]:
+        """获取官方热门搜索关键词（优先调用 /hot_tags，异常或空响应时回退分类 blocks）。"""
+        cache_key = ("hot_tags",)
+        cached = self._meta_get(cache_key)
+        if cached is not None and isinstance(cached.get("tags"), list):
+            return list(cached["tags"])
+
+        tags: List[str] = []
+        seen = set()
+
+        def _append_tag(raw_item: Any) -> None:
+            val = (
+                str(raw_item.get("name") or raw_item.get("tag") or raw_item.get("title") or "").strip()
+                if isinstance(raw_item, dict)
+                else str(raw_item or "").strip()
+            )
+            if val and val not in seen:
+                seen.add(val)
+                tags.append(val)
+
+        try:
+            client = self.get_api_client()
+            resp = client.req_api("/hot_tags")
+            raw = getattr(resp, "res_data", None)
+            if isinstance(raw, list):
+                for item in raw:
+                    _append_tag(item)
+            elif isinstance(raw, dict):
+                raw_list = raw.get("list") or raw.get("tags") or raw.get("data") or []
+                if isinstance(raw_list, list):
+                    for item in raw_list:
+                        _append_tag(item)
+        except Exception as exc:
+            logger.warning("获取 /hot_tags 失败，将回退分类标签区块: %s", exc)
+
+        if not tags:
+            try:
+                meta = self.get_categories_meta()
+                for block in meta.get("blocks") or []:
+                    for item in block.get("tags") or block.get("content") or []:
+                        _append_tag(item)
+                        if len(tags) >= 24:
+                            break
+                    if len(tags) >= 24:
+                        break
+            except Exception:
+                pass
+
+        if tags:
+            self._meta_set(cache_key, {"tags": tags}, ttl=600.0)
+        return list(tags)
 
     def _fetch_virtual_paged(
         self,
@@ -742,13 +1281,15 @@ class JMProtocolAdapter:
                 raise ValueError(f"不支持的排行类型: {ranking_type}")
             return _format_page_albums(res)
 
-        return self._fetch_virtual_paged(
+        res = self._fetch_virtual_paged(
             ("ranking", ranking_type, cat, sub_cat or "", "html" if is_html else "api"),
             page,
             page_size,
             is_html,
             _fetch,
         )
+        self._hydrate_album_list_tags(res.get("albums") or [])
+        return res
 
     def get_category_filter(
         self,
@@ -790,13 +1331,15 @@ class JMProtocolAdapter:
             )
             return _format_page_albums(res)
 
-        return self._fetch_virtual_paged(
+        res = self._fetch_virtual_paged(
             ("filter", t, cat, order_by, sub_cat or "", "html" if is_html else "api"),
             page,
             page_size,
             is_html,
             _fetch,
         )
+        self._hydrate_album_list_tags(res.get("albums") or [])
+        return res
 
     # ---------- 搜索 ----------
 
@@ -843,13 +1386,15 @@ class JMProtocolAdapter:
             )
             return _format_page_albums(res)
 
-        return self._fetch_virtual_paged(
+        res = self._fetch_virtual_paged(
             ("search", query, search_type, order_by, time_range, cat, sub_cat or "", "html" if is_html else "api"),
             page,
             page_size,
             is_html,
             _fetch,
         )
+        self._hydrate_album_list_tags(res.get("albums") or [])
+        return res
 
     # ---------- 漫画详情 / 章节 / 评论 ----------
 
@@ -873,31 +1418,29 @@ class JMProtocolAdapter:
             from jmcomic import MissingAlbumPhotoException
 
             raise MissingAlbumPhotoException(f"不存在车号 {album_id}", {"error_jmid": str(album_id)})
-        related = _normalize_raw_album_list(getattr(album, "related_list", None))
-        return self._meta_set(
-            cache_key,
-            {
-                "album_id": str(album.album_id),
-                "title": album.name,
-                "authors": album.authors,
-                "tags": album.tags,
-                "actors": album.actors,
-                "works": album.works,
-                "description": clean_html_text(album.description),
-                "page_count": album.page_count,
-                "views": album.views,
-                "likes": album.likes,
-                "comment_count": album.comment_count,
-                "pub_date": album.pub_date,
-                "update_date": album.update_date,
-                "episodes": episodes,
-                "related": related,
-                "cover_url": _cover_proxy_url(str(album.album_id)),
-                "is_favorite": bool(getattr(album, "is_favorite", False)),
-                "liked": bool(getattr(album, "liked", False)),
-            },
-            ttl=180.0,
-        )
+        related = self._hydrate_album_list_tags(_normalize_raw_album_list(getattr(album, "related_list", None)))
+        detail_payload = {
+            "album_id": str(album.album_id),
+            "title": album.name,
+            "authors": album.authors,
+            "tags": album.tags,
+            "actors": album.actors,
+            "works": album.works,
+            "description": clean_html_text(album.description),
+            "page_count": album.page_count,
+            "views": album.views,
+            "likes": album.likes,
+            "comment_count": album.comment_count,
+            "pub_date": album.pub_date,
+            "update_date": album.update_date,
+            "episodes": episodes,
+            "related": related,
+            "cover_url": _cover_proxy_url(str(album.album_id)),
+            "is_favorite": bool(getattr(album, "is_favorite", False)),
+            "liked": bool(getattr(album, "liked", False)),
+        }
+        self._cache_album_meta_items([detail_payload], force_save_empty=True)
+        return self._meta_set(cache_key, detail_payload, ttl=180.0)
 
     def fetch_nonempty_photo_detail(
         self,
@@ -1309,6 +1852,290 @@ class JMProtocolAdapter:
 
         self._run_with_auth_retry(_do)
         self._invalidate_album_cache(album_id)
+
+    @staticmethod
+    def _prepare_folder_op_payload(
+        op_type: str,
+        *,
+        item_field: str,
+        folder_id: Optional[str] = None,
+        folder_name: Optional[str] = None,
+        item_id: Optional[str] = None,
+    ) -> tuple[str, Dict[str, Any]]:
+        """校验并构造云端收藏夹管理请求载荷（增/改/删/移）。"""
+        op = str(op_type or "").strip().lower()
+        if op == "rename":
+            op = "edit"
+        if op not in ("add", "edit", "del", "move"):
+            raise ValueError("收藏夹操作类型仅支持 add / edit / del / move")
+
+        fid = str(folder_id).strip() if folder_id is not None else ""
+        fname = str(folder_name).strip() if folder_name is not None else ""
+        tid = str(item_id).strip() if item_id is not None else ""
+
+        if op in ("add", "edit") and not fname:
+            raise ValueError("收藏夹名称不能为空")
+        if op in ("edit", "del") and (not fid or fid == "0"):
+            raise ValueError("请选择有效的自定义收藏夹")
+        if op == "move":
+            if not tid:
+                raise ValueError("目标作品 ID 不能为空")
+            if not fid:
+                fid = "0"
+
+        payload: Dict[str, Any] = {"type": op}
+        if fid:
+            payload["folder_id"] = fid
+        if fname:
+            payload["folder_name"] = fname
+        if tid:
+            payload[item_field] = tid
+        return op, payload
+
+    @staticmethod
+    def _extract_and_check_folder_result(resp: Any, fallback_msg: str) -> Dict[str, Any]:
+        data = getattr(resp, "res_data", None)
+        if isinstance(data, dict):
+            status = str(data.get("status") or "").strip().lower()
+            if status and status != "ok":
+                msg = str(data.get("msg") or "").strip()
+                raise RuntimeError(msg or fallback_msg)
+            return data
+        return {"status": "ok"}
+
+    def _ensure_album_favorited(self, client, aid: str) -> bool:
+        """确保本子处于已云端收藏状态；返回调用前是否已收藏。"""
+        was_fav: Optional[bool] = None
+        try:
+            detail_resp = client.req_api("/album", params={"id": aid})
+            detail_data = getattr(detail_resp, "res_data", None)
+            if isinstance(detail_data, dict) and isinstance(detail_data.get("is_favorite"), bool):
+                was_fav = detail_data["is_favorite"]
+        except Exception:
+            was_fav = None
+
+        if was_fav is True:
+            return True
+
+        resp = client.req_api("/favorite", get=False, data={"aid": aid})
+        data = self._extract_and_check_folder_result(resp, "漫画收藏操作失败")
+        if str(data.get("type") or "").strip().lower() == "remove":
+            # 移动端 /favorite 为 Toggle 接口；若误触取消收藏则立即补回
+            resp2 = client.req_api("/favorite", get=False, data={"aid": aid})
+            self._extract_and_check_folder_result(resp2, "漫画收藏操作失败")
+            return True
+        return False
+
+    def manage_favorite_folder(
+        self,
+        op_type: str,
+        folder_id: Optional[str] = None,
+        folder_name: Optional[str] = None,
+        album_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """管理云端漫画收藏夹（add/edit/del/move）。"""
+        self._require_auth_client()
+        op, payload = self._prepare_folder_op_payload(
+            op_type,
+            item_field="aid",
+            folder_id=folder_id,
+            folder_name=folder_name,
+            item_id=album_id,
+        )
+        aid = payload.get("aid", "")
+
+        def _do(c):
+            if op == "move" and aid:
+                self._ensure_album_favorited(c, aid)
+            resp = c.req_api("/favorite_folder", get=False, data=payload)
+            return self._extract_and_check_folder_result(resp, "漫画收藏夹操作失败")
+
+        res = self._run_api_with_auth_retry(_do)
+        if aid:
+            self._invalidate_album_cache(aid)
+        return res
+
+    def _get_api_auth_client(self, force_login: bool = False):
+        """确保拿到带登录态的 JmApiClient（即便当前主会话采用 html 通道）。"""
+        with self._lock:
+            if not force_login and self._user_impl == "api" and self._user_client is not None:
+                return self._user_client
+            if not force_login and getattr(self, "_api_user_client", None) is not None:
+                return self._api_user_client
+            if not force_login and self._user_client is not None and hasattr(self._user_client, "req_api"):
+                return self._user_client
+            if not self._username or not self._password_enc:
+                if self._user_client is None:
+                    raise PermissionError("未登录，请先登录 JM 账号")
+                raise PermissionError("当前登录会话缺少密码凭据，请重新登录后使用 APP 通道能力")
+            opt = self._build_option(impl="api")
+            api_client = opt.new_jm_client()
+            api_client.login(self._username, decrypt_secret(self._password_enc))
+            self._api_user_client = api_client
+            return api_client
+
+    def _run_api_with_auth_retry(self, fn: Callable[[Any], Any]):
+        client = self._get_api_auth_client()
+        try:
+            return fn(client)
+        except Exception as exc:
+            if self._is_auth_exc(exc):
+                if getattr(self, "_user_impl", "api") == "api":
+                    if self.refresh_session():
+                        return fn(self._get_api_auth_client())
+                elif getattr(self, "_username", "") and getattr(self, "_password_enc", ""):
+                    return fn(self._get_api_auth_client(force_login=True))
+            raise
+
+    def _invalidate_favorite_tags_cache(self) -> None:
+        self._meta_invalidate(("favorite_tags", getattr(self, "_username", "") or ""))
+
+    def get_favorite_tags(self) -> List[Dict[str, str]]:
+        """获取当前登录账号的云端收藏标签列表。"""
+        self._require_auth_client()
+        cache_key = ("favorite_tags", getattr(self, "_username", "") or "")
+        cached = self._meta_get(cache_key)
+        if cached is not None and isinstance(cached.get("tags"), list):
+            return list(cached["tags"])
+
+        resp = self._run_api_with_auth_retry(lambda c: c.req_api("/tags_favorite"))
+        data = getattr(resp, "res_data", None)
+        if not isinstance(data, dict):
+            data = {}
+        raw_list = data.get("list")
+        tags: List[Dict[str, str]] = []
+        seen = set()
+        if isinstance(raw_list, list):
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                tag = str(item.get("tag") or "").strip()
+                if not tag or tag in seen:
+                    continue
+                seen.add(tag)
+                tags.append(
+                    {
+                        "tag": tag,
+                        "updated_at": str(item.get("updated_at") or "").strip(),
+                    }
+                )
+        self._meta_set(cache_key, {"tags": tags}, ttl=60.0)
+        return list(tags)
+
+    def _update_favorite_tags(self, op_type: str, tags: List[str]) -> List[Dict[str, str]]:
+        self._require_auth_client()
+        cleaned: List[str] = []
+        seen = set()
+        for raw in tags:
+            val = str(raw or "").strip()
+            if val and val not in seen:
+                seen.add(val)
+                cleaned.append(val)
+        if not cleaned:
+            raise ValueError("标签不能为空")
+
+        def _do(c):
+            resp = c.req_api(
+                "/tags_favorite_update",
+                get=False,
+                data={"type": op_type, "tags": ",".join(cleaned)},
+            )
+            data = getattr(resp, "res_data", None)
+            if isinstance(data, dict):
+                status = str(data.get("status") or "").strip().lower()
+                if status != "ok":
+                    msg = str(data.get("msg") or "").strip()
+                    raise RuntimeError(msg or "更新云端收藏标签失败")
+            return resp
+
+        self._run_api_with_auth_retry(_do)
+        self._invalidate_favorite_tags_cache()
+        return self.get_favorite_tags()
+
+    def add_favorite_tags(self, tags: List[str]) -> List[Dict[str, str]]:
+        return self._update_favorite_tags("add", tags)
+
+    def remove_favorite_tags(self, tags: List[str]) -> List[Dict[str, str]]:
+        return self._update_favorite_tags("remove", tags)
+
+    # ---------- 云端连载追踪 ----------
+
+    @staticmethod
+    def _parse_bool_flag(raw: Any) -> bool:
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, (int, float)):
+            return raw != 0
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("true", "1", "yes")
+        if isinstance(raw, dict):
+            for k in ("tracking", "is_tracking", "sertracking", "status", "result"):
+                if k in raw:
+                    return JMProtocolAdapter._parse_bool_flag(raw[k])
+        return False
+
+    def get_cloud_tracking_status(self, album_id: str) -> Dict[str, Any]:
+        """查询指定本子在 JM 云端账号的连载追踪状态。"""
+        self._require_auth_client()
+        aid = str(album_id).strip()
+
+        def _do(c):
+            resp = c.req_api("/album_sertracking", params={"id": aid})
+            try:
+                raw = resp.res_data
+            except Exception:
+                raw = getattr(resp, "decoded_data", "")
+            return self._parse_bool_flag(raw)
+
+        is_tracking = self._run_api_with_auth_retry(_do)
+        return {"album_id": aid, "is_tracking": bool(is_tracking)}
+
+    def toggle_cloud_tracking(self, album_id: str) -> Dict[str, Any]:
+        """切换指定本子的 JM 云端连载追踪状态。"""
+        self._require_auth_client()
+        aid = str(album_id).strip()
+        if not aid:
+            raise ValueError("album_id 不能为空")
+        self._run_api_with_auth_retry(
+            lambda c: c.req_api("/album_sertracking", get=False, data={"id": aid})
+        )
+        uname = getattr(self, "_username", "") or ""
+        self._meta_invalidate(("cloud_tracking_list", uname, 1))
+        return self.get_cloud_tracking_status(aid)
+
+    def get_cloud_tracking_list(self, page: int = 1) -> Dict[str, Any]:
+        """获取 JM 官方账号云端连载追踪列表。"""
+        self._require_auth_client()
+        p = max(1, int(page))
+
+        def _do(c):
+            resp = c.req_api("/album_tracking", get=False, data={"page": str(p)})
+            return getattr(resp, "res_data", None)
+
+        raw = self._run_api_with_auth_retry(_do)
+        data = raw if isinstance(raw, dict) else {}
+        total = _safe_int(data.get("totalCnt") or data.get("total"), 0)
+        items: List[Dict[str, Any]] = []
+        for node in data.get("item") or []:
+            if not isinstance(node, dict):
+                continue
+            aid = str(node.get("id") or node.get("album_id") or "").strip()
+            if not aid:
+                continue
+            items.append(
+                {
+                    "album_id": aid,
+                    "title": clean_html_text(node.get("name") or node.get("title") or ""),
+                    "cover_url": _cover_proxy_url(aid),
+                    "update_at": str(node.get("update_at") or "").strip(),
+                }
+            )
+        return {
+            "items": items,
+            "total": max(total, len(items)),
+            "has_total": total > 0,
+            "page": p,
+        }
 
     def get_daily_info(self) -> Dict[str, Any]:
         client = self._require_auth_client()

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { api, ApiError } from './api/client';
 import { useAppStore } from './stores/useAppStore';
+import { syncPreferencesOnBoot } from './utils/tagSync';
 import { LiquidLayout } from './components/liquid/LiquidLayout';
 import { LiquidGlass } from './components/liquid/LiquidGlass';
 import { PinLockScreen } from './components/liquid/PinLockScreen';
@@ -15,6 +16,12 @@ import { DownloadsPage } from './features/downloads/DownloadsPage';
 import { FavoritesPage } from './features/favorites/FavoritesPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { ReaderPage } from './features/reader/ReaderPage';
+import { NovelsPage } from './features/novel/NovelsPage';
+import { NovelDetailPage } from './features/novel/NovelDetailPage';
+import { NovelReaderPage } from './features/novel/NovelReaderPage';
+import { CreatorsPage } from './features/creator/CreatorsPage';
+import { CreatorAuthorPage } from './features/creator/CreatorAuthorPage';
+import { CreatorWorkDetailPage } from './features/creator/CreatorWorkDetailPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -94,6 +101,8 @@ function AppShell() {
   useEffect(() => {
     if (health?.pin_enabled && !localStorage.getItem('jm_panel_token')) {
       setPinRequired(true);
+    } else if (health) {
+      void syncPreferencesOnBoot();
     }
   }, [health, setPinRequired]);
 
@@ -102,6 +111,7 @@ function AppShell() {
       <PinLockScreen
         onUnlocked={() => {
           queryClient.invalidateQueries();
+          void syncPreferencesOnBoot();
         }}
       />
     );
@@ -118,8 +128,14 @@ function AppShell() {
           <Route path="/album/:id" element={<AlbumDetailPage />} />
           <Route path="/downloads" element={<DownloadsPage />} />
           <Route path="/favorites" element={<FavoritesPage />} />
+          <Route path="/novels" element={<NovelsPage />} />
+          <Route path="/novel/:id" element={<NovelDetailPage />} />
+          <Route path="/creators" element={<CreatorsPage />} />
+          <Route path="/creator/:id" element={<CreatorAuthorPage />} />
+          <Route path="/creator-work/:id" element={<CreatorWorkDetailPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
+        <Route path="/novel/:id/chapter/:ncid" element={<NovelReaderPage />} />
         <Route path="/read/:source/:albumId/:photoId" element={<ReaderPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

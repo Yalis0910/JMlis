@@ -69,10 +69,16 @@ export interface CommentItem {
   replies: CommentReply[];
 }
 
+export interface CategoryBlock {
+  title?: string;
+  content?: unknown[];
+  tags?: string[];
+}
+
 export interface CategoriesMeta {
   categories: Array<Record<string, unknown>>;
-  blocks: Array<{ title?: string; content?: unknown[] }>;
-  sub_categories?: Record<string, { slug: string; name: string }[]>;
+  blocks: CategoryBlock[];
+  sub_categories?: Record<string, { cid?: string; slug: string; name: string }[]>;
 }
 
 export interface DailyDayCell {
@@ -208,6 +214,152 @@ export interface UserStatus {
   profile: Record<string, unknown>;
 }
 
+export interface FavoriteTagItem {
+  tag: string;
+  updated_at: string;
+}
+
+export interface CloudTrackingItem {
+  album_id: string;
+  title: string;
+  cover_url: string;
+  update_at: string;
+}
+
+export interface CloudTrackingPage {
+  items: CloudTrackingItem[];
+  total: number;
+  page: number;
+}
+
+export interface NovelSummary {
+  id: string;
+  name: string;
+  author: string;
+  cover_url: string;
+  raw_image?: string;
+  liked?: boolean;
+  is_favorite?: boolean | null;
+  update_at?: string;
+  likes?: string;
+  last_chapter_index?: string;
+  last_chapter_title?: string;
+}
+
+export interface NovelChapterMeta {
+  ncid: string;
+  title: string;
+  sort: string;
+  created_at?: string;
+  status?: string;
+  on_at?: string;
+  buy_nc?: string;
+  is_need_buy_nc?: boolean;
+  is_need_login?: boolean;
+  is_new?: boolean;
+  purchased?: boolean;
+}
+
+export interface NovelDetail {
+  id: string;
+  series_id?: string;
+  name: string;
+  cover_url: string;
+  addtime?: string;
+  description: string;
+  total_views: string;
+  likes: string;
+  is_end: boolean;
+  serial_status?: string;
+  author: string;
+  tags: string[];
+  liked: boolean;
+  is_favorite: boolean | null;
+  chapters: NovelChapterMeta[];
+  related: NovelSummary[];
+  comments: CommentItem[];
+}
+
+export interface NovelChapterContent {
+  ncid: string;
+  nid: string;
+  name: string;
+  title: string;
+  content_text: string;
+  paragraphs: string[];
+  last_chapter_title?: string;
+  total_favorites?: string;
+  total_views?: string;
+  total_likes?: string;
+  addtime?: string;
+  adddt?: string;
+  liked?: boolean;
+  is_favorite?: boolean | null;
+  related: NovelSummary[];
+}
+
+export interface NovelFavoritesPage {
+  novels: NovelSummary[];
+  folders: Array<{ folder_id: string; name: string }>;
+  count: number;
+  total: number;
+  page: number;
+}
+
+export interface CreatorAuthorMeta {
+  id: string;
+  name: string;
+  avatar_url: string;
+  background_url: string;
+  update_date?: string;
+}
+
+export interface CreatorWorkMeta {
+  id: string;
+  name: string;
+  cover_url: string;
+  platform_name?: string;
+  work_date?: string;
+  author_name?: string;
+  author_id?: string;
+}
+
+export interface CreatorSponsor {
+  platform_url: string;
+  platform_name: string;
+}
+
+export interface CreatorAuthorWorksPage {
+  creator_id: string;
+  work_title: string;
+  author_name: string;
+  work_date: string;
+  avatar_url: string;
+  background_url: string;
+  sponsors: CreatorSponsor[];
+  works: CreatorWorkMeta[];
+  filters: Record<string, unknown>;
+  error?: string;
+}
+
+export interface CreatorWorkDetail {
+  id: string;
+  name: string;
+  total_page: number;
+  images: Array<{ page: number; raw_url: string; proxy_url: string }>;
+  content: string;
+  addtime?: string;
+  adddt?: string;
+}
+
+export interface SyncPreferencesData {
+  blocked_tags: string[];
+  updated_at: number;
+  blocked_tags_updated_at?: number;
+  local_favorite_tags: string[];
+  local_favorite_tags_updated_at: number;
+}
+
 const TOKEN_KEY = 'jm_panel_token';
 
 export function getPanelToken(): string {
@@ -311,6 +463,7 @@ export const api = {
       `/discovery/latest?page=${page}`
     ),
   getCategoriesMeta: () => request<CategoriesMeta>('/discovery/categories'),
+  getHotTags: () => request<{ tags: string[]; total?: number }>('/discovery/hot-tags'),
   getWeekMeta: () => request<{ categories: { id: string; title: string; time?: string }[]; types: { id: string; title: string }[] }>('/discovery/week'),
   getWeekFilter: (categoryId: string, typeId = 'manga') => request<{ albums: AlbumSummary[]; total: number }>(`/discovery/week/filter?category_id=${encodeURIComponent(categoryId)}&type_id=${encodeURIComponent(typeId)}`),
   getRanking: (type: 'day' | 'week' | 'month' | 'all' | 'likes' | 'latest', page = 1, category = '0') => request<PageResult>(`/discovery/ranking/${type}?page=${page}&category=${encodeURIComponent(category)}`),
@@ -354,8 +507,37 @@ export const api = {
   addFavorite: (albumId: string, folderId = '0') =>
     request(`/user/favorites/${albumId}`, { method: 'POST', body: JSON.stringify({ folder_id: folderId }) }),
   removeFavorite: (albumId: string) => request(`/user/favorites/${albumId}`, { method: 'DELETE' }),
+  manageFavoriteFolder: (payload: {
+    type: 'add' | 'edit' | 'del' | 'move';
+    folder_id?: string;
+    folder_name?: string;
+    album_id?: string;
+  }) =>
+    request<{ status?: string; msg?: string }>('/user/favorites/folder', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getFavoriteTags: () =>
+    request<{ tags: FavoriteTagItem[]; total: number }>('/user/favorite-tags'),
+  addFavoriteTags: (tags: string[]) =>
+    request<{ tags: FavoriteTagItem[]; total: number }>('/user/favorite-tags', {
+      method: 'POST',
+      body: JSON.stringify({ tags }),
+    }),
+  removeFavoriteTags: (tags: string[]) =>
+    request<{ tags: FavoriteTagItem[]; total: number }>('/user/favorite-tags', {
+      method: 'DELETE',
+      body: JSON.stringify({ tags }),
+    }),
   getDailyInfo: () => request<DailyCheckinInfo>('/user/daily'),
   dailyCheckin: () => request<{ code: number; msg: string; already_checked_in: boolean }>('/user/checkin', { method: 'POST' }),
+  getCloudTrackingList: (page = 1) => request<CloudTrackingPage>(`/user/tracking?page=${page}`),
+  getCloudTrackingStatus: (albumId: string) =>
+    request<{ album_id: string; is_tracking: boolean }>(`/user/tracking/${encodeURIComponent(albumId)}`),
+  toggleCloudTracking: (albumId: string) =>
+    request<{ album_id: string; is_tracking: boolean }>(`/user/tracking/${encodeURIComponent(albumId)}`, {
+      method: 'POST',
+    }),
 
   listDownloads: () => request<DownloadTask[]>('/download/tasks'),
   createDownload: (
@@ -470,12 +652,125 @@ export const api = {
     const q = qs.toString();
     return request<TrackedComic>(`/sync/tracked/${encodeURIComponent(albumId)}/ack${q ? `?${q}` : ''}`, { method: 'POST' });
   },
+  importCloudTracked: () =>
+    request<{ imported: number; total_cloud: number; items: TrackedComic[] }>('/sync/tracked/import-cloud', {
+      method: 'POST',
+    }),
+
+  getNovelList: (order = 'mr', page = 1) =>
+    request<{ novels: NovelSummary[]; total: number; page: number; order: string }>(
+      `/novel/list?order=${encodeURIComponent(order)}&page=${page}`
+    ),
+  searchNovels: (q: string, page = 1) =>
+    request<{ novels: NovelSummary[]; total: number; page: number }>(
+      `/novel/search?q=${encodeURIComponent(q)}&page=${page}`
+    ),
+  getNovelDetail: (novelId: string) =>
+    request<NovelDetail>(`/novel/${encodeURIComponent(novelId)}`),
+  getNovelChapter: (chapterId: string, lang = '0') =>
+    request<NovelChapterContent>(
+      `/novel/chapter/${encodeURIComponent(chapterId)}?lang=${encodeURIComponent(lang)}`
+    ),
+  toggleNovelLike: (novelId: string) =>
+    request(`/novel/${encodeURIComponent(novelId)}/like`, { method: 'POST' }),
+  toggleNovelFavorite: (novelId: string, folderId?: string) =>
+    request(`/novel/${encodeURIComponent(novelId)}/favorite`, {
+      method: 'POST',
+      ...(folderId !== undefined ? { body: JSON.stringify({ folder_id: folderId }) } : {}),
+    }),
+  getNovelFavorites: (page = 1, folderId = '', order = 'mr') => {
+    const qs = new URLSearchParams({ page: String(page), order });
+    if (folderId) qs.set('folder_id', folderId);
+    return request<NovelFavoritesPage>(`/novel/favorites?${qs.toString()}`);
+  },
+  manageNovelFavoriteFolder: (payload: {
+    type: 'add' | 'edit' | 'del' | 'move';
+    folder_id?: string;
+    folder_name?: string;
+    novel_id?: string;
+  }) =>
+    request('/novel/favorites/folder', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getNovelComments: (novelId: string, page = 1, chapterId?: string) => {
+    const qs = new URLSearchParams({ page: String(page) });
+    if (chapterId) qs.set('chapter_id', chapterId);
+    return request<{ comments: CommentItem[]; total: number; page: number }>(
+      `/novel/${encodeURIComponent(novelId)}/comments?${qs.toString()}`
+    );
+  },
+  postNovelComment: (novelId: string, comment: string, commentId?: string, chapterId?: string) =>
+    request(`/novel/${encodeURIComponent(novelId)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ comment, comment_id: commentId, chapter_id: chapterId }),
+    }),
+
+  getCreatorAuthors: (page = 1, q = '') => {
+    const qs = new URLSearchParams({ page: String(page) });
+    if (q) qs.set('q', q);
+    return request<{ authors: CreatorAuthorMeta[]; total: number; page: number }>(
+      `/creator/authors?${qs.toString()}`
+    );
+  },
+  getCreatorWorks: (params: { page?: number; q?: string; lang?: string; source?: string } = {}) => {
+    const qs = new URLSearchParams({ page: String(params.page ?? 1) });
+    if (params.q) qs.set('q', params.q);
+    if (params.lang) qs.set('lang', params.lang);
+    if (params.source) qs.set('source', params.source);
+    return request<{ works: CreatorWorkMeta[]; total: number; page: number; filters: Record<string, unknown> }>(
+      `/creator/works?${qs.toString()}`
+    );
+  },
+  getCreatorAuthorWorks: (creatorId: string, params: { page?: number; lang?: string; source?: string } = {}) => {
+    const qs = new URLSearchParams({ page: String(params.page ?? 1) });
+    if (params.lang) qs.set('lang', params.lang);
+    if (params.source) qs.set('source', params.source);
+    return request<CreatorAuthorWorksPage>(
+      `/creator/author/${encodeURIComponent(creatorId)}?${qs.toString()}`
+    );
+  },
+  getCreatorWorkInfo: (workId: string) =>
+    request<{ work_id: string; work_date: string; author_name: string; work_title: string; related_works: CreatorWorkMeta[] }>(
+      `/creator/work/${encodeURIComponent(workId)}/info`
+    ),
+  getCreatorWorkDetail: (workId: string) =>
+    request<CreatorWorkDetail>(`/creator/work/${encodeURIComponent(workId)}`),
 
   getNetworkInfo: () =>
     request<{ port: number; urls: string[]; pin_enabled: boolean; pairing_uri: string }>('/system/network-info'),
-  getPreferences: () => request<{ blocked_tags: string[]; updated_at: number }>('/sync/preferences'),
-  updatePreferences: (payload: { blocked_tags: string[]; updated_at?: number; merge?: boolean }) =>
-    request<{ blocked_tags: string[]; updated_at: number }>('/sync/preferences', {
+  fetchAlbumTagsBatch: (
+    albumIds: string[],
+    options?: {
+      fetchMissing?: boolean;
+      htmlHint?: Record<string, unknown>;
+    }
+  ) =>
+    request<{
+      tags_map: Record<string, string[]>;
+      attempted_ids?: string[];
+      truncated?: boolean;
+      cached: number;
+      fetched: number;
+      circuit_open: boolean;
+    }>('/albums/tags', {
+      method: 'POST',
+      body: JSON.stringify({
+        album_ids: albumIds,
+        fetch_missing: options?.fetchMissing ?? true,
+        html_hint: options?.htmlHint ?? null,
+      }),
+    }),
+  getPreferences: () => request<SyncPreferencesData>('/sync/preferences'),
+  updatePreferences: (payload: {
+    blocked_tags?: string[];
+    updated_at?: number;
+    blocked_tags_updated_at?: number;
+    local_favorite_tags?: string[];
+    local_favorite_tags_updated_at?: number;
+    merge?: boolean;
+  }) =>
+    request<SyncPreferencesData>('/sync/preferences', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),

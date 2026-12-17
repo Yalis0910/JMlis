@@ -52,9 +52,13 @@ interface AppStore {
   downloadNotifications: boolean;
   setDownloadNotifications: (v: boolean) => void;
   blockedTags: string[];
-  setBlockedTags: (tags: string[]) => void;
+  blockedTagsUpdatedAt: number;
+  enrichBlockedTags: boolean;
+  setEnrichBlockedTags: (v: boolean) => void;
+  setBlockedTags: (tags: string[], updatedAt?: number) => void;
   addBlockedTag: (tag: string) => void;
   removeBlockedTag: (tag: string) => void;
+  clearBlockedTags: () => void;
 
   recentSearches: string[];
   addRecentSearch: (q: string) => void;
@@ -62,8 +66,14 @@ interface AppStore {
   clearRecentSearches: () => void;
 
   quickTags: string[];
+  quickTagsUpdatedAt: number;
+  setQuickTags: (tags: string[], updatedAt?: number) => void;
   addQuickTag: (tag: string) => void;
   removeQuickTag: (tag: string) => void;
+  favoriteTagsPanelOpen: boolean;
+  setFavoriteTagsPanelOpen: (open: boolean) => void;
+  favContentType: 'comic' | 'novel';
+  setFavContentType: (type: 'comic' | 'novel') => void;
 
   pinRequired: boolean;
   setPinRequired: (v: boolean) => void;
@@ -115,7 +125,10 @@ export const useAppStore = create<AppStore>()(
       downloadNotifications: false,
       setDownloadNotifications: (downloadNotifications) => set({ downloadNotifications }),
       blockedTags: [],
-      setBlockedTags: (tags) => {
+      blockedTagsUpdatedAt: 0,
+      enrichBlockedTags: true,
+      setEnrichBlockedTags: (enrichBlockedTags) => set({ enrichBlockedTags }),
+      setBlockedTags: (tags, updatedAt) => {
         const seen = new Set<string>();
         const cleaned: string[] = [];
         for (const t of tags) {
@@ -125,15 +138,32 @@ export const useAppStore = create<AppStore>()(
             cleaned.push(v);
           }
         }
-        set({ blockedTags: cleaned });
+        set({
+          blockedTags: cleaned,
+          blockedTagsUpdatedAt: updatedAt ?? Date.now(),
+        });
       },
       addBlockedTag: (tag) => {
         const clean = tag.trim();
         if (!clean) return;
         const exists = get().blockedTags.some((t) => t.toLowerCase() === clean.toLowerCase());
-        if (!exists) set({ blockedTags: [...get().blockedTags, clean] });
+        if (!exists) {
+          set({
+            blockedTags: [...get().blockedTags, clean],
+            blockedTagsUpdatedAt: Date.now(),
+          });
+        }
       },
-      removeBlockedTag: (tag) => set({ blockedTags: get().blockedTags.filter((t) => t !== tag) }),
+      removeBlockedTag: (tag) =>
+        set({
+          blockedTags: get().blockedTags.filter((t) => t !== tag),
+          blockedTagsUpdatedAt: Date.now(),
+        }),
+      clearBlockedTags: () =>
+        set({
+          blockedTags: [],
+          blockedTagsUpdatedAt: Date.now(),
+        }),
 
       recentSearches: [],
       addRecentSearch: (q) => {
@@ -146,12 +176,43 @@ export const useAppStore = create<AppStore>()(
       clearRecentSearches: () => set({ recentSearches: [] }),
 
       quickTags: ['同人', '单行本', '全彩', '无修正', '中文', '短篇', '韩漫'],
+      quickTagsUpdatedAt: 0,
+      setQuickTags: (tags, updatedAt) => {
+        const seen = new Set<string>();
+        const cleaned: string[] = [];
+        for (const t of tags) {
+          const v = t.trim();
+          if (v && !seen.has(v.toLowerCase())) {
+            seen.add(v.toLowerCase());
+            cleaned.push(v);
+          }
+        }
+        set({
+          quickTags: cleaned,
+          quickTagsUpdatedAt: updatedAt ?? Date.now(),
+        });
+      },
       addQuickTag: (tag) => {
         const clean = tag.trim();
-        if (!clean || get().quickTags.includes(clean)) return;
-        set({ quickTags: [...get().quickTags, clean] });
+        if (!clean) return;
+        const exists = get().quickTags.some((t) => t.toLowerCase() === clean.toLowerCase());
+        if (exists) return;
+        set({
+          quickTags: [...get().quickTags, clean],
+          quickTagsUpdatedAt: Date.now(),
+        });
       },
-      removeQuickTag: (tag) => set({ quickTags: get().quickTags.filter((t) => t !== tag) }),
+      removeQuickTag: (tag) => {
+        const clean = tag.trim().toLowerCase();
+        set({
+          quickTags: get().quickTags.filter((t) => t.trim().toLowerCase() !== clean),
+          quickTagsUpdatedAt: Date.now(),
+        });
+      },
+      favoriteTagsPanelOpen: true,
+      setFavoriteTagsPanelOpen: (favoriteTagsPanelOpen) => set({ favoriteTagsPanelOpen }),
+      favContentType: 'comic',
+      setFavContentType: (favContentType) => set({ favContentType }),
 
       pinRequired: false,
       setPinRequired: (pinRequired) => set({ pinRequired }),
@@ -185,8 +246,13 @@ export const useAppStore = create<AppStore>()(
         autoScrollSpeed: state.autoScrollSpeed,
         downloadNotifications: state.downloadNotifications,
         blockedTags: state.blockedTags,
+        blockedTagsUpdatedAt: state.blockedTagsUpdatedAt,
+        enrichBlockedTags: state.enrichBlockedTags,
         recentSearches: state.recentSearches,
         quickTags: state.quickTags,
+        quickTagsUpdatedAt: state.quickTagsUpdatedAt,
+        favoriteTagsPanelOpen: state.favoriteTagsPanelOpen,
+        favContentType: state.favContentType,
       }),
     }
   )

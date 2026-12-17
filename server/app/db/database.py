@@ -125,6 +125,16 @@ CREATE TABLE IF NOT EXISTS sync_preferences (
     value_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS album_meta_cache (
+    album_id TEXT PRIMARY KEY,
+    authors_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    category TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_album_meta_updated ON album_meta_cache(updated_at DESC);
 """
 
 

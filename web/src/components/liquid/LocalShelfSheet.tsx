@@ -56,6 +56,7 @@ export const LocalShelfSheet: React.FC<LocalShelfSheetProps> = ({
       showToast(vars.inShelf ? t('album.toastShelfRemoved') : t('album.toastShelfAdded'), 'success');
       queryClient.invalidateQueries({ queryKey: ['albumShelves', albumId] });
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
+      queryClient.invalidateQueries({ queryKey: ['shelfItems'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
   });
@@ -76,6 +77,7 @@ export const LocalShelfSheet: React.FC<LocalShelfSheetProps> = ({
       setNewShelfName('');
       showToast(t('album.toastShelfCreated', { name: created.name }), 'success');
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
+      queryClient.invalidateQueries({ queryKey: ['shelfItems'] });
       queryClient.invalidateQueries({ queryKey: ['albumShelves', albumId] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),

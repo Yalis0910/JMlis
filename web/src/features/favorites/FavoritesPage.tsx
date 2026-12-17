@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BellRing, BookOpen, Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, HardDrive, LogOut, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react';
+import { BellRing, BookOpen, Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, FolderInput, HardDrive, LogOut, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 import { api, getPanelToken, type BookmarkItem, type LocalComic } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
+import { NovelCard } from '../../components/liquid/NovelCard';
 import {
   BottomSheet,
   ConfirmSheet,
@@ -32,13 +33,29 @@ export function FavoritesPage() {
   const queryClient = useQueryClient();
   const { t, td } = useI18n();
   const { gridClass } = useComicGrid();
-  const { showToast } = useAppStore();
+  const { showToast, favContentType, setFavContentType } = useAppStore();
 
   const activeTab = (params.get('tab') as 'fav' | 'shelves' | 'tracked' | 'bookmarks' | 'history') || 'fav';
   const shelfSubTab = (params.get('sub') as 'items' | 'downloaded') || 'items';
   const [folderId, setFolderId] = useState('0');
   const [orderBy, setOrderBy] = useState('mr');
   const [page, setPage] = useState(1);
+  const [novelFolderId, setNovelFolderId] = useState('');
+  const [novelOrder, setNovelOrder] = useState('mr');
+  const [novelPage, setNovelPage] = useState(1);
+  const [cloudTrackingPage, setCloudTrackingPage] = useState(1);
+  const [togglingTrackId, setTogglingTrackId] = useState<string | null>(null);
+  const [folderManagerOpen, setFolderManagerOpen] = useState(false);
+  const [manageFolderType, setManageFolderType] = useState<'comic' | 'novel'>('comic');
+  const [newCloudFolderName, setNewCloudFolderName] = useState('');
+  const [editingCloudFolderId, setEditingCloudFolderId] = useState<string | null>(null);
+  const [editingCloudFolderName, setEditingCloudFolderName] = useState('');
+  const [moveCloudTarget, setMoveCloudTarget] = useState<{
+    kind: 'comic' | 'novel';
+    id: string;
+    title: string;
+  } | null>(null);
+  const [shelfTypeFilter, setShelfTypeFilter] = useState<'all' | 'comic' | 'novel'>('all');
   const [dailyOpen, setDailyOpen] = useState(false);
   const [selectedShelfId, setSelectedShelfId] = useState<string>('');
   const [newShelfName, setNewShelfName] = useState('');
@@ -60,6 +77,7 @@ export function FavoritesPage() {
   const [selectedLibIds, setSelectedLibIds] = useState<string[]>([]);
   const [confirmAction, setConfirmAction] = useState<
     | { type: 'deleteShelf'; shelfId: string; name: string }
+    | { type: 'deleteCloudFolder'; kind: 'comic' | 'novel'; folderId: string; name: string }
     | { type: 'clearHistory' }
     | { type: 'deleteLocal'; albumId: string; title: string }
     | { type: 'batchDeleteLocal'; ids: string[] }
@@ -77,9 +95,58 @@ export function FavoritesPage() {
   });
 
   const { data: favData, isLoading: favLoading, error: favError } = useQuery({
-    queryKey: ['favorites', page, folderId, orderBy],
+    queryKey: ['favorites', page, folderId, orderBy, status?.username || ''],
     queryFn: () => api.getFavorites(page, folderId, orderBy),
-    enabled: !!status?.is_logged_in && activeTab === 'fav',
+    enabled: !!status?.is_logged_in && activeTab === 'fav' && (favContentType === 'comic' || folderManagerOpen),
+  });
+
+  const { data: novelFavData, isLoading: novelFavLoading, error: novelFavError } = useQuery({
+    queryKey: ['novelFavorites', novelPage, novelFolderId, novelOrder, status?.username || ''],
+    queryFn: () => api.getNovelFavorites(novelPage, novelFolderId, novelOrder),
+    enabled: !!status?.is_logged_in && activeTab === 'fav' && (favContentType === 'novel' || folderManagerOpen),
+  });
+
+  const comicFolderMutation = useMutation({
+    mutationFn: api.manageFavoriteFolder,
+    onSuccess: (_, vars) => {
+      showToast(
+        vars.type === 'move' ? t('fav.toastMovedToFolder') : t('fav.toastCloudFolderDone'),
+        'success'
+      );
+      if (vars.type === 'add') setNewCloudFolderName('');
+      if (vars.type === 'edit') {
+        setEditingCloudFolderId(null);
+        setEditingCloudFolderName('');
+      }
+      if (vars.type === 'move') setMoveCloudTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['favorites'] });
+      queryClient.invalidateQueries({ queryKey: ['favoritesFolders'] });
+      if (vars.album_id) {
+        queryClient.invalidateQueries({ queryKey: ['album', vars.album_id] });
+      }
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
+  const novelFolderMutation = useMutation({
+    mutationFn: api.manageNovelFavoriteFolder,
+    onSuccess: (_, vars) => {
+      showToast(
+        vars.type === 'move' ? t('fav.toastMovedToFolder') : t('novel.toastFolderDone'),
+        'success'
+      );
+      if (vars.type === 'add') setNewCloudFolderName('');
+      if (vars.type === 'edit') {
+        setEditingCloudFolderId(null);
+        setEditingCloudFolderName('');
+      }
+      if (vars.type === 'move') setMoveCloudTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['novelFavorites'] });
+      if (vars.novel_id) {
+        queryClient.invalidateQueries({ queryKey: ['novelDetail', vars.novel_id] });
+      }
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
   });
 
   const { data: history = [] } = useQuery({
@@ -282,6 +349,34 @@ export function FavoritesPage() {
     onError: (err: Error) => showToast(err.message, 'error'),
   });
 
+  const { data: cloudTrackingData, isLoading: cloudTrackingLoading, error: cloudTrackingError } = useQuery({
+    queryKey: ['cloudTrackingList', cloudTrackingPage, status?.username || ''],
+    queryFn: () => api.getCloudTrackingList(cloudTrackingPage),
+    enabled: Boolean(status?.is_logged_in && activeTab === 'tracked'),
+    staleTime: 60_000,
+  });
+
+  const toggleCloudTrackMutation = useMutation({
+    mutationFn: (albumId: string) => api.toggleCloudTracking(albumId),
+    onMutate: (albumId) => setTogglingTrackId(albumId),
+    onSuccess: (_, albumId) => {
+      queryClient.invalidateQueries({ queryKey: ['cloudTrackingList'] });
+      queryClient.invalidateQueries({ queryKey: ['cloudTracking', albumId] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+    onSettled: () => setTogglingTrackId(null),
+  });
+
+  const syncCloudTrackedMutation = useMutation({
+    mutationFn: api.importCloudTracked,
+    onSuccess: (res) => {
+      showToast(t('fav.toastCloudSynced', { count: res.imported }), 'success');
+      queryClient.invalidateQueries({ queryKey: ['tracked'] });
+      queryClient.invalidateQueries({ queryKey: ['cloudTrackingList'] });
+    },
+    onError: (err: Error) => showToast(err.message, 'error'),
+  });
+
   const saveBookmarkNoteMutation = useMutation({
     mutationFn: async () => {
       if (!editingBookmark) return;
@@ -309,7 +404,9 @@ export function FavoritesPage() {
   const batchDownloadShelfMutation = useMutation({
     mutationFn: () =>
       api.createBatchDownload(
-        shelfItems.map((it) => ({ album_id: it.album_id, download_type: 'folder' })),
+        shelfItems
+          .filter((it) => !String(it.album_id).startsWith('novel:'))
+          .map((it) => ({ album_id: it.album_id, download_type: 'folder' })),
         'folder'
       ),
     onSuccess: (tasks) => {
@@ -351,6 +448,7 @@ export function FavoritesPage() {
       showToast(t('fav.toastLoginSuccess'), 'success');
       queryClient.invalidateQueries({ queryKey: ['userStatus'] });
       queryClient.invalidateQueries({ queryKey: ['favorites'] });
+      queryClient.invalidateQueries({ queryKey: ['favoriteTags'] });
     },
     onError: (err: Error) => showToast(err.message, 'error'),
   });
@@ -358,8 +456,19 @@ export function FavoritesPage() {
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
+      setFolderId('0');
+      setPage(1);
+      setNovelFolderId('');
+      setNovelPage(1);
+      setCloudTrackingPage(1);
       showToast(t('fav.toastLoggedOut'));
       queryClient.invalidateQueries({ queryKey: ['userStatus'] });
+      queryClient.removeQueries({ queryKey: ['favoriteTags'] });
+      queryClient.removeQueries({ queryKey: ['favorites'] });
+      queryClient.removeQueries({ queryKey: ['favoritesFolders'] });
+      queryClient.removeQueries({ queryKey: ['novelFavorites'] });
+      queryClient.removeQueries({ queryKey: ['cloudTrackingList'] });
+      queryClient.removeQueries({ queryKey: ['cloudTracking'] });
     },
   });
 
@@ -392,10 +501,41 @@ export function FavoritesPage() {
     window.open(`/api/v2/user/favorites/export${qs}`, '_blank');
   };
 
-  const folderOptions = [
-    { value: '0', label: t('fav.allFolders') },
-    ...(favData?.folders || []).map((f) => ({ value: f.folder_id, label: td(f.name) })),
-  ];
+  const comicFolders = favData?.folders || [];
+  const novelFolders = novelFavData?.folders || [];
+
+  const renderCloudFolderRow = (opts: {
+    defaultLabel: string;
+    activeFolderId: string;
+    defaultValue: string;
+    folders: Array<{ folder_id: string; name: string }>;
+    onSelect: (id: string) => void;
+  }) => (
+    <SoftTagRow>
+      <SoftTag
+        label={opts.defaultLabel}
+        active={opts.activeFolderId === opts.defaultValue}
+        onClick={() => opts.onSelect(opts.defaultValue)}
+      />
+      {opts.folders.map((f) => (
+        <SoftTag
+          key={f.folder_id}
+          label={td(f.name)}
+          active={opts.activeFolderId === f.folder_id}
+          onClick={() => opts.onSelect(f.folder_id)}
+        />
+      ))}
+    </SoftTagRow>
+  );
+  const comicShelfItemsCount = useMemo(
+    () => shelfItems.filter((it) => !String(it.album_id).startsWith('novel:')).length,
+    [shelfItems]
+  );
+  const filteredShelfItems = useMemo(() => {
+    if (shelfTypeFilter === 'all') return shelfItems;
+    if (shelfTypeFilter === 'novel') return shelfItems.filter((it) => String(it.album_id).startsWith('novel:'));
+    return shelfItems.filter((it) => !String(it.album_id).startsWith('novel:'));
+  }, [shelfItems, shelfTypeFilter]);
 
   const expPct = Number(status?.profile?.exp_percent ?? 0);
 
@@ -559,50 +699,172 @@ export function FavoritesPage() {
 
           <LiquidGlassDock
             rows={[
-              <SoftTagRow key="fav-folders">
-                {folderOptions.map((opt) => (
-                  <SoftTag
-                    key={opt.value}
-                    label={opt.label}
-                    active={folderId === opt.value}
-                    onClick={() => {
-                      setFolderId(opt.value);
+              <div key="fav-top-row" className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  {favContentType === 'comic'
+                    ? renderCloudFolderRow({
+                        defaultLabel: t('fav.allFolders'),
+                        activeFolderId: folderId,
+                        defaultValue: '0',
+                        folders: comicFolders,
+                        onSelect: (id) => {
+                          setFolderId(id);
+                          setPage(1);
+                        },
+                      })
+                    : renderCloudFolderRow({
+                        defaultLabel: t('novel.folderDefault'),
+                        activeFolderId: novelFolderId,
+                        defaultValue: '',
+                        folders: novelFolders,
+                        onSelect: (id) => {
+                          setNovelFolderId(id);
+                          setNovelPage(1);
+                        },
+                      })}
+                </div>
+                <SegmentedControl<'comic' | 'novel'>
+                  value={favContentType}
+                  onChange={(nextType) => setFavContentType(nextType)}
+                  options={[
+                    { value: 'comic', label: t('fav.contentComic') },
+                    { value: 'novel', label: t('fav.contentNovel') },
+                  ]}
+                />
+              </div>,
+              <div key="fav-bottom-row" className="flex flex-wrap items-center justify-between gap-3">
+                {favContentType === 'comic' ? (
+                  <SlidingRail
+                    value={orderBy}
+                    onChange={(v) => {
+                      setOrderBy(v);
                       setPage(1);
                     }}
+                    options={[
+                      { value: 'mr', label: t('fav.orderFavTime') },
+                      { value: 'mp', label: t('fav.orderUpdateTime') },
+                    ]}
                   />
-                ))}
-              </SoftTagRow>,
-              <SlidingRail
-                key="fav-order"
-                value={orderBy}
-                onChange={(v) => {
-                  setOrderBy(v);
-                  setPage(1);
-                }}
-                options={[
-                  { value: 'mr', label: t('fav.orderFavTime') },
-                  { value: 'mp', label: t('fav.orderUpdateTime') },
-                ]}
-              />,
+                ) : (
+                  <SlidingRail
+                    value={novelOrder}
+                    onChange={(v) => {
+                      setNovelOrder(v);
+                      setNovelPage(1);
+                    }}
+                    options={[
+                      { value: 'mr', label: t('novel.order.mr') },
+                      { value: 'mv', label: t('novel.order.mv') },
+                      { value: 'tf', label: t('novel.order.tf') },
+                    ]}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManageFolderType(favContentType);
+                    setEditingCloudFolderId(null);
+                    setEditingCloudFolderName('');
+                    setNewCloudFolderName('');
+                    setFolderManagerOpen(true);
+                  }}
+                  className="min-h-[32px] px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer liquid-tactile"
+                  style={{
+                    backgroundColor: 'var(--liquid-solid)',
+                    border: '1px solid var(--liquid-separator)',
+                    color: 'var(--liquid-ink)',
+                  }}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--liquid-accent)' }} />
+                  {t('fav.manageFolders')}
+                </button>
+              </div>,
             ]}
           />
 
-          {favLoading ? (
+          {favContentType === 'comic' ? (
+            favLoading ? (
+              <SkeletonCardGrid count={10} />
+            ) : favError ? (
+              <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
+                {t('common.loadFailed', { msg: (favError as Error).message })}
+              </div>
+            ) : (
+              <>
+                <div className={gridClass}>
+                  {(favData?.albums || []).map((a) => (
+                    <div key={a.album_id} className="relative group/cloud">
+                      <ComicCard album={a} />
+                      {(favData?.folders || []).length > 0 && (
+                        <button
+                          type="button"
+                          title={t('fav.moveToCloudFolderBtn')}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setMoveCloudTarget({ kind: 'comic', id: a.album_id, title: td(a.title) || `JM${a.album_id}` });
+                          }}
+                          className="absolute bottom-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-85 sm:opacity-0 sm:group-hover/cloud:opacity-100 transition-opacity cursor-pointer"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {favData && favData.page_count > 1 && (
+                  <PaginationBar page={page} pageCount={favData.page_count} onPageChange={setPage} />
+                )}
+              </>
+            )
+          ) : novelFavLoading ? (
             <SkeletonCardGrid count={10} />
-          ) : favError ? (
+          ) : novelFavError ? (
             <div className="liquid-solid-card p-8 text-center text-[14px]" style={{ color: 'var(--liquid-danger)' }}>
-              {t('common.loadFailed', { msg: (favError as Error).message })}
+              {t('common.loadFailed', { msg: (novelFavError as Error).message })}
             </div>
           ) : (
             <>
-              <div className={gridClass}>
-                {(favData?.albums || []).map((a) => (
-                  <ComicCard key={a.album_id} album={a} />
-                ))}
-              </div>
-              {favData && favData.page_count > 1 && (
-                <PaginationBar page={page} pageCount={favData.page_count} onPageChange={setPage} />
+              {(novelFavData?.novels || []).length === 0 ? (
+                <div className="liquid-solid-card p-10 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('novel.emptyFav')}
+                </div>
+              ) : (
+                <div className={gridClass}>
+                  {(novelFavData?.novels || []).map((n) => (
+                    <div key={n.id} className="relative group/cloud">
+                      <NovelCard novel={n} />
+                      {novelFolders.length > 0 && (
+                        <button
+                          type="button"
+                          title={t('fav.moveToCloudFolderBtn')}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setMoveCloudTarget({ kind: 'novel', id: n.id, title: td(n.name) });
+                          }}
+                          className="absolute bottom-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-85 sm:opacity-0 sm:group-hover/cloud:opacity-100 transition-opacity cursor-pointer"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
+              {(() => {
+                const list = novelFavData?.novels || [];
+                const total = novelFavData?.total ?? 0;
+                const hasNext = list.length >= 16 || (list.length > 0 && total > novelPage * list.length);
+                if (novelPage <= 1 && !hasNext) return null;
+                return (
+                  <PaginationBar
+                    page={novelPage}
+                    hasNext={hasNext}
+                    onPageChange={setNovelPage}
+                  />
+                );
+              })()}
             </>
           )}
         </>
@@ -731,59 +993,99 @@ export function FavoritesPage() {
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          disabled={batchDownloadShelfMutation.isPending}
-                          onClick={() => batchDownloadShelfMutation.mutate()}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
-                          style={{
-                            backgroundColor: 'var(--liquid-solid)',
-                            border: '1px solid var(--liquid-separator)',
-                            color: 'var(--liquid-accent)',
-                          }}
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          {batchDownloadShelfMutation.isPending
-                            ? t('fav.queueing')
-                            : t('fav.batchDownloadShelf', { count: shelfItems.length })}
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <SegmentedControl<'all' | 'comic' | 'novel'>
+                          value={shelfTypeFilter}
+                          onChange={setShelfTypeFilter}
+                          options={[
+                            { value: 'all', label: t('fav.shelfTypeAll') },
+                            { value: 'comic', label: t('fav.contentComic') },
+                            { value: 'novel', label: t('fav.contentNovel') },
+                          ]}
+                        />
+                        {comicShelfItemsCount > 0 && (
+                          <button
+                            type="button"
+                            disabled={batchDownloadShelfMutation.isPending}
+                            onClick={() => batchDownloadShelfMutation.mutate()}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer liquid-tactile"
+                            style={{
+                              backgroundColor: 'var(--liquid-solid)',
+                              border: '1px solid var(--liquid-separator)',
+                              color: 'var(--liquid-accent)',
+                            }}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {batchDownloadShelfMutation.isPending
+                              ? t('fav.queueing')
+                              : t('fav.batchDownloadShelf', { count: comicShelfItemsCount })}
+                          </button>
+                        )}
                       </div>
-                      <div className={gridClass}>
-                        {shelfItems.map((item) => (
-                          <div key={item.album_id} className="relative group/shelf">
-                            <ComicCard
-                              badge={downloadedIds.has(String(item.album_id)) ? t('fav.downloadedBadge') : undefined}
-                              album={{
-                                album_id: item.album_id,
-                                title: item.title,
-                                author: item.author,
-                                tags: item.tags,
-                                cover_url: item.cover_url || `/api/v2/media/cover/${item.album_id}`,
-                              }}
-                            />
-                            <button
-                              type="button"
-                              title={t('fav.removeFromShelf')}
-                              onClick={async (e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                try {
-                                  await api.removeShelfItem(activeShelfId, item.album_id);
-                                  queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
-                                  queryClient.invalidateQueries({ queryKey: ['shelves'] });
-                                  showToast(t('album.toastShelfRemoved'));
-                                } catch (err) {
-                                  showToast((err as Error).message || t('fav.toastRemoveFailed'), 'error');
-                                }
-                              }}
-                              className="absolute bottom-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-85 sm:opacity-0 sm:group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+                      {filteredShelfItems.length === 0 ? (
+                        <div className="liquid-solid-card p-10 text-center text-[13.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                          {t('fav.emptyShelfItems')}
+                        </div>
+                      ) : (
+                        <div className={gridClass}>
+                          {filteredShelfItems.map((item) => {
+                            const isNovel = String(item.album_id).startsWith('novel:');
+                            const novelId = isNovel ? String(item.album_id).slice('novel:'.length) : '';
+                            const resolvedNovelCover =
+                              isNovel && item.cover_url
+                                ? item.cover_url.startsWith('http://') || item.cover_url.startsWith('https://')
+                                  ? `/api/v2/media/asset?url=${encodeURIComponent(item.cover_url)}`
+                                  : item.cover_url
+                                : '';
+                            return (
+                              <div key={item.album_id} className="relative group/shelf">
+                                {isNovel ? (
+                                  <NovelCard
+                                    badge={t('novel.localBadge')}
+                                    novel={{
+                                      id: novelId,
+                                      name: item.title,
+                                      author: item.author,
+                                      cover_url: resolvedNovelCover,
+                                    }}
+                                  />
+                                ) : (
+                                  <ComicCard
+                                    badge={downloadedIds.has(String(item.album_id)) ? t('fav.downloadedBadge') : undefined}
+                                    album={{
+                                      album_id: item.album_id,
+                                      title: item.title,
+                                      author: item.author,
+                                      tags: item.tags,
+                                      cover_url: item.cover_url || `/api/v2/media/cover/${item.album_id}`,
+                                    }}
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  title={t('fav.removeFromShelf')}
+                                  onClick={async (e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    try {
+                                      await api.removeShelfItem(activeShelfId, item.album_id);
+                                      queryClient.invalidateQueries({ queryKey: ['shelfItems', activeShelfId] });
+                                      queryClient.invalidateQueries({ queryKey: ['shelves'] });
+                                      queryClient.invalidateQueries({ queryKey: ['albumShelves', item.album_id] });
+                                      showToast(t('album.toastShelfRemoved'));
+                                    } catch (err) {
+                                      showToast((err as Error).message || t('fav.toastRemoveFailed'), 'error');
+                                    }
+                                  }}
+                                  className="absolute bottom-2.5 right-2.5 z-20 w-7 h-7 rounded-full flex items-center justify-center text-white bg-black/55 opacity-85 sm:opacity-0 sm:group-hover/shelf:opacity-100 transition-opacity cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -1051,20 +1353,37 @@ export function FavoritesPage() {
 
       {activeTab === 'tracked' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
               {t('fav.trackedSummary', { count: tracked.length })}
             </span>
-            <button
-              type="button"
-              disabled={tracked.length === 0 || checkTrackedMutation.isPending}
-              onClick={() => checkTrackedMutation.mutate()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
-              style={{ backgroundColor: 'var(--liquid-scene)' }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkTrackedMutation.isPending ? 'animate-spin' : ''}`} />
-              {checkTrackedMutation.isPending ? t('fav.checkingUpdates') : t('fav.checkAllUpdates')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {status?.is_logged_in && (
+                <button
+                  type="button"
+                  disabled={syncCloudTrackedMutation.isPending}
+                  onClick={() => syncCloudTrackedMutation.mutate()}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold cursor-pointer disabled:opacity-50 liquid-tactile"
+                  style={{
+                    backgroundColor: 'var(--liquid-focus-soft)',
+                    color: 'var(--liquid-accent)',
+                  }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncCloudTrackedMutation.isPending ? 'animate-spin' : ''}`} />
+                  {syncCloudTrackedMutation.isPending ? t('fav.syncingCloudTracked') : t('fav.syncCloudTracked')}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={tracked.length === 0 || checkTrackedMutation.isPending}
+                onClick={() => checkTrackedMutation.mutate()}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                style={{ backgroundColor: 'var(--liquid-scene)' }}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkTrackedMutation.isPending ? 'animate-spin' : ''}`} />
+                {checkTrackedMutation.isPending ? t('fav.checkingUpdates') : t('fav.checkAllUpdates')}
+              </button>
+            </div>
           </div>
 
           {tracked.length === 0 ? (
@@ -1167,6 +1486,82 @@ export function FavoritesPage() {
                   </div>
                 );
               })}
+            </InsetGroup>
+          )}
+
+          {status?.is_logged_in && (
+            <InsetGroup title={t('fav.cloudTrackedTitle', { count: cloudTrackingData?.total || cloudTrackingData?.items.length || 0 })}>
+              {cloudTrackingLoading ? (
+                <div className="px-5 py-6 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('common.loading')}
+                </div>
+              ) : cloudTrackingError ? (
+                <div className="px-5 py-6 text-center text-[13px]" style={{ color: 'var(--liquid-danger)' }}>
+                  {t('common.loadFailed', { msg: (cloudTrackingError as Error).message })}
+                </div>
+              ) : (cloudTrackingData?.items || []).length === 0 ? (
+                <div className="px-5 py-6 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('fav.cloudTrackedEmpty')}
+                </div>
+              ) : (
+                (cloudTrackingData?.items || []).map((item, idx, arr) => (
+                  <div
+                    key={item.album_id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => navigate(`/album/${item.album_id}`)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigate(`/album/${item.album_id}`);
+                      }
+                    }}
+                    className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
+                      idx < arr.length - 1 ? 'liquid-hairline-b' : ''
+                    }`}
+                  >
+                    <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
+                      <CoverImage src={item.cover_url || `/api/v2/media/cover/${item.album_id}`} alt={td(item.title)} allowPreview={false} />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-[14.5px] font-semibold truncate">
+                        {item.title ? td(item.title) : `JM${item.album_id}`}
+                      </div>
+                      <div className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
+                        JM{item.album_id}{item.update_at ? ` · ${item.update_at}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      title={t('fav.untrack')}
+                      disabled={togglingTrackId === item.album_id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCloudTrackMutation.mutate(item.album_id);
+                      }}
+                      className="p-2 cursor-pointer opacity-65 hover:opacity-100 disabled:opacity-40"
+                      style={{ color: 'var(--liquid-danger)' }}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+              {(() => {
+                const items = cloudTrackingData?.items || [];
+                const total = cloudTrackingData?.total ?? 0;
+                const hasNext = items.length > 0 && total > cloudTrackingPage * items.length;
+                if (cloudTrackingPage <= 1 && !hasNext) return null;
+                return (
+                  <div className="px-4 py-3 border-t" style={{ borderColor: 'var(--liquid-separator)' }}>
+                    <PaginationBar
+                      page={cloudTrackingPage}
+                      hasNext={hasNext}
+                      onPageChange={setCloudTrackingPage}
+                    />
+                  </div>
+                );
+              })()}
             </InsetGroup>
           )}
         </div>
@@ -1464,6 +1859,242 @@ export function FavoritesPage() {
         ) : null}
       </BottomSheet>
 
+      {/* 统一管理云端收藏夹 Sheet */}
+      <BottomSheet
+        open={folderManagerOpen}
+        onClose={() => {
+          setFolderManagerOpen(false);
+          setEditingCloudFolderId(null);
+        }}
+        title={t('fav.cloudFolderManagerTitle')}
+      >
+        {(() => {
+          const isComic = manageFolderType === 'comic';
+          const list = isComic ? comicFolders : novelFolders;
+          const busy = comicFolderMutation.isPending || novelFolderMutation.isPending;
+          const loading = isComic ? favLoading : novelFavLoading;
+          return (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <SegmentedControl<'comic' | 'novel'>
+                  value={manageFolderType}
+                  onChange={(next) => {
+                    setManageFolderType(next);
+                    setEditingCloudFolderId(null);
+                    setEditingCloudFolderName('');
+                  }}
+                  options={[
+                    { value: 'comic', label: t('fav.contentComic') },
+                    { value: 'novel', label: t('fav.contentNovel') },
+                  ]}
+                />
+                <span className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
+                  {list.length}
+                </span>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = newCloudFolderName.trim();
+                  if (!clean) return;
+                  if (isComic) {
+                    comicFolderMutation.mutate({ type: 'add', folder_id: '0', folder_name: clean });
+                  } else {
+                    novelFolderMutation.mutate({ type: 'add', folder_name: clean });
+                  }
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={newCloudFolderName}
+                  onChange={(e) => setNewCloudFolderName(e.target.value)}
+                  placeholder={t('fav.folderNewPlaceholder')}
+                  className="flex-1 min-h-[40px] rounded-full px-3.5 py-1.5 text-[13.5px] outline-none liquid-focus-ring"
+                  style={{ backgroundColor: 'var(--liquid-fill-soft)', border: '1px solid var(--liquid-separator)' }}
+                />
+                <button
+                  type="submit"
+                  disabled={!newCloudFolderName.trim() || busy}
+                  className="min-h-[40px] px-4 py-1.5 rounded-full text-[13px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 liquid-tactile"
+                  style={{ backgroundColor: 'var(--liquid-scene)' }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {t('fav.folderAdd')}
+                </button>
+              </form>
+
+              {loading && list.length === 0 ? (
+                <div className="py-8 text-center text-[13px]" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('common.loading')}
+                </div>
+              ) : list.length === 0 ? (
+                <div
+                  className="rounded-[18px] py-8 px-4 text-center text-[13px]"
+                  style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-muted)' }}
+                >
+                  {t('fav.noCustomCloudFolders')}
+                </div>
+              ) : (
+                <InsetGroup>
+                  {list.map((f, idx) => {
+                    const isEditing = editingCloudFolderId === f.folder_id;
+                    return (
+                      <div
+                        key={f.folder_id}
+                        className="px-4 py-3 flex items-center justify-between gap-2.5"
+                        style={{
+                          borderBottom: idx < list.length - 1 ? '1px solid var(--liquid-separator)' : undefined,
+                        }}
+                      >
+                        {isEditing ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const clean = editingCloudFolderName.trim();
+                              if (!clean) return;
+                              if (isComic) {
+                                comicFolderMutation.mutate({
+                                  type: 'edit',
+                                  folder_id: f.folder_id,
+                                  folder_name: clean,
+                                });
+                              } else {
+                                novelFolderMutation.mutate({
+                                  type: 'edit',
+                                  folder_id: f.folder_id,
+                                  folder_name: clean,
+                                });
+                              }
+                            }}
+                            className="flex-1 flex items-center gap-2"
+                          >
+                            <input
+                              type="text"
+                              value={editingCloudFolderName}
+                              onChange={(e) => setEditingCloudFolderName(e.target.value)}
+                              placeholder={t('fav.renameFolderPlaceholder')}
+                              autoFocus
+                              className="flex-1 min-h-[36px] rounded-full px-3 py-1 text-[13.5px] outline-none liquid-focus-ring"
+                              style={{ backgroundColor: 'var(--liquid-solid)', border: '1px solid var(--liquid-separator)' }}
+                            />
+                            <button
+                              type="submit"
+                              disabled={!editingCloudFolderName.trim() || busy}
+                              className="w-8 h-8 rounded-full inline-flex items-center justify-center text-white cursor-pointer disabled:opacity-50 liquid-tactile"
+                              style={{ backgroundColor: 'var(--liquid-scene)' }}
+                              title={t('fav.saveNewName')}
+                            >
+                              <Check className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCloudFolderId(null);
+                                setEditingCloudFolderName('');
+                              }}
+                              className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
+                              style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-muted)' }}
+                              title={t('common.cancel')}
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[14px] font-medium truncate">{td(f.name)}</div>
+                              <div className="text-[11.5px] truncate" style={{ color: 'var(--liquid-muted)' }}>
+                                {t('album.folderIdSub', { id: f.folder_id })}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                title={t('fav.renameFolder')}
+                                onClick={() => {
+                                  setEditingCloudFolderId(f.folder_id);
+                                  setEditingCloudFolderName(f.name);
+                                }}
+                                className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer liquid-tactile"
+                                style={{ backgroundColor: 'var(--liquid-fill-soft)', color: 'var(--liquid-accent)' }}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title={t('fav.deleteFolder')}
+                                onClick={() =>
+                                  setConfirmAction({
+                                    type: 'deleteCloudFolder',
+                                    kind: manageFolderType,
+                                    folderId: f.folder_id,
+                                    name: f.name,
+                                  })
+                                }
+                                className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer liquid-tactile"
+                                style={{ backgroundColor: 'rgba(197, 61, 67, 0.1)', color: 'var(--liquid-danger)' }}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </InsetGroup>
+              )}
+            </div>
+          );
+        })()}
+      </BottomSheet>
+
+      {/* 云端作品移动到指定收藏夹 Sheet */}
+      <BottomSheet
+        open={!!moveCloudTarget}
+        onClose={() => setMoveCloudTarget(null)}
+        title={t('fav.moveToCloudFolderTitle', { title: moveCloudTarget?.title || '' })}
+      >
+        {moveCloudTarget && (
+          <InsetGroup>
+            <InsetRow
+              label={moveCloudTarget.kind === 'comic' ? t('album.defaultFolder') : t('novel.folderDefault')}
+              icon={<FolderHeart className="w-4 h-4" />}
+              isLast={
+                moveCloudTarget.kind === 'comic'
+                  ? (favData?.folders || []).length === 0
+                  : novelFolders.length === 0
+              }
+              onClick={() => {
+                if (moveCloudTarget.kind === 'comic') {
+                  comicFolderMutation.mutate({ type: 'move', folder_id: '0', album_id: moveCloudTarget.id });
+                } else {
+                  novelFolderMutation.mutate({ type: 'move', folder_id: '0', novel_id: moveCloudTarget.id });
+                }
+              }}
+            />
+            {(moveCloudTarget.kind === 'comic' ? favData?.folders || [] : novelFolders).map((f, idx, arr) => (
+              <InsetRow
+                key={f.folder_id}
+                label={td(f.name)}
+                sublabel={t('album.folderIdSub', { id: f.folder_id })}
+                icon={<FolderHeart className="w-4 h-4" />}
+                isLast={idx === arr.length - 1}
+                onClick={() => {
+                  if (moveCloudTarget.kind === 'comic') {
+                    comicFolderMutation.mutate({ type: 'move', folder_id: f.folder_id, album_id: moveCloudTarget.id });
+                  } else {
+                    novelFolderMutation.mutate({ type: 'move', folder_id: f.folder_id, novel_id: moveCloudTarget.id });
+                  }
+                }}
+              />
+            ))}
+          </InsetGroup>
+        )}
+      </BottomSheet>
+
       {/* 重命名本地书单 Sheet */}
       <BottomSheet
         open={!!renameTarget}
@@ -1747,20 +2378,24 @@ export function FavoritesPage() {
         title={
           confirmAction?.type === 'deleteShelf'
             ? t('fav.confirmDeleteShelfTitle')
-            : confirmAction?.type === 'clearHistory'
-              ? t('fav.confirmClearHistoryTitle')
-              : t('fav.confirmDeleteLocalTitle')
+            : confirmAction?.type === 'deleteCloudFolder'
+              ? t('fav.confirmDeleteCloudFolderTitle')
+              : confirmAction?.type === 'clearHistory'
+                ? t('fav.confirmClearHistoryTitle')
+                : t('fav.confirmDeleteLocalTitle')
         }
         message={
           confirmAction?.type === 'deleteShelf'
             ? t('fav.confirmDeleteShelfMsg', { name: confirmAction.name })
-            : confirmAction?.type === 'clearHistory'
-              ? t('fav.confirmClearHistoryMsg')
-              : confirmAction?.type === 'batchDeleteLocal'
-                ? t('fav.confirmBatchDeleteMsg', { count: confirmAction.ids.length })
-                : confirmAction?.type === 'deleteLocal'
-                  ? t('fav.confirmDeleteLocalMsg', { title: td(confirmAction.title) })
-                  : ''
+            : confirmAction?.type === 'deleteCloudFolder'
+              ? t('fav.confirmDeleteCloudFolderMsg', { name: td(confirmAction.name) })
+              : confirmAction?.type === 'clearHistory'
+                ? t('fav.confirmClearHistoryMsg')
+                : confirmAction?.type === 'batchDeleteLocal'
+                  ? t('fav.confirmBatchDeleteMsg', { count: confirmAction.ids.length })
+                  : confirmAction?.type === 'deleteLocal'
+                    ? t('fav.confirmDeleteLocalMsg', { title: td(confirmAction.title) })
+                    : ''
         }
         confirmLabel={t('common.confirmDelete')}
         destructive
@@ -1774,6 +2409,20 @@ export function FavoritesPage() {
               if (selectedShelfId === confirmAction.shelfId) setSelectedShelfId('');
               queryClient.invalidateQueries({ queryKey: ['shelves'] });
               showToast(t('fav.toastShelfDeleted'), 'success');
+            } else if (confirmAction.type === 'deleteCloudFolder') {
+              if (confirmAction.kind === 'comic') {
+                await comicFolderMutation.mutateAsync({ type: 'del', folder_id: confirmAction.folderId });
+                if (folderId === confirmAction.folderId) {
+                  setFolderId('0');
+                  setPage(1);
+                }
+              } else {
+                await novelFolderMutation.mutateAsync({ type: 'del', folder_id: confirmAction.folderId });
+                if (novelFolderId === confirmAction.folderId) {
+                  setNovelFolderId('');
+                  setNovelPage(1);
+                }
+              }
             } else if (confirmAction.type === 'clearHistory') {
               await api.clearHistory();
               queryClient.invalidateQueries({ queryKey: ['history'] });

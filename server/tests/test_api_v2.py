@@ -1660,3 +1660,838 @@ def test_library_from_jmlis_and_history_enrichment(tmp_path: Path):
         assert h_map["imp_deadbeef01"]["from_jmlis"] is None
 
 
+def test_jm_adapter_favorite_tags_and_html_fallback(monkeypatch):
+    from collections import OrderedDict
+    from types import SimpleNamespace
+    import threading
+    from app.core.security import encrypt_secret
+    from app.services.jm_adapter import JMProtocolAdapter
+
+    adapter = JMProtocolAdapter.__new__(JMProtocolAdapter)
+    adapter._lock = threading.RLock()
+    adapter._anon_clients = {}
+    adapter._user_impl = "api"
+    adapter._username = "tag_user"
+    adapter._password_enc = encrypt_secret("secret123")
+    adapter._api_user_client = None
+    adapter._html_user_client = None
+    adapter._meta_cache = OrderedDict()
+    adapter._meta_cache_max = 64
+
+    calls = {"get": 0, "post": [], "refreshed": 0}
+    server_tags = [
+        {"tag": "全彩", "updated_at": "1003 天 前"},
+        {"tag": "無修正", "updated_at": "1001 天 前"},
+    ]
+
+    class FakeApiClient:
+        def req_api(self, path, get=True, data=None):
+            if path == "/tags_favorite":
+                calls["get"] += 1
+                if calls["get"] == 1:
+                    raise RuntimeError("HTTP 401 Unauthorized")
+                return SimpleNamespace(res_data={"list": list(server_tags)})
+            if path == "/tags_favorite_update":
+                calls["post"].append(dict(data or {}))
+                if data["type"] == "add":
+                    for t in str(data["tags"]).split(","):
+                        if not any(x["tag"] == t for x in server_tags):
+                            server_tags.append({"tag": t, "updated_at": "刚刚"})
+                elif data["type"] == "remove":
+                    rem = set(str(data["tags"]).split(","))
+                    server_tags[:] = [x for x in server_tags if x["tag"] not in rem]
+                return SimpleNamespace(res_data={"status": "ok", "msg": "success"})
+            raise AssertionError(f"unexpected path: {path}")
+
+    adapter._user_client = FakeApiClient()
+
+    def fake_refresh():
+        calls["refreshed"] += 1
+        adapter._user_client = FakeApiClient()
+        return True
+
+    monkeypatch.setattr(adapter, "refresh_session", fake_refresh)
+
+    tags = adapter.get_favorite_tags()
+    assert calls["refreshed"] == 1
+    assert [t["tag"] for t in tags] == ["全彩", "無修正"]
+
+    # 命中缓存，不应重复请求上游
+    tags_cached = adapter.get_favorite_tags()
+    assert calls["get"] == 2
+    assert len(tags_cached) == 2
+
+    # 新增与移除应刷新缓存并发送正确参数
+    after_add = adapter.add_favorite_tags(["同人", "全彩"])
+    assert calls["post"][-1] == {"type": "add", "tags": "同人,全彩"}
+    assert any(t["tag"] == "同人" for t in after_add)
+
+    after_rem = adapter.remove_favorite_tags(["無修正"])
+    assert calls["post"][-1] == {"type": "remove", "tags": "無修正"}
+    assert all(t["tag"] != "無修正" for t in after_rem)
+
+    # HTML 主通道应自动通过 _build_option(impl="api") 拉起 API 客户端
+    adapter._user_impl = "html"
+    adapter._user_client = SimpleNamespace()  # 非 API 客户端
+    adapter._api_user_client = None
+    adapter._meta_cache.clear()
+    html_fallback_logins = []
+
+    class FakeOpt:
+        def new_jm_client(self):
+            class _Cli(FakeApiClient):
+                def login(self, u, p):
+                    html_fallback_logins.append((u, p))
+
+            return _Cli()
+
+    monkeypatch.setattr(adapter, "_build_option", lambda impl="api", cookies=None: FakeOpt())
+    tags_via_html = adapter.get_favorite_tags()
+    assert html_fallback_logins == [("tag_user", "secret123")]
+    assert len(tags_via_html) >= 1
+
+
+def test_user_favorite_tags_routes_and_local_tags_sync(tmp_path: Path, monkeypatch):
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    cloud_store = [{"tag": "Arty亞緹", "updated_at": "915 天 前"}]
+
+    def fake_get_fav_tags():
+        return list(cloud_store)
+
+    def fake_add_fav_tags(tags):
+        for t in tags:
+            if not any(x["tag"] == t for x in cloud_store):
+                cloud_store.append({"tag": t, "updated_at": "刚刚"})
+        return list(cloud_store)
+
+    def fake_remove_fav_tags(tags):
+        rem = set(tags)
+        cloud_store[:] = [x for x in cloud_store if x["tag"] not in rem]
+        return list(cloud_store)
+
+    monkeypatch.setattr(jm_adapter, "get_favorite_tags", fake_get_fav_tags)
+    monkeypatch.setattr(jm_adapter, "add_favorite_tags", fake_add_fav_tags)
+    monkeypatch.setattr(jm_adapter, "remove_favorite_tags", fake_remove_fav_tags)
+
+    with TestClient(main_mod.app) as client:
+        r_get = client.get("/api/v2/user/favorite-tags")
+        assert r_get.status_code == 200
+        assert r_get.json()["data"]["total"] == 1
+        assert r_get.json()["data"]["tags"][0]["tag"] == "Arty亞緹"
+
+        r_post = client.post("/api/v2/user/favorite-tags", json={"tags": ["全彩"]})
+        assert r_post.status_code == 200
+        assert [x["tag"] for x in r_post.json()["data"]["tags"]] == ["Arty亞緹", "全彩"]
+
+        r_del_q = client.delete("/api/v2/user/favorite-tags", params={"tag": "Arty亞緹"})
+        assert r_del_q.status_code == 200
+        assert [x["tag"] for x in r_del_q.json()["data"]["tags"]] == ["全彩"]
+
+        # 本地收藏标签同步（不覆盖 blocked_tags，且支持备份与恢复）
+        r_pref1 = client.put("/api/v2/sync/preferences", json={"blocked_tags": ["猎奇"]})
+        assert r_pref1.status_code == 200
+        assert r_pref1.json()["data"]["blocked_tags"] == ["猎奇"]
+
+        r_pref2 = client.put(
+            "/api/v2/sync/preferences",
+            json={"local_favorite_tags": ["同人", "全彩"], "local_favorite_tags_updated_at": 1000},
+        )
+        assert r_pref2.status_code == 200
+        assert r_pref2.json()["data"]["blocked_tags"] == ["猎奇"]
+        assert r_pref2.json()["data"]["local_favorite_tags"] == ["同人", "全彩"]
+
+        r_pref_merge = client.put(
+            "/api/v2/sync/preferences",
+            json={"local_favorite_tags": ["全彩", "短篇"], "merge": True},
+        )
+        assert r_pref_merge.status_code == 200
+        assert r_pref_merge.json()["data"]["local_favorite_tags"] == ["同人", "全彩", "短篇"]
+
+        backup = client.get("/api/v2/sync/backup").json()["data"]
+        assert backup["local_favorite_tags"] == ["同人", "全彩", "短篇"]
+
+        r_restore = client.post(
+            "/api/v2/sync/restore",
+            json={"local_favorite_tags": ["韩漫"]},
+        )
+        assert r_restore.status_code == 200
+        assert r_restore.json()["data"]["imported_local_favorite_tags"] == 1
+        r_after = client.get("/api/v2/sync/preferences").json()["data"]
+        assert r_after["local_favorite_tags"] == ["同人", "全彩", "短篇", "韩漫"]
+
+
+def test_hot_tags_and_dynamic_category_tree(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    fake_api = SimpleNamespace(
+        req_api=lambda path, **kw: (
+            SimpleNamespace(res_data={"list": ["純愛", "全彩", "純愛", "NTR"]})
+            if path == "/hot_tags"
+            else SimpleNamespace(
+                res_data={
+                    "categories": [
+                        {
+                            "id": "1",
+                            "name": "同人",
+                            "slug": "doujin",
+                            "total_albums": "12345",
+                            "sub_categories": [
+                                {"CID": "10", "name": "漢化", "slug": "chinese"},
+                                {"CID": "11", "name": "原創", "slug": "original"},
+                            ],
+                        }
+                    ],
+                    "blocks": [
+                        {"title": "熱門主題", "content": ["巨乳", {"name": "絲襪"}]},
+                    ],
+                }
+            )
+        )
+    )
+    monkeypatch.setattr(jm_adapter, "get_api_client", lambda prefer_auth=True: fake_api)
+
+    with TestClient(main_mod.app) as client:
+        r_hot = client.get("/api/v2/discovery/hot-tags")
+        assert r_hot.status_code == 200
+        assert r_hot.json()["data"]["tags"] == ["純愛", "全彩", "NTR"]
+
+        r_cat = client.get("/api/v2/discovery/categories")
+        assert r_cat.status_code == 200
+        cat_data = r_cat.json()["data"]
+        assert cat_data["categories"][0]["total_albums"] == "12345"
+        assert any(s["slug"] == "original" and s["cid"] == "11" for s in cat_data["sub_categories"]["doujin"])
+        assert cat_data["blocks"][0]["tags"] == ["巨乳", "絲襪"]
+
+    # 验证 /hot_tags 返回空时回退到分类 blocks
+    jm_adapter.reset_clients()
+    fake_api_empty = SimpleNamespace(
+        req_api=lambda path, **kw: (
+            SimpleNamespace(res_data=[])
+            if path == "/hot_tags"
+            else SimpleNamespace(res_data={"categories": [], "blocks": [{"title": "推薦", "content": ["黑絲", "長篇"]}]})
+        )
+    )
+    monkeypatch.setattr(jm_adapter, "get_api_client", lambda prefer_auth=True: fake_api_empty)
+    with TestClient(main_mod.app) as client:
+        r_fallback = client.get("/api/v2/discovery/hot-tags")
+        assert r_fallback.status_code == 200
+        assert r_fallback.json()["data"]["tags"] == ["黑絲", "長篇"]
+
+
+def test_cloud_tracking_endpoints(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    state = {
+        "tracking": {"1064000": True},
+    }
+
+    def fake_req_api(path, get=True, **kw):
+        if path == "/album_sertracking" and get:
+            aid = str(kw["params"]["id"])
+            return SimpleNamespace(res_data=state["tracking"].get(aid, False), decoded_data=str(state["tracking"].get(aid, False)).lower())
+        if path == "/album_sertracking" and not get:
+            aid = str(kw["data"]["id"])
+            state["tracking"][aid] = not state["tracking"].get(aid, False)
+            return SimpleNamespace(res_data={"status": "ok"})
+        if path == "/album_tracking":
+            items = [{"id": aid, "name": f"Book {aid}", "update_at": "1700000000"} for aid, on in state["tracking"].items() if on]
+            return SimpleNamespace(res_data={"totalCnt": str(len(items)), "item": items})
+        raise AssertionError(f"Unexpected path: {path}")
+
+    fake_client = SimpleNamespace(req_api=fake_req_api)
+    monkeypatch.setattr(jm_adapter, "_user_client", fake_client)
+    monkeypatch.setattr(jm_adapter, "_api_user_client", fake_client)
+    monkeypatch.setattr(jm_adapter, "_username", "tester")
+    monkeypatch.setattr(jm_adapter, "_user_impl", "api")
+
+    with TestClient(main_mod.app) as client:
+        r_status = client.get("/api/v2/user/tracking/1064000")
+        assert r_status.status_code == 200
+        assert r_status.json()["data"]["is_tracking"] is True
+
+        r_toggle = client.post("/api/v2/user/tracking/222333")
+        assert r_toggle.status_code == 200
+        assert r_toggle.json()["data"]["is_tracking"] is True
+
+        r_list = client.get("/api/v2/user/tracking")
+        assert r_list.status_code == 200
+        assert {it["album_id"] for it in r_list.json()["data"]["items"]} == {"1064000", "222333"}
+
+        r_import = client.post("/api/v2/sync/tracked/import-cloud")
+        assert r_import.status_code == 200
+        assert r_import.json()["data"]["imported"] == 2
+        assert len(client.get("/api/v2/sync/tracked").json()["data"]) == 2
+
+
+def test_novel_subsystem_and_asset_proxy_ssrf(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    fav_calls = []
+
+    def fake_req_api(path, get=True, **kw):
+        if path == "/novels":
+            return SimpleNamespace(
+                res_data={
+                    "total": 1,
+                    "list": [
+                        {
+                            "id": "8801",
+                            "name": "輕小說測試",
+                            "author": "作者甲",
+                            "image": "https://cdn-msp2.jmapiproxy3.cc/media/novels/8801.jpg",
+                            "likes": "12",
+                            "last_chapter_title": "第一章",
+                        }
+                    ],
+                }
+            )
+        if path == "/search_novels":
+            return SimpleNamespace(
+                res_data={"total": 1, "list": [{"id": "8801", "name": "輕小說測試", "author": "作者甲", "image": "/media/novels/8801.jpg"}]}
+            )
+        if path == "/novel":
+            return SimpleNamespace(
+                res_data={
+                    "id": "8801",
+                    "name": "輕小說測試",
+                    "author": "作者甲",
+                    "images": "https://cdn-msp2.jmapiproxy3.cc/media/novels/8801.jpg",
+                    "description": "<p>簡介&nbsp;測試</p>",
+                    "tags": ["純愛"],
+                    "likes": "12",
+                    "total_views": "100",
+                    "is_end": "0",
+                    "is_favorite": False,
+                    "series": [{"NCID": "9901", "title": "第1章 啟程", "sort": "1"}],
+                    "related_list": [],
+                    "comment_total": [{"CID": "c1", "username": "u1", "content": "好看", "addtime": "2026"}],
+                }
+            )
+        if path == "/novelchapters":
+            return SimpleNamespace(
+                res_data={
+                    "ncid": "9901",
+                    "nid": "8801",
+                    "name": "輕小說測試",
+                    "title": "第1章 啟程",
+                    "content": "<p>第一段。</p><p>第二段。</p>",
+                    "related_list": [],
+                }
+            )
+        if path == "/forum":
+            return SimpleNamespace(res_data={"total": 1, "list": [{"CID": "c1", "username": "u1", "content": "好評", "addtime": "2026"}]})
+        if path in ("/like", "/novel_favorites", "/novel_favorites_folder", "/comment"):
+            if get and path == "/novel_favorites":
+                return SimpleNamespace(
+                    res_data={"count": 1, "total": 1, "list": [{"id": "8801", "name": "輕小說測試"}], "folder_list": [{"FID": "10", "name": "書架A"}]}
+                )
+            if not get and path in ("/novel_favorites", "/novel_favorites_folder"):
+                fav_calls.append((path, kw.get("data")))
+            return SimpleNamespace(res_data={"status": "ok", "type": "add"})
+        raise AssertionError(f"Unexpected path: {path}")
+
+    fake_client = SimpleNamespace(req_api=fake_req_api)
+    monkeypatch.setattr(jm_adapter, "get_api_client", lambda prefer_auth=True: fake_client)
+    monkeypatch.setattr(jm_adapter, "_user_client", fake_client)
+    monkeypatch.setattr(jm_adapter, "_api_user_client", fake_client)
+    monkeypatch.setattr(jm_adapter, "_username", "tester")
+    monkeypatch.setattr(jm_adapter, "_user_impl", "api")
+
+    with TestClient(main_mod.app) as client:
+        r_list = client.get("/api/v2/novel/list")
+        assert r_list.status_code == 200
+        assert r_list.json()["data"]["novels"][0]["cover_url"].startswith("/api/v2/media/asset?url=")
+
+        r_search = client.get("/api/v2/novel/search", params={"q": "測試"})
+        assert r_search.status_code == 200
+        assert len(r_search.json()["data"]["novels"]) == 1
+
+        r_detail = client.get("/api/v2/novel/8801")
+        assert r_detail.status_code == 200
+        assert r_detail.json()["data"]["description"] == "簡介 測試"
+        assert r_detail.json()["data"]["chapters"][0]["ncid"] == "9901"
+
+        r_chap = client.get("/api/v2/novel/chapter/9901", params={"lang": "1"})
+        assert r_chap.status_code == 200
+        assert r_chap.json()["data"]["paragraphs"] == ["第一段。", "第二段。"]
+
+        assert client.post("/api/v2/novel/8801/like").status_code == 200
+        assert client.post("/api/v2/novel/8801/favorite").status_code == 200
+        fav_calls.clear()
+        assert client.post("/api/v2/novel/8801/favorite", json={"folder_id": "10"}).status_code == 200
+        assert fav_calls == [
+            ("/novel_favorites", {"nid": "8801"}),
+            ("/novel_favorites_folder", {"type": "move", "folder_id": "10", "nid": "8801"}),
+        ]
+        fav_calls.clear()
+        assert client.post(
+            "/api/v2/novel/favorites/folder",
+            json={"type": "move", "folder_id": "10", "novel_id": "8801"},
+        ).status_code == 200
+        assert fav_calls == [
+            ("/novel_favorites", {"nid": "8801"}),
+            ("/novel_favorites_folder", {"type": "move", "folder_id": "10", "nid": "8801"}),
+        ]
+        r_favs = client.get("/api/v2/novel/favorites")
+        assert r_favs.status_code == 200
+        assert r_favs.json()["data"]["folders"][0]["folder_id"] == "10"
+        fav_calls.clear()
+        assert client.post("/api/v2/novel/favorites/folder", json={"type": "add", "folder_name": "新夾"}).status_code == 200
+        assert client.post(
+            "/api/v2/novel/favorites/folder",
+            json={"type": "rename", "folder_id": "10", "folder_name": "改名夾"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v2/novel/favorites/folder",
+            json={"type": "del", "folder_id": "10"},
+        ).status_code == 200
+        assert fav_calls == [
+            ("/novel_favorites_folder", {"type": "add", "folder_name": "新夾"}),
+            ("/novel_favorites_folder", {"type": "edit", "folder_id": "10", "folder_name": "改名夾"}),
+            ("/novel_favorites_folder", {"type": "del", "folder_id": "10"}),
+        ]
+        assert client.post(
+            "/api/v2/novel/favorites/folder",
+            json={"type": "invalid", "folder_id": "10"},
+        ).status_code == 400
+        assert client.get("/api/v2/novel/8801/comments").status_code == 200
+        assert client.post("/api/v2/novel/8801/comments", json={"comment": "讚"}).status_code == 200
+
+        # SSRF 防护测试：拒绝本地回环与私网 IP
+        r_ssrf1 = client.get("/api/v2/media/asset", params={"url": "http://127.0.0.1:8800/secret"})
+        assert r_ssrf1.status_code == 400
+        r_ssrf2 = client.get("/api/v2/media/asset", params={"url": "http://169.254.169.254/latest/meta-data"})
+        assert r_ssrf2.status_code == 400
+
+        # 本地书单支持 novel:<id>，且无封面时不伪造漫画 cover URL
+        r_shelf = client.post("/api/v2/sync/shelves", json={"shelf_id": "default_local_fav", "name": "本地收藏"})
+        assert r_shelf.status_code == 200
+        r_add = client.post(
+            "/api/v2/sync/shelves/default_local_fav/items",
+            json={"album_id": "novel:8801", "title": "測試小說", "author": "作者A", "cover_url": "", "tags": ["輕小說"]},
+        )
+        assert r_add.status_code == 200
+        assert r_add.json()["data"]["cover_url"] == ""
+        assert client.get("/api/v2/sync/shelves/by-album/novel:8801").json()["data"] == ["default_local_fav"]
+
+
+def test_creator_subsystem_endpoints(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    def fake_req_api(path, get=True, **kw):
+        if path == "/creator_author":
+            return SimpleNamespace(
+                res_data={
+                    "status": 200,
+                    "data": {
+                        "total": 1,
+                        "content": [
+                            {
+                                "id": "501",
+                                "author_name": "繪師A",
+                                "author_avatar": "https://cdn-msp2.jmapiproxy3.cc/media/avatar/501.jpg",
+                                "background_image": "/media/bg/501.jpg",
+                                "update_date": "2026-12-01",
+                            }
+                        ],
+                    },
+                }
+            )
+        if path == "/creator_work":
+            return SimpleNamespace(
+                res_data={
+                    "status": 200,
+                    "data": {
+                        "total": "1",
+                        "content": [
+                            {
+                                "id": "701",
+                                "name": "原創圖集",
+                                "work_image": "/media/works/701.jpg",
+                                "platform_name": "Fanbox",
+                                "work_date": "2026-12-10",
+                                "author_name": "繪師A",
+                                "author_id": "501",
+                            }
+                        ],
+                        "filters": {"lang": ["jp", "zh"], "source": ["Fanbox"]},
+                    },
+                }
+            )
+        if path == "/creator_author_work":
+            return SimpleNamespace(
+                res_data={
+                    "data": {
+                        "work_title": "繪師A作品",
+                        "author_name": "繪師A",
+                        "work_date": "2026-12-10",
+                        "author_avatar": "/media/avatar/501.jpg",
+                        "background_image": "/media/bg/501.jpg",
+                        "sponsor": [{"platform_url": "https://example.fanbox.cc", "platform_name": "Fanbox"}],
+                        "related_works": [{"id": "701", "work_title": "原創圖集", "work_image": "/media/works/701.jpg"}],
+                        "filters": {"lang": ["jp"]},
+                    }
+                }
+            )
+        if path == "/creator_work_info":
+            return SimpleNamespace(
+                res_data={
+                    "data": {
+                        "work_date": "2026-12-10",
+                        "author_name": "繪師A",
+                        "work_title": "原創圖集",
+                        "related_works": [{"id": "702", "work_title": "關聯圖集", "work_image": "/media/works/702.jpg"}],
+                    }
+                }
+            )
+        if path == "/creator_work_info_detail":
+            return SimpleNamespace(
+                res_data={
+                    "id": "701",
+                    "name": "原創圖集",
+                    "total_page": 2,
+                    "content": "<p>感謝支持</p>",
+                    "adddt": "2026-12-10",
+                    "images": [
+                        {"page": 1, "image": "https://cdn-msp2.jmapiproxy3.cc/media/works/701_1.jpg"},
+                        {"page": 2, "image": "https://cdn-msp2.jmapiproxy3.cc/media/works/701_2.jpg"},
+                    ],
+                }
+            )
+        raise AssertionError(f"Unexpected path: {path}")
+
+    fake_client = SimpleNamespace(req_api=fake_req_api)
+    monkeypatch.setattr(jm_adapter, "get_api_client", lambda prefer_auth=True: fake_client)
+
+    with TestClient(main_mod.app) as client:
+        r_authors = client.get("/api/v2/creator/authors", params={"page": 1, "q": "繪師"})
+        assert r_authors.status_code == 200
+        assert r_authors.json()["data"]["authors"][0]["avatar_url"].startswith("/api/v2/media/asset?url=")
+
+        r_works = client.get("/api/v2/creator/works", params={"lang": "jp", "source": "Fanbox"})
+        assert r_works.status_code == 200
+        assert r_works.json()["data"]["filters"]["lang"] == ["jp", "zh"]
+
+        r_author = client.get("/api/v2/creator/author/501")
+        assert r_author.status_code == 200
+        assert r_author.json()["data"]["sponsors"][0]["platform_name"] == "Fanbox"
+
+        r_info = client.get("/api/v2/creator/work/701/info")
+        assert r_info.status_code == 200
+        assert r_info.json()["data"]["related_works"][0]["id"] == "702"
+
+        r_detail = client.get("/api/v2/creator/work/701")
+        assert r_detail.status_code == 200
+        detail_data = r_detail.json()["data"]
+        assert detail_data["content"] == "感謝支持"
+        assert detail_data["total_page"] == 2
+        assert detail_data["images"][0]["proxy_url"].startswith("/api/v2/media/asset?url=")
+
+
+def test_comic_favorite_folder_crud_and_validation(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+
+    folder_calls = []
+
+    def fake_req_api(path, get=True, params=None, data=None, **kw):
+        if path == "/album":
+            return SimpleNamespace(res_data={"id": (params or {}).get("id"), "is_favorite": False})
+        if path == "/favorite":
+            folder_calls.append((path, dict(data or {})))
+            return SimpleNamespace(res_data={"status": "ok", "type": "add"})
+        if path == "/favorite_folder":
+            payload = dict(data or {})
+            folder_calls.append((path, payload))
+            if payload.get("folder_name") == "FAIL":
+                return SimpleNamespace(res_data={"status": "fail", "msg": "名稱重複"})
+            return SimpleNamespace(res_data={"status": "ok", "msg": "操作完成"})
+        raise AssertionError(f"Unexpected path: {path}")
+
+    fake_client = SimpleNamespace(req_api=fake_req_api)
+    monkeypatch.setattr(jm_adapter, "_user_client", fake_client)
+    monkeypatch.setattr(jm_adapter, "_api_user_client", fake_client)
+    monkeypatch.setattr(jm_adapter, "_username", "tester")
+    monkeypatch.setattr(jm_adapter, "_user_impl", "api")
+
+    with TestClient(main_mod.app) as client:
+        assert client.post(
+            "/api/v2/user/favorites/folder",
+            json={"type": "add", "folder_name": "收藏夾一"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v2/user/favorites/folder",
+            json={"type": "edit", "folder_id": "22", "folder_name": "改名夾"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v2/user/favorites/folder",
+            json={"type": "move", "folder_id": "22", "album_id": "1064000"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v2/user/favorites/folder",
+            json={"type": "del", "folder_id": "22"},
+        ).status_code == 200
+
+        assert folder_calls == [
+            ("/favorite_folder", {"type": "add", "folder_name": "收藏夾一"}),
+            ("/favorite_folder", {"type": "edit", "folder_id": "22", "folder_name": "改名夾"}),
+            ("/favorite", {"aid": "1064000"}),
+            ("/favorite_folder", {"type": "move", "folder_id": "22", "aid": "1064000"}),
+            ("/favorite_folder", {"type": "del", "folder_id": "22"}),
+        ]
+
+        # 校验默认收藏夹禁止删除/改名，以及上游 fail 透传
+        assert client.post(
+            "/api/v2/user/favorites/folder",
+            json={"type": "del", "folder_id": "0"},
+        ).status_code == 400
+        r_fail = client.post(
+            "/api/v2/user/favorites/folder",
+            json={"type": "add", "folder_name": "FAIL"},
+        )
+        assert r_fail.status_code == 500
+        assert "名稱重複" in r_fail.json()["detail"]
+
+
+def test_album_meta_cache_batch_tags_and_lww_sync(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.db.repositories import album_meta_cache_repo
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter._album_tags_mem.clear()
+    jm_adapter._tag_enrich_blocked_until = 0.0
+    jm_adapter._html_enrich_blocked_until = 0.0
+
+    # 1. 预先写入缓存的一本漫画：列表接口自动回填 tags，批量接口 0 上游请求命中
+    album_meta_cache_repo.upsert_many_sync(
+        [{"album_id": "1001", "tags": ["純愛", "全彩"], "authors": ["AuthorCached"], "category": "同人"}]
+    )
+
+    detail_calls = []
+
+    def fake_get_album_detail(aid: str):
+        detail_calls.append(aid)
+        if aid == "1003":
+            raise RuntimeError("HTTP 429 too many requests")
+        return {
+            "album_id": aid,
+            "title": f"Title {aid}",
+            "authors": ["AuthorB"],
+            "tags": ["NTR", "重口"] if aid == "1002" else [],
+            "category": "",
+        }
+
+    monkeypatch.setattr(jm_adapter, "get_album_detail", fake_get_album_detail)
+
+    html_calls = []
+
+    class FakeHtmlClient:
+        def categories_filter(self, page, time, category, order_by, sub_category=None):
+            html_calls.append((page, category, order_by))
+            return SimpleNamespace(
+                content=[
+                    ("2001", {"name": "HTML Comic 1", "tags": ["偽娘", "短篇"]}),
+                    ("2002", {"name": "HTML Comic 2", "tags": []}),
+                ],
+                total=2,
+                page_count=1,
+                page_size=20,
+            )
+
+    monkeypatch.setattr(jm_adapter, "get_html_client", lambda prefer_auth=False: FakeHtmlClient())
+
+    # 模拟 _hydrate_album_list_tags 回填缓存
+    hydrated = jm_adapter._hydrate_album_list_tags(
+        [{"album_id": "1001", "title": "A", "author": "", "tags": []}]
+    )
+    assert hydrated[0]["tags"] == ["純愛", "全彩"]
+    assert hydrated[0]["author"] == "AuthorCached"
+
+    with TestClient(main_mod.app) as client:
+        # 2. HTML 列表快路径：1 次 HTML 请求拿到整页 tags，不触发单本详情请求
+        r_html_batch = client.post(
+            "/api/v2/albums/tags",
+            json={
+                "album_ids": ["1001", "2001", "2002"],
+                "fetch_missing": True,
+                "html_hint": {"kind": "latest", "page": 1, "page_size": 40},
+            },
+        )
+        assert r_html_batch.status_code == 200
+        d_html = r_html_batch.json()["data"]
+        assert d_html["tags_map"]["1001"] == ["純愛", "全彩"]
+        assert d_html["tags_map"]["2001"] == ["偽娘", "短篇"]
+        assert d_html["tags_map"]["2002"] == []
+        assert len(html_calls) == 1
+        assert detail_calls == []
+
+        # 3. 首页无 html_hint 时走受控并发单本补全，且 1002 补全后落库，再次查询 0 请求
+        r_detail_batch = client.post(
+            "/api/v2/albums/tags",
+            json={"album_ids": ["1001", "1002"], "fetch_missing": True},
+        )
+        assert r_detail_batch.status_code == 200
+        assert r_detail_batch.json()["data"]["tags_map"]["1002"] == ["NTR", "重口"]
+        assert detail_calls == ["1002"]
+
+        r_cached_again = client.post(
+            "/api/v2/albums/tags",
+            json={"album_ids": ["1001", "1002"], "fetch_missing": True},
+        )
+        assert r_cached_again.status_code == 200
+        assert detail_calls == ["1002"]  # 未产生新请求
+
+        # 4. 触发 429 限流熔断（60s），不崩溃且返回 circuit_open=True
+        r_429 = client.post(
+            "/api/v2/albums/tags",
+            json={"album_ids": ["1003"], "fetch_missing": True},
+        )
+        assert r_429.status_code == 200
+        assert r_429.json()["data"]["circuit_open"] is True
+
+        # 5. blocked_tags_updated_at LWW 同步仲裁（防止旧时间戳覆盖新删除）
+        r_set_new = client.put(
+            "/api/v2/sync/preferences",
+            json={"blocked_tags": ["tag:重口"], "blocked_tags_updated_at": 2000},
+        )
+        assert r_set_new.status_code == 200
+        assert r_set_new.json()["data"]["blocked_tags"] == ["tag:重口"]
+
+        r_stale_overwrite = client.put(
+            "/api/v2/sync/preferences",
+            json={"blocked_tags": ["tag:重口", "NTR"], "blocked_tags_updated_at": 1000},
+        )
+        assert r_stale_overwrite.status_code == 200
+        assert r_stale_overwrite.json()["data"]["blocked_tags"] == ["tag:重口"]
+
+        # updated_at == 0（新设备初始化）不得覆盖服务端已有规则
+        r_zero_overwrite = client.put(
+            "/api/v2/sync/preferences",
+            json={"blocked_tags": [], "blocked_tags_updated_at": 0},
+        )
+        assert r_zero_overwrite.status_code == 200
+        assert r_zero_overwrite.json()["data"]["blocked_tags"] == ["tag:重口"]
+
+
+def test_asset_proxy_redirect_cookie_and_album_tags_truncation(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import config_manager
+    from app.services import image_proxy as proxy_mod
+    from app.services.jm_adapter import jm_adapter
+    import app.main as main_mod
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    jm_adapter.reset_clients()
+    jm_adapter._album_tags_mem.clear()
+    jm_adapter._tag_enrich_blocked_until = 0.0
+    jm_adapter._html_enrich_blocked_until = 0.0
+    proxy_mod.image_cache.clear()
+
+    seen_calls = []
+
+    class FakePostman:
+        def get(self, url, **kwargs):
+            seen_calls.append((url, kwargs))
+            if "redirect-local" in url:
+                return SimpleNamespace(status_code=302, headers={"location": "http://127.0.0.1:8800/secret"}, content=b"")
+            if "html-payload" in url:
+                return SimpleNamespace(status_code=200, headers={}, content=b"<html>not-an-image</html>")
+            return SimpleNamespace(status_code=200, headers={}, content=_make_png_bytes((10, 20, 30)))
+
+    monkeypatch.setattr(proxy_mod.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    monkeypatch.setattr(jm_adapter, "get_client", lambda prefer_auth=True: SimpleNamespace(postman=FakePostman()))
+
+    with TestClient(main_mod.app) as client:
+        # CGNAT 与末尾点域名均拒绝
+        assert client.get("/api/v2/media/asset", params={"url": "http://100.64.0.1/a.jpg"}).status_code == 400
+        assert client.get("/api/v2/media/asset", params={"url": "http://localhost./a.jpg"}).status_code == 400
+        # 302 跳转内网拒绝
+        assert client.get("/api/v2/media/asset", params={"url": "https://cdn.example.com/redirect-local.jpg"}).status_code == 400
+        # 非图片响应拒绝
+        assert client.get("/api/v2/media/asset", params={"url": "https://cdn.example.com/html-payload.jpg"}).status_code == 400
+        # 正常图片请求必须 strip cookies 且禁用自动重定向
+        r_ok = client.get("/api/v2/media/asset", params={"url": "https://cdn.example.com/ok.png"})
+        assert r_ok.status_code == 200
+        assert seen_calls[-1][1].get("allow_redirects") is False
+        assert seen_calls[-1][1].get("cookies") == {}
+
+        # /albums/tags 跳过 novel: ID，且超过 16 个缺失 ID 时返回 attempted_ids 与 truncated=True
+        monkeypatch.setattr(
+            jm_adapter,
+            "get_album_detail",
+            lambda aid: {"album_id": aid, "tags": ["全彩"], "authors": [], "category": ""},
+        )
+        many_ids = ["novel:8801"] + [str(500000 + i) for i in range(20)]
+        r_batch = client.post("/api/v2/albums/tags", json={"album_ids": many_ids, "fetch_missing": True})
+        assert r_batch.status_code == 200
+        bd = r_batch.json()["data"]
+        assert bd["truncated"] is True
+        assert len(bd["attempted_ids"]) == 16
+        assert "novel:8801" not in bd["tags_map"]
+        assert bd["circuit_open"] is False
+
+        # _parse_bool_flag 不得将 {"status": "ok"} 误判为 True
+        assert jm_adapter._parse_bool_flag({"status": "ok"}) is False
+        assert jm_adapter._parse_bool_flag({"is_tracking": True}) is True
+
+        # import-cloud 在上游未返回 totalCnt 时仍应拉取多页直到空页或重复页
+        def fake_cloud_pages(page: int = 1):
+            if page == 1:
+                return {"items": [{"album_id": "310001", "title": "P1", "cover_url": "", "update_at": ""}], "total": 1, "has_total": False, "page": 1}
+            if page == 2:
+                return {"items": [{"album_id": "310002", "title": "P2", "cover_url": "", "update_at": ""}], "total": 1, "has_total": False, "page": 2}
+            return {"items": [], "total": 0, "has_total": False, "page": page}
+
+        monkeypatch.setattr(jm_adapter, "get_cloud_tracking_list", fake_cloud_pages)
+        r_imp = client.post("/api/v2/sync/tracked/import-cloud")
+        assert r_imp.status_code == 200
+        assert r_imp.json()["data"]["imported"] == 2
+
+
+
+
+
+
+
+
+
+
+

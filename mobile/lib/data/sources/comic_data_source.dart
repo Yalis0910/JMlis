@@ -41,6 +41,7 @@ abstract class ComicDataSource {
   Future<PagedComicsResult> getPromoteList(String promoteId, {int page = 1});
   Future<List<ComicSummary>> getLatest({int page = 1});
   Future<CategoryMetaResult> getCategoriesMeta();
+  Future<List<String>> getHotTags();
   Future<WeekMetaResult> getWeekMeta();
   Future<List<ComicSummary>> getWeekFilter(String categoryId, {String typeId = 'manga'});
   Future<PagedComicsResult> getRanking(String type, {int page = 1, String category = '0'});
@@ -62,6 +63,10 @@ abstract class ComicDataSource {
   });
   Future<List<CommentItemModel>> getForumComments({int page = 1});
   Future<ComicDetail> getAlbumDetail(String albumId);
+  Future<Map<String, List<String>>> fetchAlbumTagsBatch(
+    List<String> albumIds, {
+    Map<String, dynamic>? htmlHint,
+  });
   Future<List<ChapterImageItem>> getChapterImages(String photoId);
   Future<List<CommentItemModel>> getComments(String albumId, {int page = 1});
   Future<Uint8List> fetchChapterImageBytes(
@@ -76,8 +81,63 @@ abstract class ComicDataSource {
   Future<FavoritePageResult> getFavorites({int page = 1, String folderId = '0', String orderBy = 'mr'});
   Future<void> addFavorite(String albumId, {String folderId = '0'});
   Future<void> removeFavorite(String albumId);
+  Future<void> manageFavoriteFolder({
+    required String type,
+    String? folderId,
+    String? folderName,
+    String? albumId,
+  });
+  Future<List<FavoriteTagItem>> getFavoriteTags();
+  Future<List<FavoriteTagItem>> addFavoriteTags(List<String> tags);
+  Future<List<FavoriteTagItem>> removeFavoriteTags(List<String> tags);
   Future<DailyCheckinInfo> getDailyInfo();
   Future<CheckinResult> dailyCheckin();
+  Future<CloudTrackingPageResult> getCloudTrackingList({int page = 1});
+  Future<bool> getCloudTrackingStatus(String albumId);
+  Future<bool> toggleCloudTracking(String albumId);
+  Future<({List<NovelSummaryModel> novels, int total, int page})> getNovelList({
+    String order = 'mr',
+    int page = 1,
+  });
+  Future<({List<NovelSummaryModel> novels, int total, int page})> searchNovels(
+    String query, {
+    int page = 1,
+  });
+  Future<NovelDetailModel> getNovelDetail(String novelId);
+  Future<NovelChapterContentModel> getNovelChapter(String chapterId, {String lang = '0'});
+  Future<void> toggleNovelLike(String novelId);
+  Future<void> toggleNovelFavorite(String novelId, {String? folderId});
+  Future<NovelFavoritesPageResult> getNovelFavorites({
+    int page = 1,
+    String folderId = '',
+    String order = 'mr',
+  });
+  Future<void> manageNovelFavoriteFolder({
+    required String type,
+    String? folderId,
+    String? folderName,
+    String? novelId,
+  });
+  Future<List<CommentItemModel>> getNovelComments(String novelId, {String? chapterId, int page = 1});
+  Future<void> postNovelComment(String novelId, String comment, {String? commentId, String? chapterId});
+  Future<({List<CreatorAuthorMetaModel> authors, int total, int page})> getCreatorAuthors({
+    int page = 1,
+    String query = '',
+  });
+  Future<({List<CreatorWorkMetaModel> works, int total, int page, Map<String, dynamic> filters})> getCreatorWorks({
+    int page = 1,
+    String query = '',
+    String lang = '',
+    String source = '',
+  });
+  Future<CreatorAuthorWorksPageResult> getCreatorAuthorWorks(
+    String creatorId, {
+    int page = 1,
+    String lang = '',
+    String source = '',
+  });
+  Future<CreatorWorkInfoModel> getCreatorWorkInfo(String workId);
+  Future<CreatorWorkDetailModel> getCreatorWorkDetail(String workId);
   Future<void> postComment(String albumId, String comment, {String? commentId, bool spoiler = false});
   Future<String> createServerDownload(
     String albumId, {

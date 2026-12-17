@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/data/models/comic_models.dart';
+import 'package:jmlis/data/sources/direct_jm_source.dart';
 
 void main() {
   test('parseJsonInt and parseJsonDouble accept num and numeric String values', () {
@@ -319,5 +320,25 @@ void main() {
     );
     expect(navOfflineJm.openReaderDirectly, isFalse);
     expect(navOfflineJm.showResumeButton, isTrue);
+  });
+
+  test('FavoriteTagItem and DirectJmSource.parseTagFavorites parse and deduplicate tags', () {
+    final item = FavoriteTagItem.fromJson({'tag': '全彩', 'updated_at': '1003 天 前'});
+    expect(item.tag, '全彩');
+    expect(item.updatedAt, '1003 天 前');
+    expect(item.toJson(), {'tag': '全彩', 'updated_at': '1003 天 前'});
+
+    final parsed = DirectJmSource.parseTagFavorites({
+      'list': [
+        {'tag': 'Arty亞緹', 'updated_at': '915 天 前'},
+        {'tag': 'Arty亞緹', 'updated_at': '915 天 前'},
+        {'tag': '', 'updated_at': '0'},
+        {'tag': '無修正', 'updated_at': '1001 天 前'},
+      ],
+    });
+    expect(parsed.length, 2);
+    expect(parsed[0].tag, 'Arty亞緹');
+    expect(parsed[1].tag, '無修正');
+    expect(parsed[1].updatedAt, '1001 天 前');
   });
 }

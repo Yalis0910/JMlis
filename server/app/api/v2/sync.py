@@ -325,8 +325,11 @@ class MergeTrackedBody(BaseModel):
 
 
 class PreferencesBody(BaseModel):
-    blocked_tags: List[str] = []
+    blocked_tags: Optional[List[str]] = None
     updated_at: Optional[int] = None
+    blocked_tags_updated_at: Optional[int] = None
+    local_favorite_tags: Optional[List[str]] = None
+    local_favorite_tags_updated_at: Optional[int] = None
     merge: bool = False
 
 
@@ -342,18 +345,95 @@ async def merge_tracked_comics(body: MergeTrackedBody):
     return ok({"items": active, "changes": changes, "server_time_ms": int(time.time() * 1000)})
 
 
+@router.post("/tracked/import-cloud")
+async def import_cloud_tracked_comics():
+    """从当前登录 JM 账号的云端连载追踪列表同步到本地追漫列表（不覆盖已有本地章节记录）。"""
+    try:
+        all_existing = await tracked_repo.list_tracked(include_deleted=True)
+        existing_by_id = {str(it["album_id"]): it for it in all_existing}
+        existing_ids = {str(it["album_id"]) for it in all_existing if not it.get("deleted")}
+        imported_count = 0
+        total_cloud = 0
+        has_explicit_total = False
+        seen_cloud_ids = set()
+
+        for p in range(1, 6):
+            res = await run_blocking(jm_adapter.get_cloud_tracking_list, p)
+            if res.get("has_total"):
+                has_explicit_total = True
+            total_cloud = max(total_cloud, int(res.get("total") or 0))
+            page_items = res.get("items") or []
+            if not page_items:
+                break
+            new_in_page = 0
+            for item in page_items:
+                aid = str(item.get("album_id") or "").strip()
+                if not aid or aid in seen_cloud_ids:
+                    continue
+                seen_cloud_ids.add(aid)
+                new_in_page += 1
+                if aid not in existing_ids:
+                    prev_row = existing_by_id.get(aid)
+                    await tracked_repo.upsert_tracked(
+                        {
+                            "album_id": aid,
+                            "title": item.get("title") or "",
+                            "cover_url": item.get("cover_url") or f"/api/v2/media/cover/{aid}",
+                            "known_chapter_count": int(prev_row.get("known_chapter_count") or 1) if prev_row else 1,
+                            "latest_photo_id": str(prev_row.get("latest_photo_id") or "") if prev_row else "",
+                            "has_update": bool(prev_row.get("has_update")) if prev_row else False,
+                        }
+                    )
+                    imported_count += 1
+                    existing_ids.add(aid)
+            if new_in_page == 0 or (has_explicit_total and len(seen_cloud_ids) >= total_cloud):
+                break
+
+        items = await tracked_repo.list_tracked()
+        return ok(
+            {
+                "imported": imported_count,
+                "total_cloud": total_cloud,
+                "items": items,
+            },
+            f"已同步 {imported_count} 部云端追漫作品到本地" if imported_count else "云端追漫作品已全部在本地列表中",
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @router.get("/preferences")
 async def get_preferences():
-    return ok(await pref_repo.get_blocked_tags())
+    return ok(await pref_repo.get_all_preferences())
 
 
 @router.put("/preferences")
 async def update_preferences(body: PreferencesBody):
-    saved = await pref_repo.set_blocked_tags(
-        body.blocked_tags,
-        updated_at=body.updated_at,
-        merge=body.merge,
-    )
+    if body.blocked_tags is not None:
+        blocked_ts = (
+            body.blocked_tags_updated_at
+            if body.blocked_tags_updated_at is not None
+            else body.updated_at
+        )
+        await pref_repo.set_blocked_tags(
+            body.blocked_tags,
+            updated_at=blocked_ts,
+            merge=body.merge,
+        )
+    if body.local_favorite_tags is not None:
+        fav_ts = (
+            body.local_favorite_tags_updated_at
+            if body.local_favorite_tags_updated_at is not None
+            else body.updated_at
+        )
+        await pref_repo.set_local_favorite_tags(
+            body.local_favorite_tags,
+            updated_at=fav_ts,
+            merge=body.merge,
+        )
+    saved = await pref_repo.get_all_preferences()
     return ok(saved, "偏好设置已同步")
 
 
@@ -367,6 +447,7 @@ class BackupRestoreBody(BaseModel):
     shelves: List[Dict[str, Any]] = []
     tracked: List[Dict[str, Any]] = []
     blocked_tags: List[str] = []
+    local_favorite_tags: List[str] = []
 
 
 @router.get("/backup")
@@ -379,7 +460,7 @@ async def export_backup():
         items = await shelf_repo.list_shelf_items(s["shelf_id"])
         shelves_full.append({**s, "items": items})
     tracked = await tracked_repo.list_tracked()
-    prefs = await pref_repo.get_blocked_tags()
+    prefs = await pref_repo.get_all_preferences()
     return ok(
         {
             "version": 1,
@@ -389,6 +470,7 @@ async def export_backup():
             "shelves": shelves_full,
             "tracked": tracked,
             "blocked_tags": prefs["blocked_tags"],
+            "local_favorite_tags": prefs["local_favorite_tags"],
         }
     )
 
@@ -433,6 +515,9 @@ async def restore_backup(body: BackupRestoreBody):
     if body.blocked_tags:
         await pref_repo.set_blocked_tags(body.blocked_tags, merge=True)
 
+    if body.local_favorite_tags:
+        await pref_repo.set_local_favorite_tags(body.local_favorite_tags, merge=True)
+
     return ok(
         {
             "imported_history": h_count,
@@ -440,6 +525,7 @@ async def restore_backup(body: BackupRestoreBody):
             "imported_shelves": s_count,
             "imported_tracked": t_count,
             "imported_blocked_tags": len(body.blocked_tags),
+            "imported_local_favorite_tags": len(body.local_favorite_tags),
         },
         f"恢复完成：历史 {h_count} 条、书签 {b_count} 条、书单 {s_count} 个、追漫 {t_count} 部",
     )

@@ -12,6 +12,7 @@ import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/repositories/offline_archive_helper.dart';
 import '../../data/sources/comic_data_source.dart';
+import '../novel/novel_detail_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
@@ -36,7 +37,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   final Map<String, FavoritePageResult> _favCache = {};
   int _favRequestSeq = 0;
 
+  List<NovelSummaryModel> _novelFavs = const [];
+  List<FavoriteFolder> _novelFolders = const [];
+  int _novelFavTotal = 0;
+  String _novelFolderId = '';
+  String _novelOrder = 'mr';
+  int _novelPage = 1;
+  bool _novelFavLoading = false;
+  String? _novelFavError;
+
   String _shelfSubTab = 'items'; // 'items' | 'downloaded'
+  String _shelfTypeFilter = 'all'; // 'all' | 'comic' | 'novel'
   String _offlineFolderId = 'all'; // 'all' | '' | folderId
   String _offlineOrderBy = 'recent'; // 'recent' | 'title'
 
@@ -52,6 +63,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   String _lanFormat = 'all'; // 'all' | 'folder' | 'zip'
   String _lanSort = 'default'; // 'default' | 'size' | 'pages' | 'title'
   bool _checkingTracked = false;
+  bool _syncingCloudTracked = false;
+  bool _cloudTrackedLoading = false;
+  final Set<String> _togglingCloudTrackedIds = <String>{};
+  List<CloudTrackingItemModel> _cloudTracked = const [];
+  int _cloudTrackedTotal = 0;
 
   List<ServerDownloadTask> _dlTasks = const [];
   bool _dlLoading = false;
@@ -61,7 +77,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadFavorites();
+      if (ref.read(hybridControllerProvider).favContentType == 'novel') {
+        _loadNovelFavorites();
+      } else {
+        _loadFavorites();
+      }
       _loadShelves();
       ref.read(hybridControllerProvider.notifier).refreshOfflineState();
     });
@@ -77,11 +97,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   String _favCacheKey(ActiveMode mode) => '${mode.name}|$_folderId|$_orderBy|$_page';
 
   Future<void> _loadFavorites({bool forceRefresh = false}) async {
+    if (!mounted) return;
     final hybrid = ref.read(hybridControllerProvider);
     if (!hybrid.account.isLoggedIn) return;
     final key = _favCacheKey(hybrid.activeMode);
     if (!forceRefresh && _favCache.containsKey(key)) {
       final cached = _favCache[key]!;
+      if (!mounted) return;
       setState(() {
         _favResult = cached;
         if (cached.folders.isNotEmpty || _folderId == '0') {
@@ -94,10 +116,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
 
     final reqId = ++_favRequestSeq;
-    setState(() {
-      _favLoading = true;
-      _favError = null;
-    });
+    if (mounted) {
+      setState(() {
+        _favLoading = true;
+        _favError = null;
+      });
+    }
     try {
       final res = await ref
           .read(hybridControllerProvider.notifier)
@@ -119,6 +143,442 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     } finally {
       if (mounted && reqId == _favRequestSeq) {
         setState(() => _favLoading = false);
+      }
+    }
+  }
+
+  Future<void> _loadNovelFavorites() async {
+    if (!mounted) return;
+    final hybrid = ref.read(hybridControllerProvider);
+    if (!hybrid.account.isLoggedIn) return;
+    setState(() {
+      _novelFavLoading = true;
+      _novelFavError = null;
+    });
+    try {
+      final res = await ref
+          .read(hybridControllerProvider.notifier)
+          .activeSource
+          .getNovelFavorites(page: _novelPage, folderId: _novelFolderId, order: _novelOrder);
+      if (mounted) {
+        setState(() {
+          _novelFavs = res.novels;
+          _novelFavTotal = res.total;
+          if (res.folders.isNotEmpty || _novelFolderId.isEmpty) {
+            _novelFolders = res.folders;
+          }
+          _novelFavLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _novelFavError = '$e'.replaceFirst('Exception: ', '');
+          _novelFavLoading = false;
+        });
+      }
+    }
+  }
+
+  void _showCloudFavError(Object err) {
+    if (!mounted) return;
+    final i18n = ref.read(appI18nProvider);
+    showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(i18n.s.favOpFailed),
+        content: Text('$err'.replaceFirst('Exception: ', '')),
+        actions: [
+          CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _reloadCloudFavs({required bool isNovel}) async {
+    if (isNovel) {
+      await _loadNovelFavorites();
+    } else {
+      _favCache.clear();
+      await _loadFavorites(forceRefresh: true);
+    }
+  }
+
+  Future<void> _createCloudFolder({required bool isNovel}) async {
+    final i18n = ref.read(appI18nProvider);
+    final ctrl = TextEditingController();
+    final name = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(i18n.s.novelFolderNew),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(
+            controller: ctrl,
+            autofocus: true,
+            placeholder: i18n.s.enterFolderName,
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: Text(i18n.s.create),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty) return;
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      if (isNovel) {
+        await src.manageNovelFavoriteFolder(type: 'add', folderName: name);
+      } else {
+        await src.manageFavoriteFolder(type: 'add', folderId: '0', folderName: name);
+      }
+      await _reloadCloudFavs(isNovel: isNovel);
+    } catch (e) {
+      _showCloudFavError(e);
+    }
+  }
+
+  Future<void> _renameCloudFolder({required bool isNovel, required FavoriteFolder folder}) async {
+    final i18n = ref.read(appI18nProvider);
+    final ctrl = TextEditingController(text: folder.name);
+    final name = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(i18n.s.renameFolder),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(
+            controller: ctrl,
+            autofocus: true,
+            placeholder: i18n.s.enterNewName,
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: Text(i18n.s.save),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || name == folder.name) return;
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      if (isNovel) {
+        await src.manageNovelFavoriteFolder(type: 'edit', folderId: folder.folderId, folderName: name);
+      } else {
+        await src.manageFavoriteFolder(type: 'edit', folderId: folder.folderId, folderName: name);
+      }
+      await _reloadCloudFavs(isNovel: isNovel);
+    } catch (e) {
+      _showCloudFavError(e);
+    }
+  }
+
+  Future<void> _deleteCloudFolder({required bool isNovel, required FavoriteFolder folder}) async {
+    final i18n = ref.read(appI18nProvider);
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(i18n.s.deleteFolder),
+        content: Text(i18n.td(folder.name)),
+        actions: [
+          CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(ctx, false)),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(i18n.s.delete),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      if (isNovel) {
+        await src.manageNovelFavoriteFolder(type: 'del', folderId: folder.folderId);
+        if (mounted && _novelFolderId == folder.folderId) {
+          setState(() {
+            _novelFolderId = '';
+            _novelPage = 1;
+          });
+        }
+      } else {
+        await src.manageFavoriteFolder(type: 'del', folderId: folder.folderId);
+        if (mounted && _folderId == folder.folderId) {
+          setState(() {
+            _folderId = '0';
+            _page = 1;
+          });
+        }
+      }
+      await _reloadCloudFavs(isNovel: isNovel);
+    } catch (e) {
+      _showCloudFavError(e);
+    }
+  }
+
+  Future<void> _openCloudFolderManageSheet({required bool isNovel, required FavoriteFolder folder}) async {
+    final i18n = ref.read(appI18nProvider);
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(i18n.td(folder.name)),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _renameCloudFolder(isNovel: isNovel, folder: folder);
+            },
+            child: Text(i18n.s.renameFolder),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () {
+              Navigator.pop(ctx);
+              _deleteCloudFolder(isNovel: isNovel, folder: folder);
+            },
+            child: Text(i18n.s.deleteFolder),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(i18n.s.cancel),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openUnifiedCloudFolderManager({required String initialType}) async {
+    final i18n = ref.read(appI18nProvider);
+    var activeType = initialType;
+    var sheetLoading = false;
+
+    if (activeType == 'novel' && _novelFolders.isEmpty) {
+      await _loadNovelFavorites();
+    } else if (activeType == 'comic' && _folders.isEmpty && _favResult == null) {
+      await _loadFavorites();
+    }
+    if (!mounted) return;
+
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final isNovel = activeType == 'novel';
+          final list = isNovel
+              ? _novelFolders
+              : (_folders.isNotEmpty ? _folders : (_favResult?.folders ?? const <FavoriteFolder>[]));
+
+          Future<void> switchType(String next) async {
+            activeType = next;
+            if (next == 'novel' && _novelFolders.isEmpty) {
+              setSheetState(() => sheetLoading = true);
+              await _loadNovelFavorites();
+              if (ctx.mounted) setSheetState(() => sheetLoading = false);
+            } else if (next == 'comic' && _folders.isEmpty && _favResult == null) {
+              setSheetState(() => sheetLoading = true);
+              await _loadFavorites();
+              if (ctx.mounted) setSheetState(() => sheetLoading = false);
+            } else {
+              setSheetState(() {});
+            }
+          }
+
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: MediaQuery.of(ctx).size.height * 0.56,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            i18n.s.cloudFolderManagerTitle,
+                            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                          ),
+                          CupertinoButton(
+                            padding: EdgeInsets.zero,
+                            onPressed: () async {
+                              await _createCloudFolder(isNovel: isNovel);
+                              if (ctx.mounted) setSheetState(() {});
+                            },
+                            child: Text(i18n.s.newPlus),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      LiquidSlidingRail<String>(
+                        value: activeType,
+                        items: [
+                          (value: 'comic', label: i18n.s.favContentComic),
+                          (value: 'novel', label: i18n.s.favContentNovel),
+                        ],
+                        onChanged: switchType,
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: sheetLoading
+                            ? const Center(child: CupertinoActivityIndicator())
+                            : list.isEmpty
+                                ? Center(
+                                    child: Text(
+                                      i18n.s.noCustomCloudFolders,
+                                      style: TextStyle(fontSize: 13, color: LiquidTokens.muted(ctx)),
+                                    ),
+                                  )
+                                : LiquidSolidCard(
+                                    padding: EdgeInsets.zero,
+                                    child: ListView.separated(
+                                      itemCount: list.length,
+                                      separatorBuilder: (_, __) => Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                                      itemBuilder: (_, idx) {
+                                        final f = list[idx];
+                                        return CupertinoListTile(
+                                          title: Text(i18n.td(f.name)),
+                                          subtitle: Text(
+                                            '#${f.folderId}',
+                                            style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                          ),
+                                          trailing: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              CupertinoButton(
+                                                padding: const EdgeInsets.all(6),
+                                                onPressed: () async {
+                                                  await _renameCloudFolder(isNovel: isNovel, folder: f);
+                                                  if (ctx.mounted) setSheetState(() {});
+                                                },
+                                                child: Icon(
+                                                  CupertinoIcons.pencil,
+                                                  size: 18,
+                                                  color: LiquidTokens.accentStrong(ctx),
+                                                ),
+                                              ),
+                                              CupertinoButton(
+                                                padding: const EdgeInsets.all(6),
+                                                onPressed: () async {
+                                                  await _deleteCloudFolder(isNovel: isNovel, folder: f);
+                                                  if (ctx.mounted) setSheetState(() {});
+                                                },
+                                                child: Icon(
+                                                  CupertinoIcons.trash,
+                                                  size: 18,
+                                                  color: CupertinoColors.systemRed.resolveFrom(ctx),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openCloudItemActionSheet({
+    required bool isNovel,
+    required String itemId,
+    required String title,
+    required List<FavoriteFolder> folders,
+  }) async {
+    final i18n = ref.read(appI18nProvider);
+    final action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(i18n.td(title)),
+        actions: [
+          if (folders.isNotEmpty)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'move'),
+              child: Text(i18n.s.moveToOtherCloudFolder),
+            ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, 'remove'),
+            child: Text(i18n.s.removeFav),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(i18n.s.cancel),
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    final src = ref.read(hybridControllerProvider.notifier).activeSource;
+    if (action == 'move') {
+      final chosen = await showCupertinoModalPopup<String>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          title: Text(i18n.s.chooseTargetCloudFolder),
+          actions: [
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, '0'),
+              child: Text(i18n.s.defaultCloudFolder),
+            ),
+            for (final f in folders)
+              CupertinoActionSheetAction(
+                onPressed: () => Navigator.pop(ctx, f.folderId),
+                child: Text(i18n.td(f.name)),
+              ),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(i18n.s.cancel),
+          ),
+        ),
+      );
+      if (chosen == null) return;
+      try {
+        if (isNovel) {
+          await src.manageNovelFavoriteFolder(type: 'move', folderId: chosen, novelId: itemId);
+        } else {
+          await src.manageFavoriteFolder(type: 'move', folderId: chosen, albumId: itemId);
+        }
+        await _reloadCloudFavs(isNovel: isNovel);
+      } catch (e) {
+        _showCloudFavError(e);
+      }
+      return;
+    }
+    if (action == 'remove') {
+      try {
+        if (isNovel) {
+          await src.toggleNovelFavorite(itemId);
+        } else {
+          await src.removeFavorite(itemId);
+        }
+        await _reloadCloudFavs(isNovel: isNovel);
+      } catch (e) {
+        _showCloudFavError(e);
       }
     }
   }
@@ -568,6 +1028,58 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
+  Future<void> _loadCloudTracked() async {
+    if (!mounted) return;
+    final account = ref.read(hybridControllerProvider).account;
+    if (!account.isLoggedIn) return;
+    setState(() => _cloudTrackedLoading = true);
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      final res = await src.getCloudTrackingList(page: 1);
+      if (mounted) {
+        setState(() {
+          _cloudTracked = res.items;
+          _cloudTrackedTotal = res.total;
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _cloudTrackedLoading = false);
+    }
+  }
+
+  Future<void> _syncCloudTracked() async {
+    if (_syncingCloudTracked) return;
+    final i18n = ref.read(appI18nProvider);
+    setState(() => _syncingCloudTracked = true);
+    try {
+      final imported = await ref.read(hybridControllerProvider.notifier).importCloudTrackingToLocal();
+      await _loadCloudTracked();
+      if (!mounted) return;
+      showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text(i18n.s.syncCloudTracked),
+          content: Text(i18n.fmt(i18n.s.cloudSyncedTpl, {'count': imported})),
+          actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        showCupertinoDialog(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: Text(i18n.s.syncCloudTracked),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncingCloudTracked = false);
+    }
+  }
+
   Future<void> _loadDownloads({bool silent = false}) async {
     if (ref.read(hybridControllerProvider).activeMode != ActiveMode.lanServer) return;
     if (!silent) setState(() => _dlLoading = true);
@@ -612,8 +1124,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _folderId = '0';
           _page = 1;
           _favError = null;
+          _novelFolderId = '';
+          _novelPage = 1;
+          _novelFavError = null;
         });
-        _loadFavorites(forceRefresh: true);
+        if (next.favContentType == 'novel') {
+          _loadNovelFavorites();
+        } else {
+          _loadFavorites(forceRefresh: true);
+        }
+        if (_tab == 'tracked') {
+          _loadCloudTracked();
+        }
       } else if (wasLoggedIn && !isLoggedIn) {
         _favCache.clear();
         setState(() {
@@ -622,6 +1144,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _folderId = '0';
           _page = 1;
           _favError = null;
+          _novelFavs = const [];
+          _novelFolders = const [];
+          _novelFavTotal = 0;
+          _novelFolderId = '';
+          _novelPage = 1;
+          _novelFavError = null;
+          _cloudTracked = const [];
+          _cloudTrackedTotal = 0;
         });
       } else if (modeChanged) {
         _favCache.clear();
@@ -629,8 +1159,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           setState(() {
             _folderId = '0';
             _page = 1;
+            _novelFolderId = '';
+            _novelPage = 1;
           });
-          _loadFavorites(forceRefresh: true);
+          if (next.favContentType == 'novel') {
+            _loadNovelFavorites();
+          } else {
+            _loadFavorites(forceRefresh: true);
+          }
+          if (_tab == 'tracked') {
+            _loadCloudTracked();
+          }
         }
         if (_tab == 'shelves') {
           _loadShelves();
@@ -669,12 +1208,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           CupertinoSliverRefreshControl(
             onRefresh: () async {
               if (currentTab == 'fav') {
-                await _loadFavorites(forceRefresh: true);
+                if (ref.read(hybridControllerProvider).favContentType == 'novel') {
+                  await _loadNovelFavorites();
+                } else {
+                  await _loadFavorites(forceRefresh: true);
+                }
               } else if (currentTab == 'shelves') {
                 await Future.wait([
                   _loadShelves(),
                   ref.read(hybridControllerProvider.notifier).refreshOfflineState(),
                 ]);
+              } else if (currentTab == 'tracked') {
+                await _loadCloudTracked();
               } else if (currentTab == 'lan_lib') {
                 await _loadLanLibrary(scan: true);
               } else if (currentTab == 'downloads') {
@@ -695,7 +1240,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     _dlPollTimer?.cancel();
                     _dlPollTimer = null;
                   }
-                  if (val == 'fav' && _favResult == null) _loadFavorites();
+                  if (val == 'fav') {
+                    if (ref.read(hybridControllerProvider).favContentType == 'novel') {
+                      if (_novelFavs.isEmpty && !_novelFavLoading) _loadNovelFavorites();
+                    } else if (_favResult == null) {
+                      _loadFavorites();
+                    }
+                  }
+                  if (val == 'tracked') _loadCloudTracked();
                   if (val == 'shelves') {
                     _loadShelves();
                     ref.read(hybridControllerProvider.notifier).refreshOfflineState();
@@ -773,10 +1325,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ];
     }
 
+    final favContentType = ref.watch(hybridControllerProvider.select((s) => s.favContentType));
     final folders = _folders.isNotEmpty ? _folders : (_favResult?.folders ?? const <FavoriteFolder>[]);
     final albums = _favResult?.albums ?? const <ComicSummary>[];
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final favGridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
+    final ctrl = ref.read(hybridControllerProvider.notifier);
 
     return [
       SliverToBoxAdapter(
@@ -784,111 +1338,354 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
           child: LiquidGlassDock(
             rows: [
-              if (folders.isNotEmpty)
-                LiquidSoftTagScrollRow(
-                  children: [
-                    LiquidSoftTag(
-                      label: i18n.s.searchTypeAll,
-                      active: _folderId == '0',
-                      onTap: () {
-                        setState(() {
-                          _folderId = '0';
-                          _page = 1;
-                        });
-                        _loadFavorites();
+              Row(
+                children: [
+                  Expanded(
+                    child: favContentType == 'comic'
+                        ? LiquidSoftTagScrollRow(
+                            children: [
+                              LiquidSoftTag(
+                                label: i18n.s.searchTypeAll,
+                                active: _folderId == '0',
+                                onTap: () {
+                                  setState(() {
+                                    _folderId = '0';
+                                    _page = 1;
+                                  });
+                                  _loadFavorites();
+                                },
+                              ),
+                              for (final f in folders) ...[
+                                const SizedBox(width: 4),
+                                LiquidSoftTag(
+                                  label: i18n.td(f.name),
+                                  active: _folderId == f.folderId,
+                                  onLongPress: () => _openCloudFolderManageSheet(isNovel: false, folder: f),
+                                  onTap: () {
+                                    setState(() {
+                                      _folderId = f.folderId;
+                                      _page = 1;
+                                    });
+                                    _loadFavorites();
+                                  },
+                                ),
+                              ],
+                            ],
+                          )
+                        : LiquidSoftTagScrollRow(
+                            children: [
+                              LiquidSoftTag(
+                                label: i18n.s.novelFolderAll,
+                                active: _novelFolderId.isEmpty,
+                                compact: true,
+                                onTap: () {
+                                  setState(() {
+                                    _novelFolderId = '';
+                                    _novelPage = 1;
+                                  });
+                                  _loadNovelFavorites();
+                                },
+                              ),
+                              for (final f in _novelFolders) ...[
+                                const SizedBox(width: 4),
+                                LiquidSoftTag(
+                                  label: i18n.td(f.name),
+                                  active: _novelFolderId == f.folderId,
+                                  compact: true,
+                                  onLongPress: () => _openCloudFolderManageSheet(isNovel: true, folder: f),
+                                  onTap: () {
+                                    setState(() {
+                                      _novelFolderId = f.folderId;
+                                      _novelPage = 1;
+                                    });
+                                    _loadNovelFavorites();
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 112,
+                    child: LiquidSlidingRail<String>(
+                      value: favContentType,
+                      items: [
+                        (value: 'comic', label: i18n.s.favContentComic),
+                        (value: 'novel', label: i18n.s.favContentNovel),
+                      ],
+                      onChanged: (v) async {
+                        await ctrl.setFavContentType(v);
+                        if (!mounted) return;
+                        if (v == 'novel') {
+                          _loadNovelFavorites();
+                        } else if (_favResult == null) {
+                          _loadFavorites();
+                        }
                       },
                     ),
-                    for (final f in folders) ...[
-                      const SizedBox(width: 4),
-                      LiquidSoftTag(
-                        label: i18n.td(f.name),
-                        active: _folderId == f.folderId,
-                        onTap: () {
-                          setState(() {
-                            _folderId = f.folderId;
-                            _page = 1;
-                          });
-                          _loadFavorites();
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-              LiquidSlidingRail<String>(
-                value: _orderBy,
-                items: [
-                  (value: 'mr', label: i18n.s.favOrderTime),
-                  (value: 'mp', label: i18n.s.favOrderUpdate),
+                  ),
                 ],
-                onChanged: (v) {
-                  setState(() {
-                    _orderBy = v;
-                    _page = 1;
-                  });
-                  _loadFavorites();
-                },
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: favContentType == 'comic'
+                        ? LiquidSlidingRail<String>(
+                            value: _orderBy,
+                            items: [
+                              (value: 'mr', label: i18n.s.favOrderTime),
+                              (value: 'mp', label: i18n.s.favOrderUpdate),
+                            ],
+                            onChanged: (v) {
+                              setState(() {
+                                _orderBy = v;
+                                _page = 1;
+                              });
+                              _loadFavorites();
+                            },
+                          )
+                        : LiquidSlidingRail<String>(
+                            value: _novelOrder,
+                            items: [
+                              (value: 'mr', label: i18n.s.orderLatest),
+                              (value: 'mv', label: i18n.s.orderMostViewed),
+                              (value: 'tf', label: i18n.s.orderMostLiked),
+                            ],
+                            onChanged: (v) {
+                              setState(() {
+                                _novelOrder = v;
+                                _novelPage = 1;
+                              });
+                              _loadNovelFavorites();
+                            },
+                          ),
+                  ),
+                  const SizedBox(width: 8),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: const Size(32, 30),
+                    borderRadius: BorderRadius.circular(999),
+                    color: LiquidTokens.elevated(context),
+                    onPressed: () => _openUnifiedCloudFolderManager(initialType: favContentType),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          CupertinoIcons.slider_horizontal_3,
+                          size: 14,
+                          color: LiquidTokens.accentStrong(context),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          i18n.s.manageFolders,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: LiquidTokens.ink(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
       ),
-      if (_favLoading)
-        const SkeletonGridSliver(count: 6)
-      else if (_favError != null)
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _favError})),
-                const SizedBox(height: 12),
-                CupertinoButton.filled(
-                  onPressed: () => _loadFavorites(forceRefresh: true),
-                  child: Text(i18n.s.retry),
+      if (favContentType == 'comic') ...[
+        if (_favLoading)
+          const SkeletonGridSliver(count: 6)
+        else if (_favError != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _favError})),
+                  const SizedBox(height: 12),
+                  CupertinoButton.filled(
+                    onPressed: () => _loadFavorites(forceRefresh: true),
+                    child: Text(i18n.s.retry),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (albums.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text(i18n.s.favEmpty)),
+          )
+        else ...[
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: favGridMetrics.crossAxisCount,
+                mainAxisSpacing: favGridMetrics.mainAxisSpacing,
+                crossAxisSpacing: favGridMetrics.crossAxisSpacing,
+                childAspectRatio: favGridMetrics.childAspectRatio,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (ctx, idx) {
+                  final a = albums[idx];
+                  return GestureDetector(
+                    onLongPress: () => _openCloudItemActionSheet(
+                      isNovel: false,
+                      itemId: a.albumId,
+                      title: a.title,
+                      folders: folders,
+                    ),
+                    child: ModernComicCard(
+                      album: a,
+                      onTap: () => openAlbumDetailScreen(context, a.albumId),
+                    ),
+                  );
+                },
+                childCount: albums.length,
+              ),
+            ),
+          ),
+          if ((_favResult?.pageCount ?? 1) > 1)
+            SliverToBoxAdapter(
+              child: LiquidPaginationBar(
+                page: _page,
+                pageCount: _favResult!.pageCount,
+                onPageChange: (nextPage) {
+                  setState(() => _page = nextPage);
+                  _loadFavorites();
+                },
+              ),
+            ),
+        ],
+      ] else ...[
+        if (_novelFavLoading)
+          const SkeletonGridSliver(count: 6)
+        else if (_novelFavError != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _novelFavError})),
+                  const SizedBox(height: 12),
+                  CupertinoButton.filled(
+                    onPressed: _loadNovelFavorites,
+                    child: Text(i18n.s.retry),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else ...[
+          if (_novelFavs.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: Text(i18n.s.novelEmptyFav)),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: favGridMetrics.crossAxisCount,
+                  mainAxisSpacing: favGridMetrics.mainAxisSpacing,
+                  crossAxisSpacing: favGridMetrics.crossAxisSpacing,
+                  childAspectRatio: favGridMetrics.childAspectRatio,
                 ),
-              ],
+                delegate: SliverChildBuilderDelegate(
+                  (ctx, idx) {
+                    final n = _novelFavs[idx];
+                    return GestureDetector(
+                      onLongPress: () => _openCloudItemActionSheet(
+                        isNovel: true,
+                        itemId: n.id,
+                        title: n.name,
+                        folders: _novelFolders,
+                      ),
+                      child: LiquidSpringControl(
+                        onTap: () => Navigator.of(context, rootNavigator: false).push(
+                          CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: n.id)),
+                        ),
+                        child: LiquidSolidCard(
+                          borderRadius: 18,
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: ModernCoverImage(
+                                  coverUrl: n.coverUrl,
+                                  fallbacks: n.coverFallbacks,
+                                  headers: n.coverHeaders,
+                                  borderRadius: 13,
+                                  width: double.infinity,
+                                ),
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                i18n.td(n.name),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
+                              ),
+                              if (n.author.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  i18n.td(n.author),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  childCount: _novelFavs.length,
+                ),
+              ),
             ),
-          ),
-        )
-      else if (albums.isEmpty)
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(child: Text(i18n.s.favEmpty)),
-        )
-      else ...[
-        SliverPadding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          sliver: SliverGrid(
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: favGridMetrics.crossAxisCount,
-              mainAxisSpacing: favGridMetrics.mainAxisSpacing,
-              crossAxisSpacing: favGridMetrics.crossAxisSpacing,
-              childAspectRatio: favGridMetrics.childAspectRatio,
+          if (_novelPage > 1 ||
+              _novelFavs.length >= 16 ||
+              (_novelFavs.isNotEmpty && _novelFavTotal > _novelPage * _novelFavs.length))
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CupertinoButton(
+                      onPressed: _novelPage > 1
+                          ? () {
+                              setState(() => _novelPage--);
+                              _loadNovelFavorites();
+                            }
+                          : null,
+                      child: Text(i18n.s.prevPage),
+                    ),
+                    Text('$_novelPage', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    CupertinoButton(
+                      onPressed: (_novelFavs.length >= 16 ||
+                              (_novelFavs.isNotEmpty && _novelFavTotal > _novelPage * _novelFavs.length))
+                          ? () {
+                              setState(() => _novelPage++);
+                              _loadNovelFavorites();
+                            }
+                          : null,
+                      child: Text(i18n.s.nextPage),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            delegate: SliverChildBuilderDelegate(
-              (ctx, idx) {
-                final a = albums[idx];
-                return ModernComicCard(
-                  album: a,
-                  onTap: () => openAlbumDetailScreen(context, a.albumId),
-                );
-              },
-              childCount: albums.length,
-            ),
-          ),
-        ),
-        if ((_favResult?.pageCount ?? 1) > 1)
-          SliverToBoxAdapter(
-            child: LiquidPaginationBar(
-              page: _page,
-              pageCount: _favResult!.pageCount,
-              onPageChange: (nextPage) {
-                setState(() => _page = nextPage);
-                _loadFavorites();
-              },
-            ),
-          ),
+        ],
       ],
     ];
   }
@@ -1135,68 +1932,97 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   List<Widget> _buildTracked(BuildContext context, List<TrackedComicRecord> tracked) {
     final i18n = ref.watch(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
-    if (tracked.isEmpty) {
-      return [
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28),
-              child: Text(
-                i18n.s.emptyTrackedHint,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: LiquidTokens.muted(context), fontSize: 13.5, height: 1.5),
-              ),
-            ),
-          ),
-        ),
-      ];
-    }
+    final isLoggedIn = ref.watch(hybridControllerProvider.select((s) => s.account.isLoggedIn));
 
     return [
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                i18n.fmt(i18n.s.trackedCountTpl, {'count': tracked.length}),
-                style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
-              ),
-              LiquidSpringControl(
-                onTap: _checkingTracked ? null : _checkAllTrackedUpdates,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: LiquidTokens.scene(context),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_checkingTracked)
-                        const CupertinoActivityIndicator(radius: 7, color: CupertinoColors.white)
-                      else
-                        const Icon(CupertinoIcons.refresh, size: 14, color: CupertinoColors.white),
-                      const SizedBox(width: 6),
-                      Text(
-                        _checkingTracked ? i18n.s.checking : i18n.s.checkAllUpdates,
-                        style: const TextStyle(
-                          color: CupertinoColors.white,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
+              Expanded(
+                child: Text(
+                  i18n.fmt(i18n.s.trackedCountTpl, {'count': tracked.length}),
+                  style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
                 ),
               ),
+              if (isLoggedIn) ...[
+                LiquidSpringControl(
+                  onTap: _syncingCloudTracked ? null : _syncCloudTracked,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.accentSoft(context),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_syncingCloudTracked)
+                          CupertinoActivityIndicator(radius: 6.5, color: LiquidTokens.accentStrong(context))
+                        else
+                          Icon(CupertinoIcons.cloud_download, size: 14, color: LiquidTokens.accentStrong(context)),
+                        const SizedBox(width: 5),
+                        Text(
+                          i18n.s.syncCloudTracked,
+                          style: TextStyle(
+                            color: LiquidTokens.accentStrong(context),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              if (tracked.isNotEmpty)
+                LiquidSpringControl(
+                  onTap: _checkingTracked ? null : _checkAllTrackedUpdates,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.scene(context),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_checkingTracked)
+                          const CupertinoActivityIndicator(radius: 7, color: CupertinoColors.white)
+                        else
+                          const Icon(CupertinoIcons.refresh, size: 14, color: CupertinoColors.white),
+                        const SizedBox(width: 6),
+                        Text(
+                          _checkingTracked ? i18n.s.checking : i18n.s.checkAllUpdates,
+                          style: const TextStyle(
+                            color: CupertinoColors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
       ),
-      SliverPadding(
+      if (tracked.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+            child: Text(
+              i18n.s.emptyTrackedHint,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: LiquidTokens.muted(context), fontSize: 13.5, height: 1.5),
+            ),
+          ),
+        )
+      else
+        SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         sliver: SliverList.builder(
           itemCount: tracked.length,
@@ -1281,6 +2107,115 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           },
         ),
       ),
+      if (isLoggedIn) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+            child: Text(
+              i18n.fmt(
+                i18n.s.cloudTrackedTitleTpl,
+                {'count': _cloudTrackedTotal > 0 ? _cloudTrackedTotal : _cloudTracked.length},
+              ),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: LiquidTokens.muted(context),
+              ),
+            ),
+          ),
+        ),
+        if (_cloudTrackedLoading)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CupertinoActivityIndicator()),
+            ),
+          )
+        else if (_cloudTracked.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text(
+                i18n.s.cloudTrackedEmpty,
+                style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
+              ),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverList.builder(
+              itemCount: _cloudTracked.length,
+              itemBuilder: (ctx, idx) {
+                final item = _cloudTracked[idx];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: LiquidSpringControl(
+                    onTap: () => openAlbumDetailScreen(context, item.albumId),
+                    child: LiquidSolidCard(
+                      borderRadius: 18,
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        children: [
+                          ModernCoverImage(
+                            coverUrl: item.coverUrl,
+                            fallbacks: item.coverFallbacks,
+                            headers: item.coverHeaders,
+                            width: 44,
+                            height: 58,
+                            borderRadius: 9,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title.isEmpty ? 'JM${item.albumId}' : i18n.td(item.title),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'JM${item.albumId}${item.updateAt.isNotEmpty ? ' · ${item.updateAt}' : ''}',
+                                  style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            onPressed: _togglingCloudTrackedIds.contains(item.albumId)
+                                ? null
+                                : () async {
+                                    setState(() => _togglingCloudTrackedIds.add(item.albumId));
+                                    try {
+                                      await ctrl.activeSource.toggleCloudTracking(item.albumId);
+                                      if (mounted) {
+                                        await _loadCloudTracked();
+                                      }
+                                    } catch (e) {
+                                      _showCloudFavError(e);
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _togglingCloudTrackedIds.remove(item.albumId));
+                                      }
+                                    }
+                                  },
+                            child: _togglingCloudTrackedIds.contains(item.albumId)
+                                ? const CupertinoActivityIndicator(radius: 8)
+                                : const Icon(CupertinoIcons.trash, size: 17, color: CupertinoColors.systemRed),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
     ];
   }
 
@@ -2125,6 +3060,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         break;
       }
     }
+    final filteredShelfItems = _shelfTypeFilter == 'all'
+        ? _shelfItems
+        : _shelfTypeFilter == 'novel'
+            ? _shelfItems.where((it) => it.albumId.startsWith('novel:')).toList()
+            : _shelfItems.where((it) => !it.albumId.startsWith('novel:')).toList();
+
     return [
       SliverToBoxAdapter(
         child: Padding(
@@ -2186,6 +3127,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         ],
                       ],
                     ),
+                  if (_shelfItems.isNotEmpty)
+                    LiquidSlidingRail<String>(
+                      value: _shelfTypeFilter,
+                      items: [
+                        (value: 'all', label: i18n.s.shelfTypeAll),
+                        (value: 'comic', label: i18n.s.favContentComic),
+                        (value: 'novel', label: i18n.s.favContentNovel),
+                      ],
+                      onChanged: (v) => setState(() => _shelfTypeFilter = v),
+                    ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -2207,7 +3158,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             child: Text(i18n.s.noShelvesRightTopHint, style: TextStyle(color: LiquidTokens.muted(context))),
           ),
         )
-      else if (_shelfItems.isEmpty)
+      else if (filteredShelfItems.isEmpty)
         SliverFillRemaining(
           hasScrollBody: false,
           child: Center(
@@ -2226,22 +3177,87 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
             delegate: SliverChildBuilderDelegate(
               (ctx, idx) {
-                final it = _shelfItems[idx];
-                final isDownloaded = downloadedIds.contains(it.albumId);
+                final it = filteredShelfItems[idx];
+                final isNovel = it.albumId.startsWith('novel:');
+                final novelId = isNovel ? it.albumId.substring('novel:'.length) : '';
+                final isDownloaded = !isNovel && downloadedIds.contains(it.albumId);
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    ModernComicCard(
-                      badge: isDownloaded ? i18n.s.downloadedChip : null,
-                      album: ComicSummary(
-                        albumId: it.albumId,
-                        title: it.title,
-                        author: it.author,
-                        tags: it.tags,
-                        coverUrl: it.coverUrl,
+                    if (isNovel)
+                      LiquidSpringControl(
+                        onTap: () => Navigator.of(context, rootNavigator: false).push(
+                          CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
+                        ),
+                        child: LiquidSolidCard(
+                          borderRadius: 18,
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    ModernCoverImage(
+                                      coverUrl: it.coverUrl,
+                                      borderRadius: 13,
+                                      width: double.infinity,
+                                    ),
+                                    Positioned(
+                                      top: 6,
+                                      right: 6,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: CupertinoColors.black.withValues(alpha: 0.58),
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          i18n.s.novelLocalBadge,
+                                          style: const TextStyle(
+                                            color: CupertinoColors.white,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                i18n.td(it.title),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
+                              ),
+                              if (it.author.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  i18n.td(it.author),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      ModernComicCard(
+                        badge: isDownloaded ? i18n.s.downloadedChip : null,
+                        album: ComicSummary(
+                          albumId: it.albumId,
+                          title: it.title,
+                          author: it.author,
+                          tags: it.tags,
+                          coverUrl: it.coverUrl,
+                        ),
+                        onTap: () => openAlbumDetailScreen(context, it.albumId),
                       ),
-                      onTap: () => openAlbumDetailScreen(context, it.albumId),
-                    ),
                     Positioned(
                       top: isCompactShelf ? 5 : 8,
                       left: isCompactShelf ? 5 : 8,
@@ -2271,7 +3287,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ],
                 );
               },
-              childCount: _shelfItems.length,
+              childCount: filteredShelfItems.length,
             ),
           ),
         ),

@@ -1,22 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { BookText, ChevronDown, ChevronUp, Palette, Tags } from 'lucide-react';
 import { api } from '../../api/client';
-import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { CommentCard } from '../../components/liquid/CommentCard';
+import { FavoriteTagsPanel } from '../../components/liquid/FavoriteTagsPanel';
+import { LiquidGlassDock, EditorialTabBar, PaginationBar, PillSelect, SkeletonCardGrid, SlidingRail, SoftTag, SoftTagRow } from '../../components/liquid/LiquidControls';
 import {
-  EditorialTabBar,
-  LiquidGlassDock,
-  PaginationBar,
-  PillSelect,
-  SkeletonCardGrid,
-  SlidingRail,
-  SoftTag,
-  SoftTagRow,
-} from '../../components/liquid/LiquidControls';
-import { localizeCategoryLabel, localizeSubCategoryLabel, resolveCategories, resolveSubCategories } from '../../utils/categories';
-import { filterBlockedAlbums } from '../../utils/filter';
+  extractCategoryBlocks,
+  localizeCategoryLabel,
+  localizeSubCategoryLabel,
+  resolveCategories,
+  resolveSubCategories,
+} from '../../utils/categories';
+import { useEnrichedBlockedAlbums } from '../../hooks/useBlockedTagEnrichment';
 import { useComicGrid } from '../../utils/grid';
 import { useI18n } from '../../i18n/useI18n';
 
@@ -71,6 +69,12 @@ export function ExplorePage() {
     () => resolveSubCategories(categoriesMetaQuery.data, category),
     [categoriesMetaQuery.data, category]
   );
+
+  const tagBlocks = useMemo(
+    () => extractCategoryBlocks(categoriesMetaQuery.data),
+    [categoriesMetaQuery.data]
+  );
+  const [blocksExpanded, setBlocksExpanded] = useState(false);
 
   const rankQuery = useQuery({
     queryKey: ['ranking', rankType, page, category],
@@ -137,28 +141,64 @@ export function ExplorePage() {
     } else forumQuery.refetch();
   };
 
-  const blockedTags = useAppStore((s) => s.blockedTags);
   const rawAlbums = tab === 'week' ? weekListQuery.data?.albums || [] : activeData?.albums || [];
-  const { visible: albums, hiddenCount } = useMemo(
-    () => filterBlockedAlbums(rawAlbums, blockedTags),
-    [rawAlbums, blockedTags]
-  );
   const pageSize = activeData?.page_size || 40;
+  const htmlHint = useMemo(() => {
+    if (tab === 'ranking') {
+      return { kind: 'ranking', ranking_type: rankType, category, page, page_size: pageSize };
+    }
+    if (tab === 'filter') {
+      return {
+        kind: 'filter',
+        category,
+        sub_category: subCategory || undefined,
+        order_by: orderBy,
+        time_range: timeRange,
+        page,
+        page_size: pageSize,
+      };
+    }
+    return undefined;
+  }, [tab, rankType, category, subCategory, orderBy, timeRange, page, pageSize]);
+  const { visible: albums, hiddenCount } = useEnrichedBlockedAlbums(rawAlbums, {
+    htmlHint,
+    enabled: tab !== 'forum',
+  });
 
   const handleSelectCategory = (nextCat: string) => {
     updateParams({ cat: nextCat === '0' ? undefined : nextCat, sub: undefined, page: 1 });
   };
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <p className="text-[12px] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--liquid-accent)' }}>
             {t('explore.eyebrow')}
           </p>
-          <h1 className="text-[32px] sm:text-[38px] font-medium tracking-[-0.03em] leading-[1.12]">
-            {t('explore.title')}
-          </h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-[32px] sm:text-[38px] font-medium tracking-[-0.03em] leading-[1.12]">
+              {t('explore.title')}
+            </h1>
+            <button
+              type="button"
+              onClick={() => navigate('/novels')}
+              className="md:hidden min-h-[32px] px-3 py-1 rounded-full inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer liquid-tactile"
+              style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+            >
+              <BookText className="w-3.5 h-3.5" />
+              {t('nav.novels')}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/creators')}
+              className="md:hidden min-h-[32px] px-3 py-1 rounded-full inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer liquid-tactile"
+              style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+            >
+              <Palette className="w-3.5 h-3.5" />
+              {t('nav.creators')}
+            </button>
+          </div>
         </div>
         <EditorialTabBar
           value={tab}
@@ -171,6 +211,61 @@ export function ExplorePage() {
           ]}
         />
       </div>
+
+      {/* 我的收藏标签 + 分类标签区块（合并为单张轻量化卡片） */}
+      <FavoriteTagsPanel
+        collapsible
+        compact
+        headerAccessory={
+          tagBlocks.length > 0 && (tab === 'ranking' || tab === 'filter') ? (
+            <button
+              type="button"
+              onClick={() => setBlocksExpanded((v) => !v)}
+              className="min-h-[30px] px-2.5 rounded-full inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer liquid-tactile"
+              style={{
+                backgroundColor: blocksExpanded ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
+                color: blocksExpanded ? 'var(--liquid-accent)' : 'var(--liquid-ink)',
+              }}
+              aria-expanded={blocksExpanded}
+            >
+              <Tags className="w-3.5 h-3.5" style={{ color: 'var(--liquid-accent)' }} />
+              <span>{t('explore.tagBlocks')}</span>
+              <span className="tabular-nums opacity-70">({tagBlocks.length})</span>
+              {blocksExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          ) : undefined
+        }
+        footerContent={
+          blocksExpanded && tagBlocks.length > 0 && (tab === 'ranking' || tab === 'filter') ? (
+            <div className="space-y-3 pt-3 border-t" style={{ borderColor: 'var(--liquid-separator)' }}>
+              {tagBlocks.map((block, idx) => (
+                <div key={`${block.title || 'block'}-${idx}`} className="space-y-1.5">
+                  <div className="text-[11.5px] font-semibold" style={{ color: 'var(--liquid-muted)' }}>
+                    {block.title ? td(block.title) : t('explore.tagBlocksDefault')}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {block.tags.map((tag) => (
+                      <button
+                        key={`${idx}-${tag}`}
+                        type="button"
+                        onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
+                        className="min-h-[28px] px-2.5 py-0.5 rounded-full text-[12px] font-medium cursor-pointer liquid-tactile"
+                        style={{
+                          backgroundColor: 'var(--liquid-fill-soft)',
+                          border: '1px solid var(--liquid-separator)',
+                          color: 'var(--liquid-ink)',
+                        }}
+                      >
+                        #{td(tag)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : undefined
+        }
+      />
 
       {/* L2 Tinted Glass Dock 筛选控制舱 */}
       {tab === 'ranking' && (
@@ -190,14 +285,17 @@ export function ExplorePage() {
               ]}
             />,
             <SoftTagRow key="cats">
-              {categories.map((c) => (
-                <SoftTag
-                  key={c.value}
-                  label={localizeCategoryLabel(c.value, c.label, language, convertRemote)}
-                  active={category === c.value}
-                  onClick={() => handleSelectCategory(c.value)}
-                />
-              ))}
+              {categories.map((c) => {
+                const label = localizeCategoryLabel(c.value, c.label, language, convertRemote);
+                return (
+                  <SoftTag
+                    key={c.value}
+                    label={label}
+                    active={category === c.value}
+                    onClick={() => handleSelectCategory(c.value)}
+                  />
+                );
+              })}
             </SoftTagRow>,
           ]}
         />

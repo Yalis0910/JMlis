@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -101,6 +103,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
             _total = 0;
             _hasNext = list.length >= 40;
           });
+          _triggerTagEnrichment();
         }
       } else {
         final PagedComicsResult res;
@@ -135,6 +138,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
             _total = res.total;
             _hasNext = _page < res.pageCount;
           });
+          _triggerTagEnrichment();
         }
       }
     } catch (e) {
@@ -146,6 +150,19 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
         setState(() => _loading = false);
       }
     }
+  }
+
+  void _triggerTagEnrichment() {
+    if (_items.isEmpty) return;
+    Map<String, dynamic>? htmlHint;
+    if (widget.kind == SectionListKind.latest) {
+      htmlHint = {'kind': 'latest', 'page': _page, 'page_size': 40};
+    } else if (widget.kind == SectionListKind.category) {
+      htmlHint = {'kind': 'filter', 'category': widget.category, 'order_by': 'mr', 'time_range': 'a', 'page': _page, 'page_size': 40};
+    } else if (widget.kind == SectionListKind.search && widget.query.isNotEmpty) {
+      htmlHint = {'kind': 'search', 'query': widget.query, 'search_type': 'all', 'order_by': 'mr', 'time_range': 'a', 'page': _page, 'page_size': 40};
+    }
+    unawaited(ref.read(hybridControllerProvider.notifier).enrichAlbumTagsIfNeeded(_items, htmlHint: htmlHint));
   }
 
   void _changePage(int nextPage) {
@@ -168,11 +185,15 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
     ref.listen<HybridState>(hybridControllerProvider, (prev, next) {
       if (prev != null && prev.activeMode != next.activeMode) {
         _load();
+      } else if (prev != null && prev.settings.blockedTags.join('|') != next.settings.blockedTags.join('|')) {
+        _triggerTagEnrichment();
       }
     });
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    ref.watch(hybridControllerProvider.select((s) => s.resolvedTagsVersion));
+    final ctrl = ref.read(hybridControllerProvider.notifier);
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
-    final visibleItems = filterBlockedComics(_items, blockedTags);
+    final visibleItems = filterBlockedComics(ctrl.hydrateComicsWithCachedTags(_items), blockedTags);
     final displayTitle = widget.kind == SectionListKind.latest
         ? i18n.s.latestUpdates
         : (widget.title == '分类作品'

@@ -20,36 +20,323 @@ class ComicSummary {
     this.coverFallbacks = const [],
     this.coverHeaders = const {},
   });
+
+  ComicSummary copyWith({List<String>? tags}) => ComicSummary(
+        albumId: albumId,
+        title: title,
+        author: author,
+        category: category,
+        tags: tags ?? this.tags,
+        coverUrl: coverUrl,
+        coverFallbacks: coverFallbacks,
+        coverHeaders: coverHeaders,
+      );
 }
 
-bool matchesBlockedTags(ComicSummary album, List<String> blockedTags) {
-  if (blockedTags.isEmpty) return false;
-  final needles = blockedTags
-      .map((t) => OpenCcManager.instance.convert(t.trim()).toLowerCase())
-      .where((t) => t.isNotEmpty)
-      .toList();
-  if (needles.isEmpty) return false;
-  final fields = <String>[
-    album.title,
-    album.author,
-    album.category,
-    ...album.tags,
-  ].expand((s) {
-    final lower = s.toLowerCase();
-    final conv = OpenCcManager.instance.convert(s).toLowerCase();
-    return conv == lower ? [lower] : [lower, conv];
-  }).toList();
-  for (final n in needles) {
-    for (final f in fields) {
-      if (f.contains(n)) return true;
+enum BlockRuleScope { all, tag, author, title }
+
+class BlockRuleVariant {
+  final String lower;
+  final RegExp? wordRegex;
+
+  const BlockRuleVariant({required this.lower, this.wordRegex});
+}
+
+class ParsedBlockRule {
+  final String raw;
+  final BlockRuleScope scope;
+  final bool exact;
+  final String term;
+  final List<BlockRuleVariant> variants;
+
+  const ParsedBlockRule({
+    required this.raw,
+    required this.scope,
+    required this.exact,
+    required this.term,
+    required this.variants,
+  });
+}
+
+final RegExp _kScopePrefixRe = RegExp(
+  r'^(?:(tag|tags|标签|標籤)\s*[:：]|(author|作者)\s*[:：]|(title|标题|標題|作品)\s*[:：])',
+  caseSensitive: false,
+);
+final RegExp _kShortAsciiRe = RegExp(r'^[a-z0-9]{1,3}$');
+final RegExp _kMultiSpaceRe = RegExp(r'\s+');
+final RegExp _kLeadingHashRe = RegExp(r'^[#＃]+\s*');
+final RegExp _kAuthorSplitRe = RegExp(r'[,，、/]+');
+
+String normalizeHalfWidth(String text) {
+  if (text.isEmpty) return '';
+  final buf = StringBuffer();
+  var changed = false;
+  for (var i = 0; i < text.length; i++) {
+    final code = text.codeUnitAt(i);
+    if (code == 0x3000) {
+      buf.writeCharCode(0x20);
+      changed = true;
+    } else if (code >= 0xFF01 && code <= 0xFF5E) {
+      buf.writeCharCode(code - 0xFEE0);
+      changed = true;
+    } else {
+      buf.writeCharCode(code);
+    }
+  }
+  final base = changed ? buf.toString() : text;
+  return base.replaceAll(_kMultiSpaceRe, ' ').trim();
+}
+
+String stripLeadingHashes(String text) {
+  return normalizeHalfWidth(text).replaceFirst(_kLeadingHashRe, '').trim();
+}
+
+List<String> _buildBlockTextVariants(String text) {
+  final norm = normalizeHalfWidth(text);
+  if (norm.isEmpty) return const [];
+  final rawLower = norm.toLowerCase();
+  final convLower = normalizeHalfWidth(OpenCcManager.instance.convert(norm)).toLowerCase();
+  if (convLower.isEmpty || convLower == rawLower) return [rawLower];
+  return [rawLower, convLower];
+}
+
+bool isSameCanonicalTag(String a, String b) {
+  final va = _buildBlockTextVariants(stripLeadingHashes(a));
+  final vb = _buildBlockTextVariants(stripLeadingHashes(b));
+  if (va.isEmpty || vb.isEmpty) return false;
+  final setB = vb.toSet();
+  return va.any(setB.contains);
+}
+
+String? findMatchingBlockRule(
+  List<String> blockedTags,
+  String term,
+  BlockRuleScope scope,
+) {
+  final termVariants = _buildBlockTextVariants(stripLeadingHashes(term));
+  if (termVariants.isEmpty) return null;
+  final termSet = termVariants.toSet();
+  for (final raw in blockedTags) {
+    final parsed = parseBlockRule(raw);
+    if (parsed == null) continue;
+    if (parsed.scope != BlockRuleScope.all && parsed.scope != scope) continue;
+    if (parsed.variants.any((v) => termSet.contains(v.lower))) {
+      return raw;
+    }
+  }
+  return null;
+}
+
+ParsedBlockRule? parseBlockRule(String rawInput) {
+  var work = normalizeHalfWidth(rawInput);
+  if (work.isEmpty) return null;
+
+  var exact = false;
+  var scope = BlockRuleScope.all;
+
+  if (work.startsWith('=')) {
+    exact = true;
+    work = work.substring(1).trim();
+  }
+
+  final scopeMatch = _kScopePrefixRe.firstMatch(work);
+  if (scopeMatch != null) {
+    if (scopeMatch.group(1) != null) {
+      scope = BlockRuleScope.tag;
+    } else if (scopeMatch.group(2) != null) {
+      scope = BlockRuleScope.author;
+    } else if (scopeMatch.group(3) != null) {
+      scope = BlockRuleScope.title;
+    }
+    work = work.substring(scopeMatch.end).trim();
+  }
+
+  if (work.startsWith('=')) {
+    exact = true;
+    work = work.substring(1).trim();
+  }
+
+  work = stripLeadingHashes(work);
+  if (work.isEmpty) return null;
+
+  final variants = _buildBlockTextVariants(work).map((lower) {
+    RegExp? wordRe;
+    if (!exact && _kShortAsciiRe.hasMatch(lower)) {
+      wordRe = RegExp('(?:^|[^a-z0-9])${RegExp.escape(lower)}(?:\$|[^a-z0-9])', caseSensitive: false);
+    }
+    return BlockRuleVariant(lower: lower, wordRegex: wordRe);
+  }).toList(growable: false);
+
+  if (variants.isEmpty) return null;
+  return ParsedBlockRule(
+    raw: rawInput.trim(),
+    scope: scope,
+    exact: exact,
+    term: work,
+    variants: variants,
+  );
+}
+
+String formatScopedBlockRule(
+  String rawInput, {
+  BlockRuleScope scope = BlockRuleScope.all,
+  bool exact = false,
+}) {
+  final parsed = parseBlockRule(rawInput);
+  if (parsed == null) return '';
+  final finalScope = scope != BlockRuleScope.all ? scope : parsed.scope;
+  final finalExact = exact || parsed.exact;
+  final prefix = switch (finalScope) {
+    BlockRuleScope.all => '',
+    BlockRuleScope.tag => 'tag:',
+    BlockRuleScope.author => 'author:',
+    BlockRuleScope.title => 'title:',
+  };
+  return '$prefix${finalExact ? '=' : ''}${parsed.term}';
+}
+
+List<ParsedBlockRule> compileBlockRules(List<String> blockedTags) {
+  if (blockedTags.isEmpty) return const [];
+  final rules = <ParsedBlockRule>[];
+  for (final raw in blockedTags) {
+    final parsed = parseBlockRule(raw);
+    if (parsed != null) rules.add(parsed);
+  }
+  return rules;
+}
+
+bool _fieldMatchesRule(List<String> values, ParsedBlockRule rule, {required bool isTokenList}) {
+  if (values.isEmpty) return false;
+  for (final rawVal in values) {
+    final candidates = _buildBlockTextVariants(rawVal);
+    if (candidates.isEmpty) continue;
+    for (final rv in rule.variants) {
+      for (final cv in candidates) {
+        if (rule.exact) {
+          if (cv == rv.lower) return true;
+        } else if (rv.wordRegex != null) {
+          if (isTokenList ? (cv == rv.lower || rv.wordRegex!.hasMatch(cv)) : rv.wordRegex!.hasMatch(cv)) {
+            return true;
+          }
+        } else if (cv.contains(rv.lower)) {
+          return true;
+        }
+      }
     }
   }
   return false;
 }
 
+ParsedBlockRule? matchComicWithCompiledRules({
+  required String title,
+  required List<String> authors,
+  required List<String> tags,
+  required String category,
+  required List<ParsedBlockRule> rules,
+}) {
+  if (rules.isEmpty) return null;
+  final titleValues = title.trim().isNotEmpty ? [title] : const <String>[];
+  final authorValues = <String>[];
+  for (final a in authors) {
+    final clean = a.trim();
+    if (clean.isEmpty) continue;
+    for (final part in clean.split(_kAuthorSplitRe)) {
+      final p = part.trim();
+      if (p.isNotEmpty) authorValues.add(p);
+    }
+    authorValues.add(clean);
+  }
+  final tagValues = tags.map(stripLeadingHashes).where((t) => t.isNotEmpty).toList(growable: false);
+  final categoryValues = category.trim().isNotEmpty ? [category.trim()] : const <String>[];
+
+  for (final rule in rules) {
+    switch (rule.scope) {
+      case BlockRuleScope.title:
+        if (_fieldMatchesRule(titleValues, rule, isTokenList: false)) return rule;
+        break;
+      case BlockRuleScope.author:
+        if (_fieldMatchesRule(authorValues, rule, isTokenList: true)) return rule;
+        break;
+      case BlockRuleScope.tag:
+        if (_fieldMatchesRule(tagValues, rule, isTokenList: true)) return rule;
+        break;
+      case BlockRuleScope.all:
+        if (_fieldMatchesRule(tagValues, rule, isTokenList: true) ||
+            _fieldMatchesRule(titleValues, rule, isTokenList: false) ||
+            _fieldMatchesRule(authorValues, rule, isTokenList: true) ||
+            _fieldMatchesRule(categoryValues, rule, isTokenList: true)) {
+          return rule;
+        }
+        break;
+    }
+  }
+  return null;
+}
+
+ParsedBlockRule? matchBlockedComic(ComicSummary album, List<String> blockedTags) {
+  final rules = compileBlockRules(blockedTags);
+  if (rules.isEmpty) return null;
+  return matchComicWithCompiledRules(
+    title: album.title,
+    authors: album.author.isNotEmpty ? [album.author] : const [],
+    tags: album.tags,
+    category: album.category,
+    rules: rules,
+  );
+}
+
+ParsedBlockRule? matchBlockedDetail(ComicDetail detail, List<String> blockedTags) {
+  final rules = compileBlockRules(blockedTags);
+  if (rules.isEmpty) return null;
+  return matchComicWithCompiledRules(
+    title: detail.title,
+    authors: detail.authors,
+    tags: detail.tags,
+    category: '',
+    rules: rules,
+  );
+}
+
+bool matchesBlockedTags(ComicSummary album, List<String> blockedTags) {
+  return matchBlockedComic(album, blockedTags) != null;
+}
+
 List<ComicSummary> filterBlockedComics(List<ComicSummary> albums, List<String> blockedTags) {
   if (blockedTags.isEmpty || albums.isEmpty) return albums;
-  return albums.where((a) => !matchesBlockedTags(a, blockedTags)).toList();
+  final rules = compileBlockRules(blockedTags);
+  if (rules.isEmpty) return albums;
+  return albums
+      .where(
+        (a) =>
+            matchComicWithCompiledRules(
+              title: a.title,
+              authors: a.author.isNotEmpty ? [a.author] : const [],
+              tags: a.tags,
+              category: a.category,
+              rules: rules,
+            ) ==
+            null,
+      )
+      .toList();
+}
+
+List<NovelSummaryModel> filterBlockedNovels(List<NovelSummaryModel> novels, List<String> blockedTags) {
+  if (blockedTags.isEmpty || novels.isEmpty) return novels;
+  final rules = compileBlockRules(blockedTags);
+  if (rules.isEmpty) return novels;
+  return novels
+      .where(
+        (n) =>
+            matchComicWithCompiledRules(
+              title: n.name,
+              authors: n.author.isNotEmpty ? [n.author] : const [],
+              tags: const [],
+              category: '',
+              rules: rules,
+            ) ==
+            null,
+      )
+      .toList();
 }
 
 class ComicEpisode {
@@ -244,6 +531,40 @@ class FavoriteFolder {
   const FavoriteFolder({required this.folderId, required this.name});
 }
 
+class FavoriteTagItem {
+  final String tag;
+  final String updatedAt;
+
+  const FavoriteTagItem({
+    required this.tag,
+    this.updatedAt = '',
+  });
+
+  factory FavoriteTagItem.fromJson(Map<String, dynamic> json) => FavoriteTagItem(
+        tag: '${json['tag'] ?? ''}'.trim(),
+        updatedAt: '${json['updated_at'] ?? json['updatedAt'] ?? ''}'.trim(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'tag': tag,
+        'updated_at': updatedAt,
+      };
+}
+
+class SyncPreferencesResult {
+  final List<String> blockedTags;
+  final int blockedTagsUpdatedAt;
+  final List<String> localFavoriteTags;
+  final int localFavoriteTagsUpdatedAt;
+
+  const SyncPreferencesResult({
+    this.blockedTags = const [],
+    this.blockedTagsUpdatedAt = 0,
+    this.localFavoriteTags = const [],
+    this.localFavoriteTagsUpdatedAt = 0,
+  });
+}
+
 class FavoritePageResult {
   final List<ComicSummary> albums;
   final List<FavoriteFolder> folders;
@@ -271,26 +592,48 @@ class CheckinResult {
 class CategoryOptionItem {
   final String value;
   final String label;
+  final String totalAlbums;
 
-  const CategoryOptionItem({required this.value, required this.label});
+  const CategoryOptionItem({
+    required this.value,
+    required this.label,
+    this.totalAlbums = '',
+  });
 }
 
 class SubCategoryOptionItem {
+  final String cid;
   final String slug;
   final String name;
 
-  const SubCategoryOptionItem({required this.slug, required this.name});
+  const SubCategoryOptionItem({
+    this.cid = '',
+    required this.slug,
+    required this.name,
+  });
+}
+
+class CategoryBlockItem {
+  final String title;
+  final List<String> tags;
+
+  const CategoryBlockItem({
+    this.title = '',
+    this.tags = const [],
+  });
 }
 
 class CategoryMetaResult {
   final List<CategoryOptionItem> categories;
   final List<String> hotTags;
   final Map<String, List<SubCategoryOptionItem>> subCategories;
+  final List<CategoryBlockItem> blocks;
 
   const CategoryMetaResult({
     this.categories = const [],
     this.hotTags = const [],
     this.subCategories = const {},
+    this.blocks = const [],
   });
 
   static const allowedSearchCategorySlugs = <String>{
@@ -1365,4 +1708,284 @@ class TrackedComicRecord {
         remoteChapterCount: parseJsonInt(json['remote_chapter_count']),
         deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
       );
+}
+
+class CloudTrackingItemModel {
+  final String albumId;
+  final String title;
+  final String coverUrl;
+  final String updateAt;
+  final List<String> coverFallbacks;
+  final Map<String, String> coverHeaders;
+
+  const CloudTrackingItemModel({
+    required this.albumId,
+    this.title = '',
+    this.coverUrl = '',
+    this.updateAt = '',
+    this.coverFallbacks = const [],
+    this.coverHeaders = const {},
+  });
+}
+
+class CloudTrackingPageResult {
+  final int total;
+  final int page;
+  final List<CloudTrackingItemModel> items;
+
+  const CloudTrackingPageResult({
+    this.total = 0,
+    this.page = 1,
+    this.items = const [],
+  });
+}
+
+class NovelSummaryModel {
+  final String id;
+  final String name;
+  final String author;
+  final String coverUrl;
+  final List<String> coverFallbacks;
+  final Map<String, String> coverHeaders;
+  final bool liked;
+  final bool? isFavorite;
+  final String updateAt;
+  final String likes;
+  final String lastChapterIndex;
+  final String lastChapterTitle;
+
+  const NovelSummaryModel({
+    required this.id,
+    this.name = '',
+    this.author = '',
+    this.coverUrl = '',
+    this.coverFallbacks = const [],
+    this.coverHeaders = const {},
+    this.liked = false,
+    this.isFavorite,
+    this.updateAt = '',
+    this.likes = '0',
+    this.lastChapterIndex = '',
+    this.lastChapterTitle = '',
+  });
+}
+
+class NovelChapterMetaModel {
+  final String ncid;
+  final String title;
+  final String sort;
+  final String createdAt;
+  final bool isNeedBuyNc;
+  final bool isNeedLogin;
+  final bool isNew;
+  final bool purchased;
+
+  const NovelChapterMetaModel({
+    required this.ncid,
+    this.title = '',
+    this.sort = '',
+    this.createdAt = '',
+    this.isNeedBuyNc = false,
+    this.isNeedLogin = false,
+    this.isNew = false,
+    this.purchased = false,
+  });
+}
+
+class NovelDetailModel {
+  final String id;
+  final String name;
+  final String coverUrl;
+  final List<String> coverFallbacks;
+  final Map<String, String> coverHeaders;
+  final String description;
+  final String totalViews;
+  final String likes;
+  final bool isEnd;
+  final String serialStatus;
+  final String author;
+  final List<String> tags;
+  final bool liked;
+  final bool? isFavorite;
+  final List<NovelChapterMetaModel> chapters;
+  final List<NovelSummaryModel> related;
+  final List<CommentItemModel> comments;
+
+  const NovelDetailModel({
+    required this.id,
+    this.name = '',
+    this.coverUrl = '',
+    this.coverFallbacks = const [],
+    this.coverHeaders = const {},
+    this.description = '',
+    this.totalViews = '0',
+    this.likes = '0',
+    this.isEnd = false,
+    this.serialStatus = '',
+    this.author = '',
+    this.tags = const [],
+    this.liked = false,
+    this.isFavorite,
+    this.chapters = const [],
+    this.related = const [],
+    this.comments = const [],
+  });
+}
+
+class NovelChapterContentModel {
+  final String ncid;
+  final String nid;
+  final String name;
+  final String title;
+  final String contentText;
+  final List<String> paragraphs;
+  final String adddt;
+
+  const NovelChapterContentModel({
+    required this.ncid,
+    this.nid = '',
+    this.name = '',
+    this.title = '',
+    this.contentText = '',
+    this.paragraphs = const [],
+    this.adddt = '',
+  });
+}
+
+class NovelFavoritesPageResult {
+  final List<NovelSummaryModel> novels;
+  final List<FavoriteFolder> folders;
+  final int total;
+  final int page;
+
+  const NovelFavoritesPageResult({
+    this.novels = const [],
+    this.folders = const [],
+    this.total = 0,
+    this.page = 1,
+  });
+}
+
+class CreatorAuthorMetaModel {
+  final String id;
+  final String name;
+  final String avatarUrl;
+  final String backgroundUrl;
+  final Map<String, String> headers;
+  final String updateDate;
+
+  const CreatorAuthorMetaModel({
+    required this.id,
+    this.name = '',
+    this.avatarUrl = '',
+    this.backgroundUrl = '',
+    this.headers = const {},
+    this.updateDate = '',
+  });
+}
+
+class CreatorWorkMetaModel {
+  final String id;
+  final String name;
+  final String coverUrl;
+  final Map<String, String> headers;
+  final String platformName;
+  final String workDate;
+  final String authorName;
+  final String authorId;
+
+  const CreatorWorkMetaModel({
+    required this.id,
+    this.name = '',
+    this.coverUrl = '',
+    this.headers = const {},
+    this.platformName = '',
+    this.workDate = '',
+    this.authorName = '',
+    this.authorId = '',
+  });
+}
+
+class CreatorSponsorModel {
+  final String platformUrl;
+  final String platformName;
+
+  const CreatorSponsorModel({
+    this.platformUrl = '',
+    this.platformName = '',
+  });
+}
+
+class CreatorAuthorWorksPageResult {
+  final String creatorId;
+  final String workTitle;
+  final String authorName;
+  final String workDate;
+  final String avatarUrl;
+  final String backgroundUrl;
+  final Map<String, String> headers;
+  final List<CreatorSponsorModel> sponsors;
+  final List<CreatorWorkMetaModel> works;
+  final Map<String, dynamic> filters;
+  final String error;
+
+  const CreatorAuthorWorksPageResult({
+    required this.creatorId,
+    this.workTitle = '',
+    this.authorName = '',
+    this.workDate = '',
+    this.avatarUrl = '',
+    this.backgroundUrl = '',
+    this.headers = const {},
+    this.sponsors = const [],
+    this.works = const [],
+    this.filters = const {},
+    this.error = '',
+  });
+}
+
+class CreatorWorkInfoModel {
+  final String workId;
+  final String workDate;
+  final String authorName;
+  final String workTitle;
+  final List<CreatorWorkMetaModel> relatedWorks;
+
+  const CreatorWorkInfoModel({
+    required this.workId,
+    this.workDate = '',
+    this.authorName = '',
+    this.workTitle = '',
+    this.relatedWorks = const [],
+  });
+}
+
+class CreatorWorkImageItem {
+  final int page;
+  final String url;
+  final Map<String, String> headers;
+
+  const CreatorWorkImageItem({
+    required this.page,
+    required this.url,
+    this.headers = const {},
+  });
+}
+
+class CreatorWorkDetailModel {
+  final String id;
+  final String name;
+  final int totalPage;
+  final List<CreatorWorkImageItem> images;
+  final String content;
+  final String adddt;
+
+  const CreatorWorkDetailModel({
+    required this.id,
+    this.name = '',
+    this.totalPage = 0,
+    this.images = const [],
+    this.content = '',
+    this.adddt = '',
+  });
 }

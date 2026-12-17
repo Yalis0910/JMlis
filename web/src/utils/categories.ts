@@ -4,11 +4,18 @@ import { convertTraditionalToSimplified, type AppLanguage } from './opencc';
 export interface CategoryOption {
   value: string;
   label: string;
+  totalAlbums?: string;
 }
 
 export interface SubCategoryOption {
+  cid?: string;
   slug: string;
   name: string;
+}
+
+export interface CategoryTagBlock {
+  title: string;
+  tags: string[];
 }
 
 export const FALLBACK_CATEGORIES: CategoryOption[] = [
@@ -177,10 +184,10 @@ const ALLOWED_SEARCH_CATEGORIES = new Set(['another_cosplay', '3D', '禁漫漢�
 
 /** 合并服务端 /categories 动态元数据与本地兜底主分类，按 slug 与 label 双重去重，并保留已适配的搜索快捷项。 */
 export function resolveCategories(meta?: CategoriesMeta): CategoryOption[] {
-  const map = new Map<string, string>();
+  const map = new Map<string, CategoryOption>();
   const seenLabels = new Set<string>();
   for (const item of FALLBACK_CATEGORIES) {
-    map.set(item.value, item.label);
+    map.set(item.value, { ...item });
     seenLabels.add(item.label.toLowerCase());
   }
   for (const raw of meta?.categories || []) {
@@ -190,32 +197,80 @@ export function resolveCategories(meta?: CategoriesMeta): CategoryOption[] {
     if (raw.type === 'search' && !ALLOWED_SEARCH_CATEGORIES.has(value)) continue;
     const label = String(raw.name ?? raw.title ?? '').trim();
     if (!value || !label) continue;
-    if (!map.has(value) && !seenLabels.has(label.toLowerCase())) {
-      map.set(value, label);
+    const totalAlbumsRaw = raw.total_albums ?? raw.totalAlbums;
+    const totalAlbums = totalAlbumsRaw != null && String(totalAlbumsRaw).trim() !== '' && String(totalAlbumsRaw) !== '0'
+      ? String(totalAlbumsRaw).trim()
+      : undefined;
+    const existing = map.get(value);
+    if (existing) {
+      if (totalAlbums && !existing.totalAlbums) {
+        existing.totalAlbums = totalAlbums;
+      }
+    } else if (!seenLabels.has(label.toLowerCase())) {
+      map.set(value, { value, label, totalAlbums });
       seenLabels.add(label.toLowerCase());
     }
   }
-  return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  return Array.from(map.values());
 }
 
 export function resolveSubCategories(meta: CategoriesMeta | undefined, category: string): SubCategoryOption[] {
   const fromMeta = meta?.sub_categories?.[category];
   if (Array.isArray(fromMeta) && fromMeta.length > 0) return fromMeta;
+  const matched = (meta?.categories || []).find(
+    (c) => String(c.slug ?? '').trim() === category || String(c.id ?? '').trim() === category
+  );
+  const inlineSubs = matched?.sub_categories;
+  if (Array.isArray(inlineSubs) && inlineSubs.length > 0) {
+    return inlineSubs
+      .map((s) => {
+        const obj = s as Record<string, unknown>;
+        return {
+          cid: obj.cid != null ? String(obj.cid) : obj.CID != null ? String(obj.CID) : undefined,
+          slug: String(obj.slug ?? '').trim(),
+          name: String(obj.name ?? obj.slug ?? '').trim(),
+        };
+      })
+      .filter((s) => s.slug.length > 0);
+  }
   return FALLBACK_SUB_CATEGORIES[category] || [];
 }
 
-/** 从 /categories 返回的 blocks 块中提取官方热门标签列表。 */
-export function extractHotTags(meta?: CategoriesMeta, limit = 18): string[] {
-  const seen = new Set<string>();
-  const tags: string[] = [];
+/** 从 /categories 返回的 blocks 块中提取结构化标签分组。 */
+export function extractCategoryBlocks(meta?: CategoriesMeta): CategoryTagBlock[] {
+  const result: CategoryTagBlock[] = [];
   for (const block of meta?.blocks || []) {
-    const items = Array.isArray(block.content) ? block.content : [];
-    for (const entry of items) {
+    const title = String(block.title ?? '').trim();
+    const seen = new Set<string>();
+    const tags: string[] = [];
+    const source = Array.isArray(block.tags) && block.tags.length > 0
+      ? block.tags
+      : Array.isArray(block.content)
+        ? block.content
+        : [];
+    for (const entry of source) {
       const text =
         typeof entry === 'string'
           ? entry.trim()
           : String((entry as Record<string, unknown>)?.name ?? (entry as Record<string, unknown>)?.title ?? '').trim();
       if (!text || seen.has(text)) continue;
+      seen.add(text);
+      tags.push(text);
+    }
+    if (tags.length > 0) {
+      result.push({ title, tags });
+    }
+  }
+  return result;
+}
+
+/** 从 /categories 返回的 blocks 块中提取官方热门标签列表（兜底用）。 */
+export function extractHotTags(meta?: CategoriesMeta, limit = 18): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const block of extractCategoryBlocks(meta)) {
+    for (const text of block.tags) {
+      if (seen.has(text)) continue;
       seen.add(text);
       tags.push(text);
       if (tags.length >= limit) return tags;

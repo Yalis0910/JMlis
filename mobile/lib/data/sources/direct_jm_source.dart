@@ -58,6 +58,11 @@ class DirectJmSource implements ComicDataSource {
   static const _kAvs = 'direct_jm_avs';
   static const _kProfile = 'direct_jm_profile';
   static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
+  static const _kAlbumTagsCache = 'direct_album_tags_cache_v1';
+
+  final Map<String, List<String>> _albumTagsMemCache = <String, List<String>>{};
+  Future<void>? _albumTagsLoadFuture;
+  DateTime _tagEnrichBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
   static const _kPinnedImageDomains = 'direct_jm_pinned_image_domains';
 
   final Dio _dio = Dio(
@@ -364,7 +369,13 @@ class DirectJmSource implements ComicDataSource {
           return {};
         }
         final decoded = JmCrypto.decodeRespData(encoded, '$ts');
-        final parsed = jsonDecode(decoded);
+        dynamic parsed;
+        try {
+          parsed = jsonDecode(decoded);
+        } on FormatException {
+          if (validate != null) rethrow;
+          return decoded;
+        }
         if (validate != null && !validate(parsed)) {
           throw const FormatException('invalid or incomplete api payload');
         }
@@ -707,12 +718,13 @@ class DirectJmSource implements ComicDataSource {
   Future<CategoryMetaResult> getCategoriesMeta() async {
     final raw = await _reqApi('/categories');
     final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
-    final catMap = <String, String>{
-      for (final c in CategoryMetaResult.fallbackCategories) c.value: c.label,
+    final catMap = <String, CategoryOptionItem>{
+      for (final c in CategoryMetaResult.fallbackCategories) c.value: c,
     };
     final seenLabels = <String>{
       for (final c in CategoryMetaResult.fallbackCategories) c.label.toLowerCase(),
     };
+    final subMap = <String, List<SubCategoryOptionItem>>{...CategoryMetaResult.fallbackSubCategories};
     for (final item in (d['categories'] as List?) ?? const []) {
       if (item is! Map) continue;
       final m = Map<String, dynamic>.from(item);
@@ -721,26 +733,101 @@ class DirectJmSource implements ComicDataSource {
       final id = '${m['id'] ?? ''}'.trim();
       final val = slug.isNotEmpty ? slug : id;
       final label = '${m['name'] ?? m['title'] ?? ''}'.trim();
-      if (val.isNotEmpty && label.isNotEmpty && !catMap.containsKey(val) && seenLabels.add(label.toLowerCase())) {
-        catMap[val] = label;
+      final totalRaw = '${m['total_albums'] ?? ''}'.trim();
+      final totalAlbums = (totalRaw.isNotEmpty && totalRaw != '0') ? totalRaw : '';
+      if (val.isNotEmpty && label.isNotEmpty) {
+        final existing = catMap[val];
+        if (existing != null) {
+          if (totalAlbums.isNotEmpty && existing.totalAlbums.isEmpty) {
+            catMap[val] = CategoryOptionItem(value: existing.value, label: existing.label, totalAlbums: totalAlbums);
+          }
+        } else if (seenLabels.add(label.toLowerCase())) {
+          catMap[val] = CategoryOptionItem(value: val, label: label, totalAlbums: totalAlbums);
+        }
+      }
+      final rawSubs = (m['sub_categories'] as List?) ?? const [];
+      if (val.isNotEmpty && rawSubs.isNotEmpty) {
+        final parsedSubs = <SubCategoryOptionItem>[];
+        final seenSub = <String>{};
+        for (final scRaw in rawSubs) {
+          if (scRaw is! Map) continue;
+          final sc = Map<String, dynamic>.from(scRaw);
+          final scSlug = '${sc['slug'] ?? ''}'.trim();
+          final scName = '${sc['name'] ?? sc['title'] ?? ''}'.trim();
+          if (scSlug.isEmpty || !seenSub.add(scSlug)) continue;
+          parsedSubs.add(SubCategoryOptionItem(
+            cid: '${sc['CID'] ?? sc['cid'] ?? sc['id'] ?? ''}'.trim(),
+            slug: scSlug,
+            name: scName.isNotEmpty ? scName : scSlug,
+          ));
+        }
+        if (parsedSubs.isNotEmpty) {
+          for (final ex in subMap[val] ?? const <SubCategoryOptionItem>[]) {
+            if (seenSub.add(ex.slug)) parsedSubs.add(ex);
+          }
+          subMap[val] = parsedSubs;
+        }
       }
     }
     final hotTags = <String>[];
     final seen = <String>{};
+    final blocks = <CategoryBlockItem>[];
     for (final b in (d['blocks'] as List?) ?? const []) {
       if (b is! Map) continue;
+      final blockTitle = '${b['title'] ?? ''}'.trim();
+      final blockTags = <String>[];
+      final seenBlock = <String>{};
       for (final entry in (b['content'] as List?) ?? const []) {
         final t = entry is Map ? '${entry['name'] ?? entry['title'] ?? ''}'.trim() : '$entry'.trim();
-        if (t.isNotEmpty && seen.add(t)) {
-          hotTags.add(t);
+        if (t.isNotEmpty) {
+          if (seenBlock.add(t)) blockTags.add(t);
+          if (seen.add(t)) hotTags.add(t);
         }
+      }
+      if (blockTags.isNotEmpty) {
+        blocks.add(CategoryBlockItem(title: blockTitle, tags: blockTags));
       }
     }
     return CategoryMetaResult(
-      categories: catMap.entries.map((e) => CategoryOptionItem(value: e.key, label: e.value)).toList(),
+      categories: catMap.values.toList(),
       hotTags: hotTags,
-      subCategories: const {},
+      subCategories: subMap,
+      blocks: blocks,
     );
+  }
+
+  @override
+  Future<List<String>> getHotTags() async {
+    final tags = <String>[];
+    final seen = <String>{};
+    void addEntry(dynamic entry) {
+      final t = entry is Map
+          ? '${entry['name'] ?? entry['tag'] ?? entry['title'] ?? ''}'.trim()
+          : '$entry'.trim();
+      if (t.isNotEmpty && seen.add(t)) {
+        tags.add(t);
+      }
+    }
+
+    try {
+      final raw = await _reqApi('/hot_tags');
+      if (raw is List) {
+        for (final entry in raw) {
+          addEntry(entry);
+        }
+      } else if (raw is Map) {
+        final list = (raw['list'] as List?) ?? (raw['tags'] as List?) ?? (raw['data'] as List?) ?? const [];
+        for (final entry in list) {
+          addEntry(entry);
+        }
+      }
+    } catch (_) {}
+
+    if (tags.isEmpty) {
+      final meta = await getCategoriesMeta();
+      return meta.hotTags;
+    }
+    return tags;
   }
 
   @override
@@ -883,7 +970,13 @@ class DirectJmSource implements ComicDataSource {
   }
 
   @override
-  Future<ComicDetail> getAlbumDetail(String albumId) async {
+  Future<ComicDetail> getAlbumDetail(String albumId) =>
+      _fetchAlbumDetailInternal(albumId, persistTagCache: true);
+
+  Future<ComicDetail> _fetchAlbumDetailInternal(
+    String albumId, {
+    bool persistTagCache = true,
+  }) async {
     dynamic raw;
     try {
       raw = await _reqApi('/album', query: {'id': albumId});
@@ -916,7 +1009,7 @@ class DirectJmSource implements ComicDataSource {
             .toList();
 
     final covers = _coverUrls('${d['id']}');
-    return ComicDetail(
+    final detail = ComicDetail(
       albumId: '${d['id']}',
       title: '${d['name'] ?? ''}',
       authors: (d['author'] as List?)?.map((e) => '$e').toList() ?? const [],
@@ -939,6 +1032,107 @@ class DirectJmSource implements ComicDataSource {
       isFavorite: d['is_favorite'] == true,
       liked: d['liked'] == true,
     );
+    if (persistTagCache) {
+      await _saveAlbumTagsCache({detail.albumId: detail.tags});
+    } else {
+      await _ensureAlbumTagsCacheLoaded();
+      _albumTagsMemCache.remove(detail.albumId);
+      _albumTagsMemCache[detail.albumId] = detail.tags;
+    }
+    return detail;
+  }
+
+  Future<void> _ensureAlbumTagsCacheLoaded() {
+    return _albumTagsLoadFuture ??= () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(_kAlbumTagsCache);
+        if (raw == null || raw.isEmpty) return;
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v is List) {
+              _albumTagsMemCache.putIfAbsent(
+                '$k',
+                () => v.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList(),
+              );
+            }
+          });
+        }
+      } catch (_) {}
+    }();
+  }
+
+  Future<void> _saveAlbumTagsCache(Map<String, List<String>> additions) async {
+    if (additions.isEmpty) return;
+    await _ensureAlbumTagsCacheLoaded();
+    additions.forEach((aid, tags) {
+      final clean = aid.trim();
+      if (clean.isEmpty) return;
+      _albumTagsMemCache.remove(clean);
+      _albumTagsMemCache[clean] = tags;
+    });
+    while (_albumTagsMemCache.length > 1000) {
+      _albumTagsMemCache.remove(_albumTagsMemCache.keys.first);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kAlbumTagsCache, jsonEncode(_albumTagsMemCache));
+    } catch (_) {}
+  }
+
+  @override
+  Future<Map<String, List<String>>> fetchAlbumTagsBatch(
+    List<String> albumIds, {
+    Map<String, dynamic>? htmlHint,
+  }) async {
+    await _ensureAlbumTagsCacheLoaded();
+    final cleanIds = albumIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
+    if (cleanIds.isEmpty) return const {};
+
+    final result = <String, List<String>>{};
+    final missing = <String>[];
+    for (final aid in cleanIds) {
+      final hit = _albumTagsMemCache[aid];
+      if (hit != null) {
+        result[aid] = hit;
+      } else {
+        missing.add(aid);
+      }
+    }
+
+    if (missing.isEmpty || DateTime.now().isBefore(_tagEnrichBlockedUntil)) {
+      return result;
+    }
+
+    final targets = missing.where((aid) => RegExp(r'^\d+$').hasMatch(aid)).take(12).toList();
+    final fetched = <String, List<String>>{};
+    var consecutiveFails = 0;
+
+    for (var i = 0; i < targets.length; i += 2) {
+      if (DateTime.now().isBefore(_tagEnrichBlockedUntil)) break;
+      final batch = targets.skip(i).take(2).toList();
+      await Future.wait(
+        batch.map((aid) async {
+          try {
+            final detail = await _fetchAlbumDetailInternal(aid, persistTagCache: false);
+            fetched[aid] = detail.tags;
+            result[aid] = detail.tags;
+            consecutiveFails = 0;
+          } catch (_) {
+            consecutiveFails += 1;
+            if (consecutiveFails >= 3) {
+              _tagEnrichBlockedUntil = DateTime.now().add(const Duration(seconds: 60));
+            }
+          }
+        }),
+      );
+    }
+
+    if (fetched.isNotEmpty) {
+      await _saveAlbumTagsCache(fetched);
+    }
+    return result;
   }
 
   static List<String> _extractImageNames(dynamic raw) {
@@ -1292,6 +1486,126 @@ class DirectJmSource implements ComicDataSource {
     return _toggleFavorite(albumId, expectedType: 'remove');
   }
 
+  void _checkFolderOpResponse(dynamic res, String fallbackMsg) {
+    if (res is Map) {
+      final status = '${res['status'] ?? ''}'.trim().toLowerCase();
+      if (status.isNotEmpty && status != 'ok') {
+        final msg = '${res['msg'] ?? ''}'.trim();
+        throw Exception(msg.isNotEmpty ? msg : fallbackMsg);
+      }
+    }
+  }
+
+  Future<bool> _ensureAlbumFavorited(String albumId) async {
+    bool? wasFav;
+    try {
+      final rawDetail = await _reqApi('/album', query: {'id': albumId});
+      if (rawDetail is Map && rawDetail['is_favorite'] is bool) {
+        wasFav = rawDetail['is_favorite'] as bool;
+      }
+    } catch (_) {
+      wasFav = null;
+    }
+
+    if (wasFav == true) return true;
+
+    final res = await _reqApi('/favorite', get: false, formData: {'aid': albumId});
+    final typeStr = res is Map ? '${res['type'] ?? ''}'.trim().toLowerCase() : '';
+    if (typeStr == 'remove') {
+      await _reqApi('/favorite', get: false, formData: {'aid': albumId});
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<void> manageFavoriteFolder({
+    required String type,
+    String? folderId,
+    String? folderName,
+    String? albumId,
+  }) {
+    return _runAuthed(() async {
+      final op = type.trim().toLowerCase() == 'rename' ? 'edit' : type.trim().toLowerCase();
+      if (op == 'move' && albumId != null && albumId.isNotEmpty) {
+        await _ensureAlbumFavorited(albumId);
+      }
+      final res = await _reqApi(
+        '/favorite_folder',
+        get: false,
+        formData: {
+          'type': op,
+          if (folderId != null && folderId.isNotEmpty) 'folder_id': folderId,
+          if (folderName != null && folderName.isNotEmpty) 'folder_name': folderName,
+          if (albumId != null && albumId.isNotEmpty) 'aid': albumId,
+        },
+      );
+      _checkFolderOpResponse(res, '收藏夹操作失败');
+    });
+  }
+
+  static List<FavoriteTagItem> parseTagFavorites(dynamic raw) {
+    if (raw is! Map) return const [];
+    final list = (raw['list'] as List?) ?? const [];
+    final out = <FavoriteTagItem>[];
+    final seen = <String>{};
+    for (final item in list) {
+      if (item is! Map) continue;
+      final parsed = FavoriteTagItem.fromJson(Map<String, dynamic>.from(item));
+      if (parsed.tag.isNotEmpty && seen.add(parsed.tag)) {
+        out.add(parsed);
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<List<FavoriteTagItem>> getFavoriteTags() {
+    return _runAuthed(() async {
+      final raw = await _reqApi('/tags_favorite');
+      return parseTagFavorites(raw);
+    });
+  }
+
+  Future<List<FavoriteTagItem>> _updateFavoriteTags(String opType, List<String> tags) {
+    final cleaned = <String>[];
+    final seen = <String>{};
+    for (final t in tags) {
+      final v = t.trim();
+      if (v.isNotEmpty && seen.add(v)) {
+        cleaned.add(v);
+      }
+    }
+    if (cleaned.isEmpty) {
+      throw Exception('标签不能为空');
+    }
+    return _runAuthed(() async {
+      final res = await _reqApi(
+        '/tags_favorite_update',
+        get: false,
+        formData: {'type': opType, 'tags': cleaned.join(',')},
+      );
+      if (res is Map) {
+        final status = '${res['status'] ?? ''}'.trim().toLowerCase();
+        if (status != 'ok') {
+          final msg = '${res['msg'] ?? ''}'.trim();
+          throw Exception(msg.isNotEmpty ? msg : '更新云端收藏标签失败');
+        }
+      }
+      return getFavoriteTags();
+    });
+  }
+
+  @override
+  Future<List<FavoriteTagItem>> addFavoriteTags(List<String> tags) {
+    return _updateFavoriteTags('add', tags);
+  }
+
+  @override
+  Future<List<FavoriteTagItem>> removeFavoriteTags(List<String> tags) {
+    return _updateFavoriteTags('remove', tags);
+  }
+
   @override
   Future<DailyCheckinInfo> getDailyInfo() {
     return _runAuthed(() async {
@@ -1354,6 +1668,494 @@ class DirectJmSource implements ComicDataSource {
       final already = msg.contains('簽到過') || msg.contains('签到过');
       return CheckinResult(alreadyCheckedIn: already, message: msg);
     });
+  }
+
+  static bool _parseBoolValue(dynamic raw) {
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    if (raw is String) {
+      final s = raw.trim().toLowerCase();
+      return s == 'true' || s == '1' || s == 'yes';
+    }
+    if (raw is Map) {
+      for (final k in const ['tracking', 'is_tracking', 'sertracking', 'status', 'result']) {
+        if (raw.containsKey(k)) return _parseBoolValue(raw[k]);
+      }
+    }
+    return false;
+  }
+
+  @override
+  Future<CloudTrackingPageResult> getCloudTrackingList({int page = 1}) {
+    return _runAuthed(() async {
+      final raw = await _reqApi('/album_tracking', get: false, formData: {'page': '$page'});
+      final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+      final total = parseJsonInt(d['totalCnt'] ?? d['total'], 0);
+      final items = <CloudTrackingItemModel>[];
+      for (final entry in (d['item'] as List?) ?? const []) {
+        if (entry is! Map) continue;
+        final m = Map<String, dynamic>.from(entry);
+        final aid = '${m['id'] ?? m['album_id'] ?? ''}'.trim();
+        if (aid.isEmpty) continue;
+        final covers = _coverUrls(aid);
+        items.add(CloudTrackingItemModel(
+          albumId: aid,
+          title: cleanCommentHtml('${m['name'] ?? m['title'] ?? ''}'),
+          coverUrl: covers.first,
+          coverFallbacks: covers.skip(1).toList(),
+          updateAt: '${m['update_at'] ?? ''}'.trim(),
+        ));
+      }
+      return CloudTrackingPageResult(
+        total: max(total, items.length),
+        page: page,
+        items: items,
+      );
+    });
+  }
+
+  @override
+  Future<bool> getCloudTrackingStatus(String albumId) {
+    return _runAuthed(() async {
+      final raw = await _reqApi('/album_sertracking', query: {'id': albumId});
+      return _parseBoolValue(raw);
+    });
+  }
+
+  @override
+  Future<bool> toggleCloudTracking(String albumId) {
+    return _runAuthed(() async {
+      await _reqApi('/album_sertracking', get: false, formData: {'id': albumId});
+      return getCloudTrackingStatus(albumId);
+    });
+  }
+
+  String _resolveAssetUrl(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    if (s.startsWith('http://') || s.startsWith('https://')) return s;
+    if (s.startsWith('//')) return 'https:$s';
+    final dom = _orderedImageDomains.isNotEmpty ? _orderedImageDomains.first : defaultImageDomains.first;
+    return 'https://$dom/${s.replaceFirst(RegExp(r'^/+'), '')}';
+  }
+
+  NovelSummaryModel _parseDirectNovelSummary(Map<String, dynamic> m) {
+    final rawImg = '${m['image'] ?? m['pic_s'] ?? m['images'] ?? ''}';
+    return NovelSummaryModel(
+      id: '${m['id'] ?? m['nid'] ?? ''}'.trim(),
+      name: cleanCommentHtml('${m['name'] ?? m['title'] ?? ''}'),
+      author: cleanCommentHtml('${m['author'] ?? ''}'),
+      coverUrl: _resolveAssetUrl(rawImg),
+      liked: m['liked'] == true,
+      isFavorite: m['is_favorite'] is bool ? m['is_favorite'] as bool : null,
+      updateAt: '${m['update_at'] ?? m['chapter_update_at'] ?? ''}'.trim(),
+      likes: '${m['likes'] ?? '0'}',
+      lastChapterIndex: '${m['last_chapter_index'] ?? ''}',
+      lastChapterTitle: cleanCommentHtml('${m['last_chapter_title'] ?? ''}'),
+    );
+  }
+
+  @override
+  Future<({List<NovelSummaryModel> novels, int total, int page})> getNovelList({
+    String order = 'mr',
+    int page = 1,
+  }) async {
+    final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final raw = await _reqApi('/novels', query: {'o': order, 't': '$ts', 'page': page});
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final list = ((d['list'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseDirectNovelSummary(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    return (novels: list, total: max(parseJsonInt(d['total'], 0), list.length), page: page);
+  }
+
+  @override
+  Future<({List<NovelSummaryModel> novels, int total, int page})> searchNovels(
+    String query, {
+    int page = 1,
+  }) async {
+    final raw = await _reqApi('/search_novels', query: {'search_query': query, 'page': page});
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final list = ((d['list'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseDirectNovelSummary(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    return (novels: list, total: max(parseJsonInt(d['total'], 0), list.length), page: page);
+  }
+
+  @override
+  Future<NovelDetailModel> getNovelDetail(String novelId) async {
+    final raw = await _reqApi('/novel', query: {'nid': novelId});
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final chapters = <NovelChapterMetaModel>[];
+    var idx = 0;
+    for (final entry in (d['series'] as List?) ?? const []) {
+      if (entry is! Map) continue;
+      idx++;
+      final m = Map<String, dynamic>.from(entry);
+      chapters.add(NovelChapterMetaModel(
+        ncid: '${m['NCID'] ?? m['ncid'] ?? m['id'] ?? ''}',
+        title: cleanCommentHtml('${m['title'] ?? m['name'] ?? '第 $idx 章'}'),
+        sort: '${m['sort'] ?? idx}',
+        createdAt: '${m['created_at'] ?? ''}',
+        isNeedBuyNc: '${m['is_need_buy_nc'] ?? '0'}' == '1',
+        isNeedLogin: '${m['is_need_login'] ?? '0'}' == '1',
+        isNew: m['new'] == true,
+        purchased: m['purchased'] == true,
+      ));
+    }
+    final related = ((d['related_list'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseDirectNovelSummary(Map<String, dynamic>.from(e)))
+        .toList();
+    final comments = ((d['comment_total'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseRawComment(Map<String, dynamic>.from(e)))
+        .toList();
+    return NovelDetailModel(
+      id: '${d['id'] ?? novelId}',
+      name: cleanCommentHtml('${d['name'] ?? ''}'),
+      coverUrl: _resolveAssetUrl('${d['images'] ?? d['image'] ?? ''}'),
+      description: cleanCommentHtml('${d['description'] ?? ''}'),
+      totalViews: '${d['total_views'] ?? '0'}',
+      likes: '${d['likes'] ?? '0'}',
+      isEnd: '${d['is_end'] ?? '0'}' == '1',
+      serialStatus: cleanCommentHtml('${d['serial_status'] ?? ''}'),
+      author: cleanCommentHtml('${d['author'] ?? ''}'),
+      tags: ((d['tags'] as List?) ?? const []).map((e) => cleanCommentHtml('$e')).where((e) => e.isNotEmpty).toList(),
+      liked: d['liked'] == true,
+      isFavorite: d['is_favorite'] is bool ? d['is_favorite'] as bool : null,
+      chapters: chapters,
+      related: related,
+      comments: comments,
+    );
+  }
+
+  @override
+  Future<NovelChapterContentModel> getNovelChapter(String chapterId, {String lang = '0'}) async {
+    final raw = await _reqApi('/novelchapters', query: {'ncid': chapterId, 'lang': lang});
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final contentText = cleanCommentHtml('${d['content'] ?? ''}');
+    final paragraphs = contentText.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    return NovelChapterContentModel(
+      ncid: '${d['ncid'] ?? chapterId}',
+      nid: '${d['nid'] ?? ''}',
+      name: cleanCommentHtml('${d['name'] ?? ''}'),
+      title: cleanCommentHtml('${d['title'] ?? ''}'),
+      contentText: contentText,
+      paragraphs: paragraphs,
+      adddt: '${d['adddt'] ?? ''}',
+    );
+  }
+
+  @override
+  Future<void> toggleNovelLike(String novelId) {
+    return _runAuthed(() async {
+      await _reqApi('/like', get: false, formData: {'id': novelId, 'like_type': 'novel'});
+    });
+  }
+
+  Future<bool> _ensureNovelFavorited(String novelId) async {
+    bool? wasFav;
+    try {
+      final rawDetail = await _reqApi('/novel', query: {'nid': novelId});
+      if (rawDetail is Map && rawDetail['is_favorite'] is bool) {
+        wasFav = rawDetail['is_favorite'] as bool;
+      }
+    } catch (_) {
+      wasFav = null;
+    }
+
+    if (wasFav == true) return true;
+
+    final res = await _reqApi('/novel_favorites', get: false, formData: {'nid': novelId});
+    final typeStr = res is Map ? '${res['type'] ?? ''}'.trim().toLowerCase() : '';
+    if (typeStr == 'remove') {
+      await _reqApi('/novel_favorites', get: false, formData: {'nid': novelId});
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<void> toggleNovelFavorite(String novelId, {String? folderId}) {
+    return _runAuthed(() async {
+      if (folderId == null) {
+        await _reqApi('/novel_favorites', get: false, formData: {'nid': novelId});
+        return;
+      }
+      final wasFav = await _ensureNovelFavorited(novelId);
+      final targetFid = folderId.trim();
+      if ((targetFid.isNotEmpty && targetFid != '0') || wasFav) {
+        await _reqApi(
+          '/novel_favorites_folder',
+          get: false,
+          formData: {
+            'type': 'move',
+            'folder_id': targetFid.isNotEmpty ? targetFid : '0',
+            'nid': novelId,
+          },
+        );
+      }
+    });
+  }
+
+  @override
+  Future<NovelFavoritesPageResult> getNovelFavorites({
+    int page = 1,
+    String folderId = '',
+    String order = 'mr',
+  }) {
+    return _runAuthed(() async {
+      final raw = await _reqApi(
+        '/novel_favorites',
+        query: {
+          'page': page,
+          'o': order,
+          if (folderId.isNotEmpty && folderId != '0') 'folder_id': folderId,
+        },
+      );
+      final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+      final novels = ((d['list'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => _parseDirectNovelSummary(Map<String, dynamic>.from(e)))
+          .toList();
+      final folders = <FavoriteFolder>[];
+      final rawFolders = d['folder_list'];
+      final Iterable<dynamic> folderEntries = switch (rawFolders) {
+        List l => l,
+        Map m => m.values,
+        _ => const [],
+      };
+      for (final f in folderEntries) {
+        if (f is! Map) continue;
+        final fm = Map<String, dynamic>.from(f);
+        final fid = '${fm['FID'] ?? fm['fid'] ?? fm['folder_id'] ?? fm['id'] ?? ''}'.trim();
+        final fname = cleanCommentHtml('${fm['name'] ?? fm['folder_name'] ?? ''}');
+        if (fid.isNotEmpty) {
+          folders.add(FavoriteFolder(folderId: fid, name: fname.isNotEmpty ? fname : fid));
+        }
+      }
+      return NovelFavoritesPageResult(
+        novels: novels,
+        folders: folders,
+        total: max(parseJsonInt(d['total'], 0), novels.length),
+        page: page,
+      );
+    });
+  }
+
+  @override
+  Future<void> manageNovelFavoriteFolder({
+    required String type,
+    String? folderId,
+    String? folderName,
+    String? novelId,
+  }) {
+    return _runAuthed(() async {
+      final op = type.trim().toLowerCase() == 'rename' ? 'edit' : type.trim().toLowerCase();
+      if (op == 'move' && novelId != null && novelId.isNotEmpty) {
+        await _ensureNovelFavorited(novelId);
+      }
+      final res = await _reqApi(
+        '/novel_favorites_folder',
+        get: false,
+        formData: {
+          'type': op,
+          if (folderId != null && folderId.isNotEmpty) 'folder_id': folderId,
+          if (folderName != null && folderName.isNotEmpty) 'folder_name': folderName,
+          if (novelId != null && novelId.isNotEmpty) 'nid': novelId,
+        },
+      );
+      _checkFolderOpResponse(res, '小说收藏夹操作失败');
+    });
+  }
+
+  @override
+  Future<List<CommentItemModel>> getNovelComments(String novelId, {String? chapterId, int page = 1}) async {
+    final raw = await _reqApi('/forum', query: {
+      'nid': novelId,
+      'mode': 'all',
+      'page': page,
+      if (chapterId != null && chapterId.isNotEmpty) 'ncid': chapterId,
+    });
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    return ((d['list'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseRawComment(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  @override
+  Future<void> postNovelComment(String novelId, String comment, {String? commentId, String? chapterId}) {
+    return _runAuthed(() async {
+      await _reqApi(
+        '/comment',
+        get: false,
+        formData: {
+          'nid': novelId,
+          'comment': comment,
+          if (commentId != null && commentId.isNotEmpty) 'comment_id': commentId,
+          if (chapterId != null && chapterId.isNotEmpty) 'ncid': chapterId,
+        },
+      );
+    });
+  }
+
+  CreatorWorkMetaModel _parseDirectCreatorWork(Map<String, dynamic> m, {String fallbackAuthorId = ''}) {
+    final rawImg = '${m['work_image'] ?? m['image'] ?? ''}';
+    return CreatorWorkMetaModel(
+      id: '${m['id'] ?? ''}',
+      name: cleanCommentHtml('${m['name'] ?? m['work_title'] ?? ''}'),
+      coverUrl: _resolveAssetUrl(rawImg),
+      platformName: '${m['platform_name'] ?? ''}',
+      workDate: '${m['work_date'] ?? ''}',
+      authorName: cleanCommentHtml('${m['author_name'] ?? ''}'),
+      authorId: '${m['author_id'] ?? fallbackAuthorId}',
+    );
+  }
+
+  @override
+  Future<({List<CreatorAuthorMetaModel> authors, int total, int page})> getCreatorAuthors({
+    int page = 1,
+    String query = '',
+  }) async {
+    final raw = await _reqApi('/creator_author', query: {
+      'page': page,
+      if (query.isNotEmpty) 'search_query': query,
+    });
+    final root = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final d = root['data'] is Map ? Map<String, dynamic>.from(root['data']) : root;
+    final authors = ((d['content'] as List?) ?? const []).whereType<Map>().map((entry) {
+      final m = Map<String, dynamic>.from(entry);
+      return CreatorAuthorMetaModel(
+        id: '${m['id'] ?? ''}',
+        name: cleanCommentHtml('${m['author_name'] ?? m['name'] ?? ''}'),
+        avatarUrl: _resolveAssetUrl('${m['author_avatar'] ?? ''}'),
+        backgroundUrl: _resolveAssetUrl('${m['background_image'] ?? ''}'),
+        updateDate: '${m['update_date'] ?? ''}',
+      );
+    }).where((e) => e.id.isNotEmpty).toList();
+    return (authors: authors, total: max(parseJsonInt(d['total'], 0), authors.length), page: page);
+  }
+
+  @override
+  Future<({List<CreatorWorkMetaModel> works, int total, int page, Map<String, dynamic> filters})> getCreatorWorks({
+    int page = 1,
+    String query = '',
+    String lang = '',
+    String source = '',
+  }) async {
+    final raw = await _reqApi('/creator_work', query: {
+      'page': page,
+      if (query.isNotEmpty) 'search_value': query,
+      if (lang.isNotEmpty) 'lang': lang,
+      if (source.isNotEmpty) 'source': source,
+    });
+    final root = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final d = root['data'] is Map ? Map<String, dynamic>.from(root['data']) : root;
+    final works = ((d['content'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseDirectCreatorWork(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    final filters = d['filters'] is Map ? Map<String, dynamic>.from(d['filters']) : const <String, dynamic>{};
+    return (
+      works: works,
+      total: max(parseJsonInt(d['total'], 0), works.length),
+      page: page,
+      filters: filters,
+    );
+  }
+
+  @override
+  Future<CreatorAuthorWorksPageResult> getCreatorAuthorWorks(
+    String creatorId, {
+    int page = 1,
+    String lang = '',
+    String source = '',
+  }) async {
+    final raw = await _reqApi('/creator_author_work', query: {
+      'id': creatorId,
+      'page': page,
+      if (lang.isNotEmpty) 'lang': lang,
+      if (source.isNotEmpty) 'source': source,
+    });
+    final root = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    if (root['error'] != null && '${root['error']}'.isNotEmpty) {
+      return CreatorAuthorWorksPageResult(creatorId: creatorId, error: '${root['error']}');
+    }
+    final d = root['data'] is Map ? Map<String, dynamic>.from(root['data']) : root;
+    final sponsors = ((d['sponsor'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((sp) => CreatorSponsorModel(
+              platformUrl: '${sp['platform_url'] ?? ''}',
+              platformName: '${sp['platform_name'] ?? ''}',
+            ))
+        .where((s) => s.platformUrl.isNotEmpty)
+        .toList();
+    final works = ((d['related_works'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseDirectCreatorWork(Map<String, dynamic>.from(e), fallbackAuthorId: creatorId))
+        .toList();
+    final filters = d['filters'] is Map ? Map<String, dynamic>.from(d['filters']) : const <String, dynamic>{};
+    return CreatorAuthorWorksPageResult(
+      creatorId: creatorId,
+      workTitle: cleanCommentHtml('${d['work_title'] ?? ''}'),
+      authorName: cleanCommentHtml('${d['author_name'] ?? ''}'),
+      workDate: '${d['work_date'] ?? ''}',
+      avatarUrl: _resolveAssetUrl('${d['author_avatar'] ?? ''}'),
+      backgroundUrl: _resolveAssetUrl('${d['background_image'] ?? ''}'),
+      sponsors: sponsors,
+      works: works,
+      filters: filters,
+    );
+  }
+
+  @override
+  Future<CreatorWorkInfoModel> getCreatorWorkInfo(String workId) async {
+    final raw = await _reqApi('/creator_work_info', query: {'id': workId});
+    final root = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    final d = root['data'] is Map ? Map<String, dynamic>.from(root['data']) : root;
+    final related = ((d['related_works'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseDirectCreatorWork(Map<String, dynamic>.from(e)))
+        .toList();
+    return CreatorWorkInfoModel(
+      workId: workId,
+      workDate: '${d['work_date'] ?? ''}',
+      authorName: cleanCommentHtml('${d['author_name'] ?? ''}'),
+      workTitle: cleanCommentHtml('${d['work_title'] ?? ''}'),
+      relatedWorks: related,
+    );
+  }
+
+  @override
+  Future<CreatorWorkDetailModel> getCreatorWorkDetail(String workId) async {
+    final raw = await _reqApi('/creator_work_info_detail', query: {'id': workId});
+    final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    var idx = 0;
+    final images = <CreatorWorkImageItem>[];
+    for (final entry in (d['images'] as List?) ?? const []) {
+      if (entry is! Map) continue;
+      idx++;
+      final m = Map<String, dynamic>.from(entry);
+      final u = _resolveAssetUrl('${m['image'] ?? ''}');
+      if (u.isNotEmpty) {
+        images.add(CreatorWorkImageItem(page: parseJsonInt(m['page'], idx), url: u));
+      }
+    }
+    return CreatorWorkDetailModel(
+      id: '${d['id'] ?? workId}',
+      name: cleanCommentHtml('${d['name'] ?? ''}'),
+      totalPage: parseJsonInt(d['total_page'], images.length),
+      images: images,
+      content: cleanCommentHtml('${d['content'] ?? ''}'),
+      adddt: '${d['adddt'] ?? ''}',
+    );
   }
 
   @override
