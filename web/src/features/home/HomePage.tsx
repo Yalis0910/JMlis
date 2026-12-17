@@ -10,7 +10,8 @@ import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags } from '../../utils/categories';
-import { filterBlockedAlbums } from '../../utils/filter';
+import { buildCanonicalVariants, filterBlockedAlbums } from '../../utils/filter';
+import { applyCachedTagsToAlbums, useAlbumTagEnrichment } from '../../hooks/useBlockedTagEnrichment';
 import { lookupComicById } from '../../utils/albumJump';
 import { resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
 
@@ -155,18 +156,41 @@ export function HomePage() {
     staleTime: 30 * 60 * 1000,
   });
 
+  const { data: hotTagsData } = useQuery({
+    queryKey: ['hotTags'],
+    queryFn: api.getHotTags,
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const { data: userStatus } = useQuery({
+    queryKey: ['userStatus'],
+    queryFn: api.getUserStatus,
+  });
+
+  const { data: cloudTagsData } = useQuery({
+    queryKey: ['favoriteTags', userStatus?.username || ''],
+    queryFn: api.getFavoriteTags,
+    enabled: Boolean(userStatus?.is_logged_in),
+    staleTime: 60_000,
+  });
+
   const mergedTags = React.useMemo(() => {
-    const official = extractHotTags(categoriesMeta, 12);
+    const cloud = (cloudTagsData?.tags || []).map((x) => x.tag);
+    const official = hotTagsData?.tags?.length
+      ? hotTagsData.tags.slice(0, 12)
+      : extractHotTags(categoriesMeta, 12);
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const t of [...official, ...quickTags]) {
-      if (!seen.has(t)) {
-        seen.add(t);
+    for (const t of [...cloud, ...quickTags, ...official]) {
+      const variants = buildCanonicalVariants(t);
+      const key = variants[variants.length - 1] || t.trim().toLowerCase();
+      if (key && !seen.has(key)) {
+        seen.add(key);
         out.push(t);
       }
     }
     return out.slice(0, 14);
-  }, [categoriesMeta, quickTags]);
+  }, [cloudTagsData?.tags, hotTagsData?.tags, categoriesMeta, quickTags]);
 
   const onSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,19 +216,41 @@ export function HomePage() {
     }
   };
 
+  const promoteFrontAlbums = React.useMemo(() => {
+    const out: AlbumSummary[] = [];
+    for (const sec of promote?.sections || []) {
+      for (const album of (sec.albums || []).slice(0, 6)) {
+        out.push(album);
+      }
+    }
+    return out;
+  }, [promote]);
+  const promoteTagRevision = useAlbumTagEnrichment(promoteFrontAlbums, { maxBatch: 16 });
+  const latestTagRevision = useAlbumTagEnrichment((latest?.albums || []).slice(0, 20), {
+    htmlHint: { kind: 'latest', page: 1, page_size: 40 },
+    maxBatch: 20,
+  });
+
   const visibleHistory = React.useMemo(
     () =>
       filterBlockedAlbums(
-        history.map((item) => ({ ...item, author: '', tags: [] as string[] })),
+        applyCachedTagsToAlbums(
+          history.map((item) => ({ ...item, author: '', tags: [] as string[] })),
+          promoteTagRevision + latestTagRevision
+        ),
         blockedTags
       ).visible,
-    [history, blockedTags]
+    [history, blockedTags, promoteTagRevision, latestTagRevision]
   );
 
   const featuredAlbum = React.useMemo(() => {
-    const firstSection = promote?.sections?.[0]?.albums || [];
-    return filterBlockedAlbums(firstSection, blockedTags).visible[0] || firstSection[0];
-  }, [promote, blockedTags]);
+    for (const sec of promote?.sections || []) {
+      const hydrated = applyCachedTagsToAlbums(sec.albums || [], promoteTagRevision);
+      const firstVisible = filterBlockedAlbums(hydrated, blockedTags).visible[0];
+      if (firstVisible) return firstVisible;
+    }
+    return undefined;
+  }, [promote, blockedTags, promoteTagRevision]);
   const localLibraryMap = React.useMemo(() => {
     const map = new Map<string, LocalComic>();
     for (const item of localLibrary) {
@@ -471,7 +517,10 @@ export function HomePage() {
       {/* 首页精选推荐分区 */}
       {promote?.sections.map((sec) => {
         const moreUrl = buildSectionUrl(sec);
-        const { visible: secAlbums } = filterBlockedAlbums(sec.albums, blockedTags);
+        const { visible: secAlbums } = filterBlockedAlbums(
+          applyCachedTagsToAlbums(sec.albums, promoteTagRevision),
+          blockedTags
+        );
         if (secAlbums.length === 0) return null;
         return (
           <section key={sec.id || sec.title} className="space-y-4">
@@ -502,7 +551,10 @@ export function HomePage() {
 
       {/* 最新更新 */}
       {latest && (() => {
-        const { visible: latestAlbums } = filterBlockedAlbums(latest.albums, blockedTags);
+        const { visible: latestAlbums } = filterBlockedAlbums(
+          applyCachedTagsToAlbums(latest.albums, latestTagRevision),
+          blockedTags
+        );
         if (latestAlbums.length === 0) return null;
         return (
           <section className="space-y-4">

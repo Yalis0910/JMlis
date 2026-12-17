@@ -2,11 +2,13 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BookText,
   Compass,
   Download,
   FolderHeart,
   LayoutGrid,
   Moon,
+  Palette,
   Search,
   Settings,
   Sun,
@@ -16,11 +18,14 @@ import { api, getPanelToken } from '../../api/client';
 import { useI18n } from '../../i18n/useI18n';
 import { useAppStore } from '../../stores/useAppStore';
 import { lookupComicById } from '../../utils/albumJump';
+import { syncPreferencesOnBoot } from '../../utils/tagSync';
 import { LiquidGlass } from './LiquidGlass';
 
 const DESKTOP_NAV = [
   { to: '/', labelKey: 'nav.discover' as const, icon: Compass, end: true },
   { to: '/explore', labelKey: 'nav.explore' as const, icon: LayoutGrid },
+  { to: '/novels', labelKey: 'nav.novels' as const, icon: BookText },
+  { to: '/creators', labelKey: 'nav.creators' as const, icon: Palette },
   { to: '/downloads', labelKey: 'nav.downloads' as const, icon: Download },
   { to: '/favorites', labelKey: 'nav.favorites' as const, icon: FolderHeart },
 ];
@@ -62,6 +67,13 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
   const { recentSearches, quickTags, addRecentSearch } = useAppStore();
   const [q, setQ] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
+
+  const { data: hotTagsData } = useQuery({
+    queryKey: ['hotTags'],
+    queryFn: api.getHotTags,
+    enabled: open,
+    staleTime: 10 * 60 * 1000,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -204,6 +216,31 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
               </div>
             </div>
 
+            {((hotTagsData?.tags || []).length > 0) && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--liquid-muted)' }}>
+                  {t('nav.officialHotTags')}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(hotTagsData?.tags || []).slice(0, 12).map((tag) => (
+                    <button
+                      key={`hot-${tag}`}
+                      type="button"
+                      onClick={() => go(tag, 'tag')}
+                      className="min-h-[30px] px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer liquid-tactile"
+                      style={{
+                        backgroundColor: 'var(--liquid-solid)',
+                        border: '1px solid var(--liquid-separator)',
+                        color: 'var(--liquid-ink)',
+                      }}
+                    >
+                      #{td(tag)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-1 text-[12px]" style={{ color: 'var(--liquid-muted)' }}>
               <span>{t('nav.quickSearchHint')}</span>
               <button
@@ -253,30 +290,9 @@ export function LiquidLayout() {
     staleTime: 60_000,
   });
 
-  // 同步服务端屏蔽词偏好（双向合并去重）
+  // 同步服务端屏蔽词与收藏标签偏好（基于时间戳 LWW 对齐）
   useEffect(() => {
-    let cancelled = false;
-    api
-      .getPreferences()
-      .then((res) => {
-        if (cancelled) return;
-        const remote = res.blocked_tags || [];
-        const local = useAppStore.getState().blockedTags;
-        const remoteSet = new Set(remote.map((t) => t.toLowerCase()));
-        const hasLocalOnly = local.some((t) => !remoteSet.has(t.toLowerCase()));
-        if (hasLocalOnly) {
-          return api.updatePreferences({ blocked_tags: local, merge: true }).then((merged) => {
-            if (!cancelled) useAppStore.getState().setBlockedTags(merged.blocked_tags);
-          });
-        }
-        if (remote.length > 0 || local.length === 0) {
-          useAppStore.getState().setBlockedTags(remote);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    void syncPreferencesOnBoot();
   }, []);
 
   // 节流后台巡检追漫更新（每 12 小时最多静默检查一次）

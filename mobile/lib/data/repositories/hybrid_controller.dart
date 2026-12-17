@@ -33,6 +33,8 @@ class HybridSettings {
   final bool doublePageRtl;
   final bool doublePageCoverOffset;
   final List<String> blockedTags;
+  final bool enrichBlockedTags;
+  final List<String> localFavoriteTags;
   final bool proxyEnabled;
   final String proxyUrl;
   final String proxyUsername;
@@ -41,6 +43,16 @@ class HybridSettings {
   final AppLanguage language;
   final RemoteConversionMode remoteConversionMode;
   final int gridColumns;
+
+  static const List<String> defaultLocalFavoriteTags = [
+    '同人',
+    '单行本',
+    '全彩',
+    '无修正',
+    '中文',
+    '短篇',
+    '韩漫',
+  ];
 
   /// Normalizes persisted/user grid column counts: `0` means Auto, `2..4` fixed.
   static int sanitizeGridColumns(int value) =>
@@ -60,6 +72,8 @@ class HybridSettings {
     this.doublePageRtl = false,
     this.doublePageCoverOffset = true,
     this.blockedTags = const [],
+    this.enrichBlockedTags = true,
+    this.localFavoriteTags = defaultLocalFavoriteTags,
     this.proxyEnabled = false,
     this.proxyUrl = '',
     this.proxyUsername = '',
@@ -94,6 +108,8 @@ class HybridSettings {
     bool? doublePageRtl,
     bool? doublePageCoverOffset,
     List<String>? blockedTags,
+    bool? enrichBlockedTags,
+    List<String>? localFavoriteTags,
     bool? proxyEnabled,
     String? proxyUrl,
     String? proxyUsername,
@@ -118,6 +134,8 @@ class HybridSettings {
         doublePageRtl: doublePageRtl ?? this.doublePageRtl,
         doublePageCoverOffset: doublePageCoverOffset ?? this.doublePageCoverOffset,
         blockedTags: blockedTags ?? this.blockedTags,
+        enrichBlockedTags: enrichBlockedTags ?? this.enrichBlockedTags,
+        localFavoriteTags: localFavoriteTags ?? this.localFavoriteTags,
         proxyEnabled: proxyEnabled ?? this.proxyEnabled,
         proxyUrl: proxyUrl ?? this.proxyUrl,
         proxyUsername: proxyUsername ?? this.proxyUsername,
@@ -158,10 +176,14 @@ class HybridState {
   final List<BookmarkRecord> bookmarks;
   final List<TrackedComicRecord> tracked;
   final UserAccountStatus account;
+  final List<FavoriteTagItem> cloudFavoriteTags;
+  final bool cloudFavoriteTagsLoading;
   final List<OfflineDownloadTask> offlineTasks;
   final List<OfflineFolderModel> offlineFolders;
   final List<OfflineAlbumGroup> offlineAlbums;
   final bool offlineReady;
+  final String favContentType; // 'comic' | 'novel'
+  final int resolvedTagsVersion;
 
   const HybridState({
     required this.settings,
@@ -176,10 +198,14 @@ class HybridState {
     this.bookmarks = const [],
     this.tracked = const [],
     this.account = UserAccountStatus.empty,
+    this.cloudFavoriteTags = const [],
+    this.cloudFavoriteTagsLoading = false,
     this.offlineTasks = const [],
     this.offlineFolders = const [],
     this.offlineAlbums = const [],
     this.offlineReady = false,
+    this.favContentType = 'comic',
+    this.resolvedTagsVersion = 0,
   });
 
   HybridState copyWith({
@@ -197,10 +223,14 @@ class HybridState {
     List<BookmarkRecord>? bookmarks,
     List<TrackedComicRecord>? tracked,
     UserAccountStatus? account,
+    List<FavoriteTagItem>? cloudFavoriteTags,
+    bool? cloudFavoriteTagsLoading,
     List<OfflineDownloadTask>? offlineTasks,
     List<OfflineFolderModel>? offlineFolders,
     List<OfflineAlbumGroup>? offlineAlbums,
     bool? offlineReady,
+    String? favContentType,
+    int? resolvedTagsVersion,
   }) =>
       HybridState(
         settings: settings ?? this.settings,
@@ -215,10 +245,14 @@ class HybridState {
         bookmarks: bookmarks ?? this.bookmarks,
         tracked: tracked ?? this.tracked,
         account: account ?? this.account,
+        cloudFavoriteTags: cloudFavoriteTags ?? this.cloudFavoriteTags,
+        cloudFavoriteTagsLoading: cloudFavoriteTagsLoading ?? this.cloudFavoriteTagsLoading,
         offlineTasks: offlineTasks ?? this.offlineTasks,
         offlineFolders: offlineFolders ?? this.offlineFolders,
         offlineAlbums: offlineAlbums ?? this.offlineAlbums,
         offlineReady: offlineReady ?? this.offlineReady,
+        favContentType: favContentType ?? this.favContentType,
+        resolvedTagsVersion: resolvedTagsVersion ?? this.resolvedTagsVersion,
       );
 }
 
@@ -243,6 +277,9 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kDoubleRtl = 'hybrid_double_rtl';
   static const _kDoubleOffset = 'hybrid_double_offset';
   static const _kBlockedTags = 'hybrid_blocked_tags';
+  static const _kEnrichBlockedTags = 'hybrid_enrich_blocked_tags';
+  static const _kLocalFavoriteTags = 'hybrid_local_favorite_tags';
+  static const _kLocalFavoriteTagsUpdatedAt = 'hybrid_local_favorite_tags_updated_at';
   static const _kProxyEnabled = 'hybrid_proxy_enabled';
   static const _kProxyUrl = 'hybrid_proxy_url';
   static const _kProxyUsername = 'hybrid_proxy_username';
@@ -263,6 +300,11 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kLocalShelfItems = 'hybrid_local_shelf_items';
   static const _kDeletedShelves = 'hybrid_deleted_shelves';
   static const _kDeletedShelfItems = 'hybrid_deleted_shelf_items';
+  static const _kFavContentType = 'hybrid_fav_content_type';
+
+  final Map<String, List<String>> _resolvedTagsCache = <String, List<String>>{};
+  final Set<String> _attemptedEmptyTagIds = <String>{};
+  final Set<String> _inflightTagIds = <String>{};
 
   final DirectJmSource _directSource = DirectJmSource();
   LanServerSource? _lanSource;
@@ -324,6 +366,10 @@ class HybridController extends StateNotifier<HybridState> {
       doublePageRtl: prefs.getBool(_kDoubleRtl) ?? false,
       doublePageCoverOffset: prefs.getBool(_kDoubleOffset) ?? true,
       blockedTags: prefs.getStringList(_kBlockedTags) ?? const [],
+      enrichBlockedTags: prefs.getBool(_kEnrichBlockedTags) ?? true,
+      localFavoriteTags: prefs.containsKey(_kLocalFavoriteTags)
+          ? (prefs.getStringList(_kLocalFavoriteTags) ?? const [])
+          : HybridSettings.defaultLocalFavoriteTags,
       proxyEnabled: resolvedProxyEnabled,
       proxyUrl: rawProxyUrl,
       proxyUsername: rawProxyUser,
@@ -357,7 +403,14 @@ class HybridController extends StateNotifier<HybridState> {
             .map((e) => TrackedComicRecord.fromJson(Map<String, dynamic>.from(e)))
             .where((t) => !t.deleted)
             .toList();
-    state = state.copyWith(settings: loaded, history: histList, bookmarks: bmList, tracked: trackedList);
+    final savedFavType = prefs.getString(_kFavContentType) == 'novel' ? 'novel' : 'comic';
+    state = state.copyWith(
+      settings: loaded,
+      history: histList,
+      bookmarks: bmList,
+      tracked: trackedList,
+      favContentType: savedFavType,
+    );
     await refreshOfflineState(normalizeInterruptedTasks: true);
     await probeAndSwitch();
   }
@@ -385,6 +438,14 @@ class HybridController extends StateNotifier<HybridState> {
       return _getLanSource();
     }
     return _directSource;
+  }
+
+  Future<void> setFavContentType(String nextType) async {
+    final normalized = nextType == 'novel' ? 'novel' : 'comic';
+    if (state.favContentType == normalized) return;
+    state = state.copyWith(favContentType: normalized);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kFavContentType, normalized);
   }
 
   Future<void> updateSettings(HybridSettings next) async {
@@ -419,6 +480,8 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setBool(_kDoubleRtl, sanitized.doublePageRtl);
     await prefs.setBool(_kDoubleOffset, sanitized.doublePageCoverOffset);
     await prefs.setStringList(_kBlockedTags, sanitized.blockedTags);
+    await prefs.setBool(_kEnrichBlockedTags, sanitized.enrichBlockedTags);
+    await prefs.setStringList(_kLocalFavoriteTags, sanitized.localFavoriteTags);
     await prefs.setBool(_kProxyEnabled, sanitized.proxyEnabled);
     await prefs.setString(_kProxyUrl, sanitized.proxyUrl);
     await prefs.setString(_kProxyUsername, sanitized.proxyUsername);
@@ -454,9 +517,39 @@ class HybridController extends StateNotifier<HybridState> {
         prev.preference != sanitized.preference) {
       _lanSource = null;
       await probeAndSwitch();
-    } else if (state.activeMode == ActiveMode.lanServer &&
-        prev.blockedTags.join('|') != sanitized.blockedTags.join('|')) {
-      unawaited(lanSource.updateBlockedTags(sanitized.blockedTags).catchError((_) => sanitized.blockedTags));
+    } else if (state.activeMode == ActiveMode.lanServer) {
+      if (prev.blockedTags.join('|') != sanitized.blockedTags.join('|')) {
+        final ts = prefs.getInt(_kBlockedTagsUpdatedAt) ?? DateTime.now().millisecondsSinceEpoch;
+        unawaited(
+          lanSource
+              .updateBlockedTagsWithMeta(sanitized.blockedTags, updatedAt: ts)
+              .then((res) async {
+                final p = await SharedPreferences.getInstance();
+                await p.setInt(_kBlockedTagsUpdatedAt, res.updatedAt);
+                if (res.updatedAt > ts && res.tags.join('|') != state.settings.blockedTags.join('|')) {
+                  state = state.copyWith(settings: state.settings.copyWith(blockedTags: res.tags));
+                  await p.setStringList(_kBlockedTags, res.tags);
+                }
+              })
+              .catchError((_) {}),
+        );
+      }
+      if (prev.localFavoriteTags.join('|') != sanitized.localFavoriteTags.join('|')) {
+        final ts = prefs.getInt(_kLocalFavoriteTagsUpdatedAt) ?? DateTime.now().millisecondsSinceEpoch;
+        unawaited(
+          lanSource
+              .updateLocalFavoriteTags(sanitized.localFavoriteTags, updatedAt: ts)
+              .then((res) async {
+                final p = await SharedPreferences.getInstance();
+                await p.setInt(_kLocalFavoriteTagsUpdatedAt, res.updatedAt);
+                if (res.updatedAt > ts && res.tags.join('|') != state.settings.localFavoriteTags.join('|')) {
+                  state = state.copyWith(settings: state.settings.copyWith(localFavoriteTags: res.tags));
+                  await p.setStringList(_kLocalFavoriteTags, res.tags);
+                }
+              })
+              .catchError((_) {}),
+        );
+      }
     }
   }
 
@@ -636,21 +729,61 @@ class HybridController extends StateNotifier<HybridState> {
   Future<void> refreshAccount() async {
     try {
       final acc = await activeSource.getUserStatus();
-      state = state.copyWith(account: acc);
+      state = state.copyWith(
+        account: acc,
+        cloudFavoriteTags: acc.isLoggedIn ? state.cloudFavoriteTags : const [],
+      );
+      if (acc.isLoggedIn) {
+        unawaited(refreshCloudFavoriteTags(silent: true));
+      }
     } catch (_) {
-      state = state.copyWith(account: UserAccountStatus.empty);
+      state = state.copyWith(account: UserAccountStatus.empty, cloudFavoriteTags: const []);
     }
   }
 
   Future<UserAccountStatus> login(String username, String password) async {
     final acc = await activeSource.login(username, password);
     state = state.copyWith(account: acc);
+    unawaited(refreshCloudFavoriteTags(silent: true));
     return acc;
   }
 
   Future<void> logout() async {
     await activeSource.logout();
-    state = state.copyWith(account: UserAccountStatus.empty);
+    state = state.copyWith(
+      account: UserAccountStatus.empty,
+      cloudFavoriteTags: const [],
+      cloudFavoriteTagsLoading: false,
+    );
+  }
+
+  Future<void> refreshCloudFavoriteTags({bool silent = false}) async {
+    if (!state.account.isLoggedIn) {
+      state = state.copyWith(cloudFavoriteTags: const [], cloudFavoriteTagsLoading: false);
+      return;
+    }
+    state = state.copyWith(cloudFavoriteTagsLoading: true);
+    try {
+      final tags = await activeSource.getFavoriteTags();
+      state = state.copyWith(cloudFavoriteTags: tags, cloudFavoriteTagsLoading: false);
+    } catch (_) {
+      state = state.copyWith(cloudFavoriteTagsLoading: false);
+      if (!silent) rethrow;
+    }
+  }
+
+  Future<void> addCloudFavoriteTag(String tag) async {
+    final clean = tag.trim();
+    if (clean.isEmpty) return;
+    final tags = await activeSource.addFavoriteTags([clean]);
+    state = state.copyWith(cloudFavoriteTags: tags);
+  }
+
+  Future<void> removeCloudFavoriteTag(String tag) async {
+    final clean = tag.trim();
+    if (clean.isEmpty) return;
+    final tags = await activeSource.removeFavoriteTags([clean]);
+    state = state.copyWith(cloudFavoriteTags: tags);
   }
 
   /// 检查 GitHub Releases 最新版本；静默模式用于启动自动检查，遇到网络异常或已忽略版本时返回 null。
@@ -902,15 +1035,59 @@ class HybridController extends StateNotifier<HybridState> {
       await prefs.setString(_kBookmarks, jsonEncode(mergedBm.map((e) => e.toJson()).toList()));
 
       try {
+        final remotePrefs = await lan.getSyncPreferences();
         final localTagsTs = prefs.getInt(_kBlockedTagsUpdatedAt) ?? 0;
-        final mergedTags = await lan.updateBlockedTags(
-          state.settings.blockedTags,
-          merge: localTagsTs == 0,
-          updatedAt: localTagsTs > 0 ? localTagsTs : null,
-        );
-        final nextSettings = state.settings.copyWith(blockedTags: mergedTags);
-        state = state.copyWith(settings: nextSettings);
-        await prefs.setStringList(_kBlockedTags, mergedTags);
+        final remoteTagsTs = remotePrefs.blockedTagsUpdatedAt;
+        if (remoteTagsTs == 0) {
+          if (state.settings.blockedTags.isNotEmpty) {
+            final ts = localTagsTs > 0 ? localTagsTs : DateTime.now().millisecondsSinceEpoch;
+            final saved = await lan.updateBlockedTagsWithMeta(
+              state.settings.blockedTags,
+              updatedAt: ts,
+            );
+            await prefs.setInt(_kBlockedTagsUpdatedAt, saved.updatedAt);
+          }
+        } else if (localTagsTs == 0 && state.settings.blockedTags.isNotEmpty) {
+          final merged = await lan.updateBlockedTagsWithMeta(
+            state.settings.blockedTags,
+            merge: true,
+          );
+          final nextSettings = state.settings.copyWith(blockedTags: merged.tags);
+          state = state.copyWith(settings: nextSettings);
+          await prefs.setStringList(_kBlockedTags, merged.tags);
+          await prefs.setInt(_kBlockedTagsUpdatedAt, merged.updatedAt);
+        } else if (remoteTagsTs > localTagsTs) {
+          final nextSettings = state.settings.copyWith(blockedTags: remotePrefs.blockedTags);
+          state = state.copyWith(settings: nextSettings);
+          await prefs.setStringList(_kBlockedTags, remotePrefs.blockedTags);
+          await prefs.setInt(_kBlockedTagsUpdatedAt, remoteTagsTs);
+        } else if (localTagsTs > remoteTagsTs) {
+          final saved = await lan.updateBlockedTagsWithMeta(
+            state.settings.blockedTags,
+            updatedAt: localTagsTs,
+          );
+          await prefs.setInt(_kBlockedTagsUpdatedAt, saved.updatedAt);
+        }
+
+        final localFavTs = prefs.getInt(_kLocalFavoriteTagsUpdatedAt) ?? 0;
+        if (remotePrefs.localFavoriteTagsUpdatedAt == 0) {
+          if (state.settings.localFavoriteTags.isNotEmpty) {
+            final ts = localFavTs > 0 ? localFavTs : DateTime.now().millisecondsSinceEpoch;
+            final saved = await lan.updateLocalFavoriteTags(state.settings.localFavoriteTags, updatedAt: ts);
+            await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, saved.updatedAt);
+          }
+        } else if (remotePrefs.localFavoriteTagsUpdatedAt > localFavTs) {
+          final nextSettings = state.settings.copyWith(localFavoriteTags: remotePrefs.localFavoriteTags);
+          state = state.copyWith(settings: nextSettings);
+          await prefs.setStringList(_kLocalFavoriteTags, remotePrefs.localFavoriteTags);
+          await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, remotePrefs.localFavoriteTagsUpdatedAt);
+        } else if (localFavTs > remotePrefs.localFavoriteTagsUpdatedAt) {
+          final saved = await lan.updateLocalFavoriteTags(
+            state.settings.localFavoriteTags,
+            updatedAt: localFavTs,
+          );
+          await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, saved.updatedAt);
+        }
       } catch (_) {}
 
       try {
@@ -972,6 +1149,113 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
     final nextTags = state.settings.blockedTags.where((t) => t != tag).toList();
     await updateSettings(state.settings.copyWith(blockedTags: nextTags));
+  }
+
+  Future<void> clearBlockedTags() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
+    await updateSettings(state.settings.copyWith(blockedTags: const []));
+  }
+
+  void seedResolvedAlbumTags(String albumId, List<String> tags) {
+    final aid = albumId.trim();
+    if (aid.isEmpty) return;
+    _resolvedTagsCache[aid] = tags;
+    if (tags.isEmpty) {
+      _attemptedEmptyTagIds.add(aid);
+    } else {
+      _attemptedEmptyTagIds.remove(aid);
+    }
+  }
+
+  List<ComicSummary> hydrateComicsWithCachedTags(List<ComicSummary> albums) {
+    if (albums.isEmpty) return albums;
+    var changed = false;
+    final next = <ComicSummary>[];
+    for (final a in albums) {
+      if (a.tags.isNotEmpty) {
+        seedResolvedAlbumTags(a.albumId, a.tags);
+        next.add(a);
+        continue;
+      }
+      final cached = _resolvedTagsCache[a.albumId];
+      if (cached != null && cached.isNotEmpty) {
+        changed = true;
+        next.add(a.copyWith(tags: cached));
+      } else {
+        next.add(a);
+      }
+    }
+    return changed ? next : albums;
+  }
+
+  Future<void> enrichAlbumTagsIfNeeded(
+    List<ComicSummary> albums, {
+    Map<String, dynamic>? htmlHint,
+    int maxBatch = 40,
+  }) async {
+    if (!state.settings.enrichBlockedTags || albums.isEmpty) return;
+    final rules = compileBlockRules(state.settings.blockedTags);
+    final needsTagMatching = rules.any((r) => r.scope == BlockRuleScope.all || r.scope == BlockRuleScope.tag);
+    if (!needsTagMatching) return;
+
+    final missing = <String>[];
+    final seen = <String>{};
+    for (final a in albums) {
+      final aid = a.albumId.trim();
+      if (aid.isEmpty || !seen.add(aid)) continue;
+      if (a.tags.isNotEmpty) {
+        seedResolvedAlbumTags(aid, a.tags);
+        continue;
+      }
+      if (_resolvedTagsCache.containsKey(aid) ||
+          _attemptedEmptyTagIds.contains(aid) ||
+          _inflightTagIds.contains(aid)) {
+        continue;
+      }
+      missing.add(aid);
+      if (missing.length >= maxBatch) break;
+    }
+    if (missing.isEmpty) return;
+
+    _inflightTagIds.addAll(missing);
+    try {
+      final map = await activeSource.fetchAlbumTagsBatch(missing, htmlHint: htmlHint);
+      var anyUpdated = false;
+      for (final aid in missing) {
+        final got = map[aid];
+        if (got != null) {
+          seedResolvedAlbumTags(aid, got);
+          anyUpdated = true;
+        }
+      }
+      if (anyUpdated && mounted) {
+        state = state.copyWith(resolvedTagsVersion: state.resolvedTagsVersion + 1);
+      }
+    } catch (_) {
+      // 静默降级
+    } finally {
+      _inflightTagIds.removeAll(missing);
+    }
+  }
+
+  Future<void> addLocalFavoriteTag(String tag) async {
+    final clean = tag.trim();
+    if (clean.isEmpty) return;
+    final exists = state.settings.localFavoriteTags.any((t) => t.trim().toLowerCase() == clean.toLowerCase());
+    if (exists) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
+    final nextTags = [...state.settings.localFavoriteTags, clean];
+    await updateSettings(state.settings.copyWith(localFavoriteTags: nextTags));
+  }
+
+  Future<void> removeLocalFavoriteTag(String tag) async {
+    final clean = tag.trim().toLowerCase();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
+    final nextTags = state.settings.localFavoriteTags.where((t) => t.trim().toLowerCase() != clean).toList();
+    await updateSettings(state.settings.copyWith(localFavoriteTags: nextTags));
   }
 
   Future<void> _persistTracked(List<TrackedComicRecord> list) async {
@@ -1131,6 +1415,63 @@ class HybridController extends StateNotifier<HybridState> {
       await _persistTracked(next);
     }
     return (checked: checked, updates: updates);
+  }
+
+  Future<int> importCloudTrackingToLocal() async {
+    if (state.activeMode == ActiveMode.lanServer) {
+      final res = await lanSource.importCloudTracked();
+      state = state.copyWith(tracked: res.items);
+      await _persistTracked(res.items);
+      return res.imported;
+    }
+
+    final existingIds = state.tracked.map((e) => e.albumId).toSet();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final added = <TrackedComicRecord>[];
+    final seen = <String>{};
+    var totalCloud = 0;
+
+    for (var p = 1; p <= 5; p++) {
+      final res = await directSource.getCloudTrackingList(page: p);
+      totalCloud = math.max(totalCloud, res.total);
+      if (res.items.isEmpty) break;
+      for (final item in res.items) {
+        if (!seen.add(item.albumId)) continue;
+        if (!existingIds.contains(item.albumId)) {
+          added.add(TrackedComicRecord(
+            albumId: item.albumId,
+            title: item.title,
+            coverUrl: item.coverUrl,
+            knownChapterCount: 1,
+            latestPhotoId: '',
+            hasUpdate: false,
+            lastCheckedAt: now,
+            updatedAt: now,
+          ));
+          existingIds.add(item.albumId);
+        }
+      }
+      if (seen.length >= totalCloud) break;
+    }
+
+    if (added.isNotEmpty) {
+      final importedIds = added.map((e) => e.albumId).toSet();
+      final tombs = await _readTombstoneList<TrackedComicRecord>(
+        _kTrackedTombstones,
+        TrackedComicRecord.fromJson,
+      );
+      if (tombs.any((t) => importedIds.contains(t.albumId))) {
+        await _writeTombstoneList(
+          _kTrackedTombstones,
+          tombs.where((t) => !importedIds.contains(t.albumId)).toList(),
+          (e) => e.toJson(),
+        );
+      }
+      final next = [...added, ...state.tracked];
+      state = state.copyWith(tracked: next);
+      await _persistTracked(next);
+    }
+    return added.length;
   }
 
   Future<Directory> _offlineRootDir() async {

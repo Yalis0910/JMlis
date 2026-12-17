@@ -1,4 +1,7 @@
+import contextlib
 import json
+import sqlite3
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Set
@@ -543,6 +546,9 @@ class ShelfRepository:
     async def add_item(self, shelf_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
         album_id = str(item["album_id"])
+        raw_cover = str(item.get("cover_url") or "")
+        if not raw_cover and not album_id.startswith("novel:"):
+            raw_cover = f"/api/v2/media/cover/{album_id}"
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
             await conn.execute(
@@ -563,7 +569,7 @@ class ShelfRepository:
                     album_id,
                     item.get("title") or "",
                     item.get("author") or "",
-                    item.get("cover_url") or f"/api/v2/media/cover/{album_id}",
+                    raw_cover,
                     json.dumps(item.get("tags") or [], ensure_ascii=False),
                     now_ms,
                     now_ms,
@@ -657,6 +663,9 @@ class ShelfRepository:
                     continue
                 added_at = int(it.get("added_at") or in_ts)
                 deleted = 1 if it.get("deleted") else 0
+                raw_cover = str(it.get("cover_url") or "")
+                if not raw_cover and not aid.startswith("novel:"):
+                    raw_cover = f"/api/v2/media/cover/{aid}"
                 await conn.execute(
                     """
                     INSERT INTO local_shelf_items (
@@ -675,7 +684,7 @@ class ShelfRepository:
                         aid,
                         str(it.get("title") or ""),
                         str(it.get("author") or ""),
-                        str(it.get("cover_url") or f"/api/v2/media/cover/{aid}"),
+                        raw_cover,
                         json.dumps(it.get("tags") or [], ensure_ascii=False),
                         added_at,
                         in_ts,
@@ -806,38 +815,16 @@ class TrackedRepository:
 
 
 class PreferenceRepository:
-    """持久化轻量跨端偏好设置（如屏蔽词黑名单 blocked_tags）。"""
+    """持久化轻量跨端偏好设置（如屏蔽词黑名单 blocked_tags 与本地收藏标签 local_favorite_tags）。"""
+
+    PREF_BLOCKED_TAGS = "blocked_tags"
+    PREF_LOCAL_FAVORITE_TAGS = "local_favorite_tags"
 
     def __init__(self, database: Database = default_db):
         self.db = database
 
-    async def get_blocked_tags(self) -> Dict[str, Any]:
-        async with self.db.connect() as conn:
-            conn.row_factory = aiosqlite.Row
-            cur = await conn.execute(
-                "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = 'blocked_tags'"
-            )
-            row = await cur.fetchone()
-            if not row:
-                return {"blocked_tags": [], "updated_at": 0}
-            try:
-                tags = json.loads(row["value_json"])
-                if not isinstance(tags, list):
-                    tags = []
-            except Exception:
-                tags = []
-            return {
-                "blocked_tags": [str(t).strip() for t in tags if str(t).strip()],
-                "updated_at": int(row["updated_at"] or 0),
-            }
-
-    async def set_blocked_tags(
-        self,
-        tags: List[str],
-        updated_at: Optional[int] = None,
-        merge: bool = False,
-    ) -> Dict[str, Any]:
-        now_ms = int(updated_at or time.time() * 1000)
+    @staticmethod
+    def _clean_tags(tags: List[str]) -> List[str]:
         cleaned: List[str] = []
         seen = set()
         for raw in tags:
@@ -845,11 +832,44 @@ class PreferenceRepository:
             if val and val.lower() not in seen:
                 seen.add(val.lower())
                 cleaned.append(val)
+        return cleaned
+
+    async def _get_tag_pref(self, pref_key: str) -> Dict[str, Any]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = ?",
+                (pref_key,),
+            )
+            row = await cur.fetchone()
+            if not row:
+                return {"tags": [], "updated_at": 0}
+            try:
+                tags = json.loads(row["value_json"])
+                if not isinstance(tags, list):
+                    tags = []
+            except Exception:
+                tags = []
+            return {
+                "tags": [str(t).strip() for t in tags if str(t).strip()],
+                "updated_at": int(row["updated_at"] or 0),
+            }
+
+    async def _set_tag_pref(
+        self,
+        pref_key: str,
+        tags: List[str],
+        updated_at: Optional[int] = None,
+        merge: bool = False,
+    ) -> Dict[str, Any]:
+        now_ms = int(updated_at) if updated_at is not None else int(time.time() * 1000)
+        cleaned = self._clean_tags(tags)
 
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
             cur = await conn.execute(
-                "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = 'blocked_tags'"
+                "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = ?",
+                (pref_key,),
             )
             existing = await cur.fetchone()
             if existing:
@@ -859,28 +879,199 @@ class PreferenceRepository:
                         prev_list = json.loads(existing["value_json"]) or []
                     except Exception:
                         prev_list = []
-                    merged: List[str] = []
-                    merged_seen = set()
-                    for item in [*prev_list, *cleaned]:
-                        v = str(item).strip()
-                        if v and v.lower() not in merged_seen:
-                            merged_seen.add(v.lower())
-                            merged.append(v)
-                    cleaned = merged
+                    cleaned = self._clean_tags([*prev_list, *cleaned])
                     now_ms = max(now_ms, existing_ts, int(time.time() * 1000))
                 elif existing_ts > now_ms:
-                    return await self.get_blocked_tags()
+                    return await self._get_tag_pref(pref_key)
 
             await conn.execute(
                 """
                 INSERT INTO sync_preferences (pref_key, value_json, updated_at)
-                VALUES ('blocked_tags', ?, ?)
+                VALUES (?, ?, ?)
                 ON CONFLICT(pref_key) DO UPDATE SET
                     value_json = excluded.value_json,
                     updated_at = excluded.updated_at
                 """,
-                (json.dumps(cleaned, ensure_ascii=False), now_ms),
+                (pref_key, json.dumps(cleaned, ensure_ascii=False), now_ms),
             )
             await conn.commit()
-            return {"blocked_tags": cleaned, "updated_at": now_ms}
+            return {"tags": cleaned, "updated_at": now_ms}
+
+    async def get_blocked_tags(self) -> Dict[str, Any]:
+        res = await self._get_tag_pref(self.PREF_BLOCKED_TAGS)
+        return {"blocked_tags": res["tags"], "updated_at": res["updated_at"]}
+
+    async def set_blocked_tags(
+        self,
+        tags: List[str],
+        updated_at: Optional[int] = None,
+        merge: bool = False,
+    ) -> Dict[str, Any]:
+        res = await self._set_tag_pref(self.PREF_BLOCKED_TAGS, tags, updated_at=updated_at, merge=merge)
+        return {"blocked_tags": res["tags"], "updated_at": res["updated_at"]}
+
+    async def get_local_favorite_tags(self) -> Dict[str, Any]:
+        res = await self._get_tag_pref(self.PREF_LOCAL_FAVORITE_TAGS)
+        return {"local_favorite_tags": res["tags"], "updated_at": res["updated_at"]}
+
+    async def set_local_favorite_tags(
+        self,
+        tags: List[str],
+        updated_at: Optional[int] = None,
+        merge: bool = False,
+    ) -> Dict[str, Any]:
+        res = await self._set_tag_pref(self.PREF_LOCAL_FAVORITE_TAGS, tags, updated_at=updated_at, merge=merge)
+        return {"local_favorite_tags": res["tags"], "updated_at": res["updated_at"]}
+
+    async def get_all_preferences(self) -> Dict[str, Any]:
+        blocked = await self.get_blocked_tags()
+        local_fav = await self.get_local_favorite_tags()
+        return {
+            "blocked_tags": blocked["blocked_tags"],
+            "updated_at": blocked["updated_at"],
+            "blocked_tags_updated_at": blocked["updated_at"],
+            "local_favorite_tags": local_fav["local_favorite_tags"],
+            "local_favorite_tags_updated_at": local_fav["updated_at"],
+        }
+
+
+class AlbumMetaCacheRepository:
+    """持久化漫画元数据缓存（tags / authors / category），供列表回填与批量补全使用。"""
+
+    _TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS album_meta_cache (
+        album_id TEXT PRIMARY KEY,
+        authors_json TEXT NOT NULL DEFAULT '[]',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        category TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_album_meta_updated ON album_meta_cache(updated_at DESC);
+    """
+
+    def __init__(self, database: Database = default_db):
+        self.db = database
+        self._init_lock = threading.Lock()
+        self._initialized_paths: set[str] = set()
+
+    def _connect_sync(self) -> sqlite3.Connection:
+        db_path = self.db.db_path
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        path_key = str(db_path)
+        need_init = not db_path.exists()
+        conn = sqlite3.connect(path_key, timeout=10.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=5000;")
+            with self._init_lock:
+                if need_init or path_key not in self._initialized_paths:
+                    conn.executescript(self._TABLE_SQL)
+                    self._initialized_paths.add(path_key)
+            return conn
+        except Exception:
+            conn.close()
+            raise
+
+    def get_many_sync(
+        self, album_ids: List[str], max_age_sec: int = 14 * 86400
+    ) -> Dict[str, Dict[str, Any]]:
+        clean_ids = [str(aid).strip() for aid in album_ids if str(aid).strip()]
+        if not clean_ids:
+            return {}
+        min_ts = int((time.time() - max_age_sec) * 1000) if max_age_sec > 0 else 0
+        out: Dict[str, Dict[str, Any]] = {}
+        try:
+            with contextlib.closing(self._connect_sync()) as conn, conn:
+                for idx in range(0, len(clean_ids), 200):
+                    chunk = clean_ids[idx : idx + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = conn.execute(
+                        f"""
+                        SELECT album_id, authors_json, tags_json, category, updated_at
+                        FROM album_meta_cache
+                        WHERE album_id IN ({placeholders}) AND updated_at >= ?
+                        """,
+                        (*chunk, min_ts),
+                    )
+                    for row in cur.fetchall():
+                        try:
+                            tags = json.loads(row["tags_json"])
+                            if not isinstance(tags, list):
+                                tags = []
+                        except Exception:
+                            tags = []
+                        try:
+                            authors = json.loads(row["authors_json"])
+                            if not isinstance(authors, list):
+                                authors = []
+                        except Exception:
+                            authors = []
+                        out[str(row["album_id"])] = {
+                            "album_id": str(row["album_id"]),
+                            "tags": [str(t).strip() for t in tags if str(t).strip()],
+                            "authors": [str(a).strip() for a in authors if str(a).strip()],
+                            "category": str(row["category"] or "").strip(),
+                            "updated_at": int(row["updated_at"] or 0),
+                        }
+        except Exception:
+            return out
+        return out
+
+    def upsert_many_sync(self, items: List[Dict[str, Any]]) -> None:
+        if not items:
+            return
+        now_ms = int(time.time() * 1000)
+        rows = []
+        for it in items:
+            aid = str(it.get("album_id") or "").strip()
+            if not aid:
+                continue
+            tags = [str(t).strip() for t in (it.get("tags") or []) if str(t).strip()]
+            raw_authors = it.get("authors")
+            if raw_authors is None:
+                author_str = str(it.get("author") or "").strip()
+                authors = [a.strip() for a in author_str.split(",") if a.strip()] if author_str else []
+            else:
+                authors = [str(a).strip() for a in raw_authors if str(a).strip()]
+            category = str(it.get("category") or "").strip()
+            rows.append(
+                (
+                    aid,
+                    json.dumps(authors, ensure_ascii=False),
+                    json.dumps(tags, ensure_ascii=False),
+                    category,
+                    now_ms,
+                )
+            )
+        if not rows:
+            return
+        try:
+            with contextlib.closing(self._connect_sync()) as conn, conn:
+                conn.executemany(
+                    """
+                    INSERT INTO album_meta_cache (album_id, authors_json, tags_json, category, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(album_id) DO UPDATE SET
+                        authors_json = CASE
+                            WHEN excluded.authors_json != '[]' THEN excluded.authors_json
+                            ELSE album_meta_cache.authors_json
+                        END,
+                        tags_json = CASE
+                            WHEN excluded.tags_json != '[]' THEN excluded.tags_json
+                            ELSE album_meta_cache.tags_json
+                        END,
+                        category = CASE
+                            WHEN excluded.category != '' THEN excluded.category
+                            ELSE album_meta_cache.category
+                        END,
+                        updated_at = excluded.updated_at
+                    """,
+                    rows,
+                )
+                conn.commit()
+        except Exception:
+            pass
+
+
+album_meta_cache_repo = AlbumMetaCacheRepository()
 

@@ -1,16 +1,18 @@
 import asyncio
 from collections import OrderedDict
 import hashlib
+import ipaddress
 import logging
 import math
 import os
 import re
+import socket
 import threading
 import time
 from io import BytesIO
 from pathlib import Path
 from typing import Dict, Optional, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from jmcomic import JmcomicClient, JmcomicText
 from jmcomic.jm_option import JmModuleConfig
@@ -462,6 +464,128 @@ async def fetch_cover_async(album_id: str, size: str = "") -> Tuple[bytes, str, 
         if again is not None:
             return again, detect_image_mime(again, fallback="image/jpeg"), compute_image_etag(again)
         content, content_type = await run_blocking(_fetch_cover_uncached_sync, album_id, size)
+        await run_blocking(image_cache.put, cache_key, content)
+        return content, content_type, compute_image_etag(content)
+
+    return await _async_inflight.run(cache_key, _work)
+
+
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost")
+_MAX_ASSET_BYTES = 20 * 1024 * 1024
+_MAX_ASSET_REDIRECTS = 3
+
+
+def _is_disallowed_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        if _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
+    return bool(
+        not ip_obj.is_global
+        or ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _normalize_and_validate_asset_url(raw_url: str) -> str:
+    raw = str(raw_url or "").strip()
+    if not raw:
+        raise ValueError("图片 URL 不能为空")
+    if raw.startswith("//"):
+        raw = f"https:{raw}"
+    elif "://" not in raw:
+        domains = list(dict.fromkeys(JmModuleConfig.DOMAIN_IMAGE_LIST or []))
+        dom = str(domains[0]).strip().split("/")[0] if domains else "cdn-msp2.jmapiproxy3.cc"
+        raw = f"https://{dom}/{raw.lstrip('/')}"
+
+    parsed = urlsplit(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("不支持的资源 URL 协议")
+    if parsed.username or parsed.password:
+        raise ValueError("不支持包含认证信息的资源 URL")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise ValueError("拒绝访问本地或内网资源地址")
+    try:
+        ip_val = ipaddress.ip_address(host)
+        if _is_disallowed_ip(ip_val):
+            raise ValueError("拒绝访问私网或保留 IP 地址")
+    except ValueError as exc:
+        if "拒绝访问" in str(exc):
+            raise
+        try:
+            infos = socket.getaddrinfo(host, None)
+            if not infos:
+                raise ValueError("目标域名未解析到有效地址")
+            for info in infos:
+                addr = info[4][0].split("%", 1)[0]
+                ip_resolved = ipaddress.ip_address(addr)
+                if _is_disallowed_ip(ip_resolved):
+                    raise ValueError("目标域名解析到私网或保留 IP 地址")
+        except socket.gaierror as gai_exc:
+            # 仅在启用代理且目标为多段公网域名时允许交由代理侧解析，其余情况严格拒绝
+            if not config_manager.get_settings().proxy_enabled or "." not in host:
+                raise ValueError("目标域名无法解析") from gai_exc
+
+    return raw
+
+
+def _fetch_asset_uncached_sync(url: str) -> Tuple[bytes, str]:
+    client = jm_adapter.get_client(prefer_auth=False)
+    current_url = _normalize_and_validate_asset_url(url)
+
+    for _ in range(_MAX_ASSET_REDIRECTS + 1):
+        if hasattr(client, "postman") and hasattr(client.postman, "get"):
+            resp = client.postman.get(
+                current_url,
+                headers=JmModuleConfig.new_html_headers(),
+                allow_redirects=False,
+                cookies={},
+            )
+            status = int(getattr(resp, "status_code", 200) or 200)
+            if status in (301, 302, 303, 307, 308):
+                headers = getattr(resp, "headers", None) or {}
+                location = headers.get("location") or headers.get("Location") or ""
+                if not location:
+                    raise ValueError("重定向响应缺少目标地址")
+                current_url = _normalize_and_validate_asset_url(urljoin(current_url, str(location)))
+                continue
+            if status != 200:
+                raise RuntimeError(f"HTTP 状态异常: {status}")
+            content = getattr(resp, "content", b"") or b""
+        else:
+            resp = client.get_jm_image(current_url)
+            resp.require_success()
+            content = resp.content or b""
+
+        if not content:
+            raise ValueError("资源响应数据为空")
+        if len(content) > _MAX_ASSET_BYTES:
+            raise ValueError("媒体资源体积超出限制")
+        content_type = detect_image_mime(content, fallback="")
+        if not content_type:
+            raise ValueError("目标资源不是受支持的图片格式")
+        return content, content_type
+
+    raise ValueError("媒体资源重定向次数过多")
+
+
+async def fetch_asset_async(url: str) -> Tuple[bytes, str, str]:
+    """安全拉取小说封面/创作者头像等通用媒体资源（SSRF 校验 + Singleflight + LRU + ETag）。"""
+    normalized = await run_blocking(_normalize_and_validate_asset_url, url)
+    cache_key = f"asset|{normalized}"
+    cached = await run_blocking(image_cache.get, cache_key)
+    if cached is not None:
+        return cached, detect_image_mime(cached, fallback="image/jpeg"), compute_image_etag(cached)
+
+    async def _work() -> Tuple[bytes, str, str]:
+        again = await run_blocking(image_cache.get, cache_key)
+        if again is not None:
+            return again, detect_image_mime(again, fallback="image/jpeg"), compute_image_etag(again)
+        content, content_type = await run_blocking(_fetch_asset_uncached_sync, normalized)
         await run_blocking(image_cache.put, cache_key, content)
         return content, content_type, compute_image_etag(content)
 

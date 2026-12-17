@@ -1,8 +1,8 @@
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from jmcomic import MissingAlbumPhotoException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.v2.common import ok
 from app.core.executor import run_blocking
@@ -15,6 +15,26 @@ class CommentBody(BaseModel):
     comment: str
     comment_id: Optional[str] = None
     spoiler: bool = False
+
+
+class BatchAlbumTagsBody(BaseModel):
+    album_ids: List[str] = Field(default_factory=list)
+    fetch_missing: bool = True
+    html_hint: Optional[Dict[str, Any]] = None
+
+
+@router.post("/albums/tags")
+async def batch_album_tags(body: BatchAlbumTagsBody):
+    try:
+        data = await run_blocking(
+            jm_adapter.enrich_album_tags,
+            body.album_ids,
+            body.fetch_missing,
+            body.html_hint,
+        )
+        return ok(data)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.get("/album/{album_id}")

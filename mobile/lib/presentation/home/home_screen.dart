@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
@@ -46,14 +47,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final promoteFuture = src.getPromoteSections();
       final latestFuture = src.getLatest().catchError((_) => const <ComicSummary>[]);
       final metaFuture = src.getCategoriesMeta().catchError((_) => const CategoryMetaResult());
-      final results = await Future.wait([promoteFuture, latestFuture, metaFuture]);
+      final hotTagsFuture = src.getHotTags().catchError((_) => const <String>[]);
+      final results = await Future.wait([promoteFuture, latestFuture, metaFuture, hotTagsFuture]);
       if (mounted) {
+        final meta = results[2] as CategoryMetaResult;
+        final hotTags = results[3] as List<String>;
         setState(() {
           _sections = results[0] as List<PromoteSection>;
           _latestAlbums = results[1] as List<ComicSummary>;
-          _hotTags = (results[2] as CategoryMetaResult).hotTags;
+          _hotTags = hotTags.isNotEmpty ? hotTags : meta.hotTags;
           _loading = false;
         });
+        _triggerTagEnrichment();
       }
     } catch (e) {
       if (mounted) {
@@ -62,6 +67,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           _loading = false;
         });
       }
+    }
+  }
+
+  void _triggerTagEnrichment() {
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final promoteFront = <ComicSummary>[
+      for (final sec in _sections) ...sec.albums.take(6),
+    ];
+    if (promoteFront.isNotEmpty) {
+      unawaited(ctrl.enrichAlbumTagsIfNeeded(promoteFront, maxBatch: 16));
+    }
+    if (_latestAlbums.isNotEmpty) {
+      unawaited(
+        ctrl.enrichAlbumTagsIfNeeded(
+          _latestAlbums.take(20).toList(),
+          htmlHint: const {'kind': 'latest', 'page': 1, 'page_size': 40},
+          maxBatch: 20,
+        ),
+      );
     }
   }
 
@@ -103,21 +127,45 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     ref.listen<HybridState>(hybridControllerProvider, (prev, next) {
       if (prev != null && prev.activeMode != next.activeMode) {
         _load();
+      } else if (prev != null && prev.settings.blockedTags.join('|') != next.settings.blockedTags.join('|')) {
+        _triggerTagEnrichment();
       }
     });
     final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
     final account = ref.watch(hybridControllerProvider.select((s) => s.account));
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    ref.watch(hybridControllerProvider.select((s) => s.resolvedTagsVersion));
+    final ctrl = ref.read(hybridControllerProvider.notifier);
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
-    final visibleLatestAlbums = filterBlockedComics(_latestAlbums, blockedTags);
+    final visibleLatestAlbums = filterBlockedComics(
+      ctrl.hydrateComicsWithCachedTags(_latestAlbums),
+      blockedTags,
+    );
     final isLan = activeMode == ActiveMode.lanServer;
     final modeText = isLan ? i18n.s.modeLan : i18n.s.modeDirect;
     final modeDot = isLan ? LiquidTokens.successDark : LiquidTokens.darkIce;
     final featured = _sections.isNotEmpty && _sections.first.albums.isNotEmpty
         ? _sections.first.albums.first
         : null;
+
+    final isLoggedIn = ref.watch(hybridControllerProvider.select((s) => s.account.isLoggedIn));
+    final cloudFavTags = ref.watch(hybridControllerProvider.select((s) => s.cloudFavoriteTags));
+    final localFavTags = ref.watch(hybridControllerProvider.select((s) => s.settings.localFavoriteTags));
+    final mergedHeroTags = <String>[];
+    final seenHeroTags = <String>{};
+    for (final raw in [
+      if (isLoggedIn) ...cloudFavTags.map((e) => e.tag),
+      ...localFavTags,
+      ..._hotTags,
+    ]) {
+      final clean = raw.trim();
+      if (clean.isNotEmpty && seenHeroTags.add(clean.toLowerCase())) {
+        mergedHeroTags.add(clean);
+      }
+      if (mergedHeroTags.length >= 14) break;
+    }
 
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
@@ -317,16 +365,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               ),
                             ),
                           ),
-                          if (_hotTags.isNotEmpty) ...[
+                          if (mergedHeroTags.isNotEmpty) ...[
                             const SizedBox(height: 12),
                             SizedBox(
                               height: 32,
                               child: ListView.separated(
                                 scrollDirection: Axis.horizontal,
-                                itemCount: _hotTags.take(12).length,
+                                itemCount: mergedHeroTags.length,
                                 separatorBuilder: (_, __) => const SizedBox(width: 8),
                                 itemBuilder: (ctx, i) {
-                                  final tag = _hotTags[i];
+                                  final tag = mergedHeroTags[i];
                                   return LiquidSpringControl(
                                     onTap: () => Navigator.of(context).push(
                                       CupertinoPageRoute(
@@ -562,7 +610,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           else
             for (final sec in _sections)
               ...(() {
-                final secAlbums = filterBlockedComics(sec.albums, blockedTags);
+                final secAlbums = filterBlockedComics(
+                  ctrl.hydrateComicsWithCachedTags(sec.albums),
+                  blockedTags,
+                );
                 if (secAlbums.isEmpty) return const <Widget>[];
                 return [
                   SliverToBoxAdapter(

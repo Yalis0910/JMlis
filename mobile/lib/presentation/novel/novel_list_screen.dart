@@ -1,0 +1,295 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/i18n/app_i18n.dart';
+import '../../data/models/comic_models.dart';
+import '../../data/repositories/hybrid_controller.dart';
+import '../theme/liquid_glass_theme.dart';
+import '../widgets/comic_widgets.dart';
+import '../widgets/liquid_glass.dart';
+import 'novel_detail_screen.dart';
+
+class NovelListScreen extends ConsumerStatefulWidget {
+  final String? initialQuery;
+
+  const NovelListScreen({super.key, this.initialQuery});
+
+  @override
+  ConsumerState<NovelListScreen> createState() => _NovelListScreenState();
+}
+
+class _NovelListScreenState extends ConsumerState<NovelListScreen> {
+  late final TextEditingController _searchCtrl;
+  String _order = 'mr';
+  String _query = '';
+  int _page = 1;
+
+  List<NovelSummaryModel> _novels = const [];
+  int _total = 0;
+  bool _loading = true;
+  String? _error;
+  int _reqSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _query = widget.initialQuery?.trim() ?? '';
+    _searchCtrl = TextEditingController(text: _query);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final seq = ++_reqSeq;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      final res = _query.isNotEmpty
+          ? await src.searchNovels(_query, page: _page)
+          : await src.getNovelList(order: _order, page: _page);
+      if (mounted && seq == _reqSeq) {
+        setState(() {
+          _novels = res.novels;
+          _total = res.total;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted && seq == _reqSeq) {
+        setState(() {
+          _error = '$e'.replaceFirst('Exception: ', '');
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
+    final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final visibleNovels = filterBlockedNovels(_novels, blockedTags);
+    final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
+    final gridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
+
+    return CupertinoPageScaffold(
+      backgroundColor: LiquidTokens.canvas(context),
+      child: CustomScrollView(
+        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        slivers: [
+          CupertinoSliverNavigationBar(
+            largeTitle: Text(i18n.s.novelsTitle),
+            backgroundColor: LiquidTokens.tintedGlassFill(context),
+            border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
+          ),
+          CupertinoSliverRefreshControl(onRefresh: _load),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LiquidGlassSurface(
+                    variant: LiquidGlassVariant.tinted,
+                    borderRadius: 999,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(CupertinoIcons.search, size: 17, color: LiquidTokens.muted(context)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: CupertinoTextField.borderless(
+                            controller: _searchCtrl,
+                            placeholder: i18n.s.novelSearchHint,
+                            placeholderStyle: TextStyle(color: LiquidTokens.muted(context), fontSize: 13.5),
+                            style: TextStyle(color: LiquidTokens.ink(context), fontSize: 14),
+                            padding: const EdgeInsets.symmetric(vertical: 9),
+                            textInputAction: TextInputAction.search,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: (val) {
+                              setState(() {
+                                _query = val.trim();
+                                _page = 1;
+                              });
+                              _load();
+                            },
+                          ),
+                        ),
+                        if (_query.isNotEmpty || _searchCtrl.text.isNotEmpty)
+                          GestureDetector(
+                            onTap: () {
+                              _searchCtrl.clear();
+                              setState(() {
+                                _query = '';
+                                _page = 1;
+                              });
+                              _load();
+                            },
+                            child: Icon(CupertinoIcons.clear_circled_solid, size: 18, color: LiquidTokens.muted(context)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (_query.isEmpty) ...[
+                    const SizedBox(height: 10),
+                    LiquidGlassDock(
+                      rows: [
+                        LiquidSlidingRail<String>(
+                          value: _order,
+                          items: [
+                            (value: 'mr', label: i18n.s.orderLatest),
+                            (value: 'mv', label: i18n.s.orderMostViewed),
+                            (value: 'tf', label: i18n.s.orderMostLiked),
+                          ],
+                          onChanged: (v) {
+                            setState(() {
+                              _order = v;
+                              _page = 1;
+                            });
+                            _load();
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (_loading)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: CupertinoActivityIndicator()),
+            )
+          else if (_error != null)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_error!, textAlign: TextAlign.center),
+                      const SizedBox(height: 12),
+                      CupertinoButton.filled(onPressed: _load, child: Text(i18n.s.reload)),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            if (visibleNovels.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: Text(
+                    i18n.s.novelEmpty,
+                    style: TextStyle(color: LiquidTokens.muted(context), fontSize: 14),
+                  ),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: gridMetrics.crossAxisCount,
+                    mainAxisSpacing: gridMetrics.mainAxisSpacing,
+                    crossAxisSpacing: gridMetrics.crossAxisSpacing,
+                    childAspectRatio: gridMetrics.childAspectRatio,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (ctx, idx) {
+                      final n = visibleNovels[idx];
+                      return LiquidSpringControl(
+                        onTap: () => Navigator.of(context, rootNavigator: false).push(
+                          CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: n.id)),
+                        ),
+                        child: LiquidSolidCard(
+                          borderRadius: 18,
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: ModernCoverImage(
+                                  coverUrl: n.coverUrl,
+                                  fallbacks: n.coverFallbacks,
+                                  headers: n.coverHeaders,
+                                  borderRadius: 13,
+                                  width: double.infinity,
+                                ),
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                i18n.td(n.name),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
+                              ),
+                              if (n.author.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  i18n.td(n.author),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                    childCount: visibleNovels.length,
+                  ),
+                ),
+              ),
+            if (_page > 1 ||
+                _novels.length >= 16 ||
+                (_novels.isNotEmpty && _total > _page * _novels.length))
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      CupertinoButton(
+                        onPressed: _page > 1
+                            ? () {
+                                setState(() => _page--);
+                                _load();
+                              }
+                            : null,
+                        child: Text(i18n.s.prevPage),
+                      ),
+                      Text('$_page', style: const TextStyle(fontWeight: FontWeight.w600)),
+                      CupertinoButton(
+                        onPressed: (_novels.length >= 16 ||
+                                (_novels.isNotEmpty && _total > _page * _novels.length))
+                            ? () {
+                                setState(() => _page++);
+                                _load();
+                              }
+                            : null,
+                        child: Text(i18n.s.nextPage),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}

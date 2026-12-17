@@ -66,6 +66,15 @@ async def get_categories_meta():
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@router.get("/hot-tags")
+async def get_hot_tags():
+    try:
+        tags = await run_blocking(jm_adapter.get_hot_tags)
+        return ok({"tags": tags, "total": len(tags)})
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @router.get("/ranking/{ranking_type}")
 async def get_ranking(
     ranking_type: str,

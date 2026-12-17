@@ -4,10 +4,9 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Flame, Sparkles } from 'lucide-react';
 import { api, AlbumSummary } from '../../api/client';
 import { useI18n } from '../../i18n/useI18n';
-import { useAppStore } from '../../stores/useAppStore';
 import { ComicCard } from '../../components/liquid/ComicCard';
 import { PaginationBar, SkeletonCardGrid } from '../../components/liquid/LiquidControls';
-import { filterBlockedAlbums } from '../../utils/filter';
+import { useEnrichedBlockedAlbums } from '../../hooks/useBlockedTagEnrichment';
 import { useComicGrid } from '../../utils/grid';
 
 export type SectionKind = 'promote' | 'category' | 'search' | 'latest';
@@ -107,8 +106,18 @@ export function SectionListPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const blockedTags = useAppStore((s) => s.blockedTags);
-  const { visible: albums, hiddenCount } = filterBlockedAlbums(data?.albums || [], blockedTags);
+  const htmlHint = React.useMemo(() => {
+    if (kind === 'latest') return { kind: 'latest', page, page_size: 40 };
+    if (kind === 'category') return { kind: 'filter', category, order_by: 'mr', time_range: 'a', page, page_size: 40 };
+    if (kind === 'search' && searchQuery) {
+      return { kind: 'search', query: searchQuery, search_type: 'all', order_by: 'mr', time_range: 'a', page, page_size: 40 };
+    }
+    return undefined;
+  }, [kind, category, searchQuery, page]);
+  const { visible: albums, hiddenCount } = useEnrichedBlockedAlbums(data?.albums || [], {
+    htmlHint,
+    enabled: Boolean(data?.albums?.length),
+  });
   const total = data?.total;
   const pageCount = data?.pageCount;
   const hasNext = data?.hasNext ?? false;

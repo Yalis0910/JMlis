@@ -138,8 +138,8 @@ class LanServerSource implements ComicDataSource {
   Future<CategoryMetaResult> getCategoriesMeta() async {
     final resp = await _dio.get('/api/v2/discovery/categories');
     final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
-    final catMap = <String, String>{
-      for (final c in CategoryMetaResult.fallbackCategories) c.value: c.label,
+    final catMap = <String, CategoryOptionItem>{
+      for (final c in CategoryMetaResult.fallbackCategories) c.value: c,
     };
     final seenLabels = <String>{
       for (final c in CategoryMetaResult.fallbackCategories) c.label.toLowerCase(),
@@ -151,19 +151,37 @@ class LanServerSource implements ComicDataSource {
       if ('${m['type'] ?? ''}' == 'search' && !CategoryMetaResult.allowedSearchCategorySlugs.contains(slug)) continue;
       final val = slug.isNotEmpty ? slug : '${m['id'] ?? ''}'.trim();
       final label = '${m['name'] ?? m['title'] ?? ''}'.trim();
-      if (val.isNotEmpty && label.isNotEmpty && !catMap.containsKey(val) && seenLabels.add(label.toLowerCase())) {
-        catMap[val] = label;
+      final totalRaw = '${m['total_albums'] ?? ''}'.trim();
+      final totalAlbums = (totalRaw.isNotEmpty && totalRaw != '0') ? totalRaw : '';
+      if (val.isNotEmpty && label.isNotEmpty) {
+        final existing = catMap[val];
+        if (existing != null) {
+          if (totalAlbums.isNotEmpty && existing.totalAlbums.isEmpty) {
+            catMap[val] = CategoryOptionItem(value: existing.value, label: existing.label, totalAlbums: totalAlbums);
+          }
+        } else if (seenLabels.add(label.toLowerCase())) {
+          catMap[val] = CategoryOptionItem(value: val, label: label, totalAlbums: totalAlbums);
+        }
       }
     }
     final hotTags = <String>[];
     final seenTags = <String>{};
+    final blocks = <CategoryBlockItem>[];
     for (final b in (d['blocks'] as List?) ?? const []) {
       if (b is! Map) continue;
-      for (final entry in (b['content'] as List?) ?? const []) {
+      final blockTitle = '${b['title'] ?? ''}'.trim();
+      final blockTags = <String>[];
+      final seenBlock = <String>{};
+      final rawEntries = (b['tags'] as List?) ?? (b['content'] as List?) ?? const [];
+      for (final entry in rawEntries) {
         final t = entry is Map ? '${entry['name'] ?? entry['title'] ?? ''}'.trim() : '$entry'.trim();
-        if (t.isNotEmpty && seenTags.add(t)) {
-          hotTags.add(t);
+        if (t.isNotEmpty) {
+          if (seenBlock.add(t)) blockTags.add(t);
+          if (seenTags.add(t)) hotTags.add(t);
         }
+      }
+      if (blockTags.isNotEmpty) {
+        blocks.add(CategoryBlockItem(title: blockTitle, tags: blockTags));
       }
     }
     final subMap = <String, List<SubCategoryOptionItem>>{...CategoryMetaResult.fallbackSubCategories};
@@ -173,17 +191,29 @@ class LanServerSource implements ComicDataSource {
         if (v is List) {
           subMap['$k'] = v
               .whereType<Map>()
-              .map((sc) => SubCategoryOptionItem(slug: '${sc['slug'] ?? ''}', name: '${sc['name'] ?? ''}'))
+              .map((sc) => SubCategoryOptionItem(
+                    cid: '${sc['cid'] ?? sc['CID'] ?? ''}'.trim(),
+                    slug: '${sc['slug'] ?? ''}'.trim(),
+                    name: '${sc['name'] ?? ''}'.trim(),
+                  ))
               .where((sc) => sc.slug.isNotEmpty)
               .toList();
         }
       });
     }
     return CategoryMetaResult(
-      categories: catMap.entries.map((e) => CategoryOptionItem(value: e.key, label: e.value)).toList(),
+      categories: catMap.values.toList(),
       hotTags: hotTags,
       subCategories: subMap,
+      blocks: blocks,
     );
+  }
+
+  @override
+  Future<List<String>> getHotTags() async {
+    final resp = await _dio.get('/api/v2/discovery/hot-tags');
+    final raw = (resp.data['data']?['tags'] as List?) ?? const [];
+    return raw.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList();
   }
 
   @override
@@ -275,7 +305,8 @@ class LanServerSource implements ComicDataSource {
   @override
   Future<List<CommentItemModel>> getForumComments({int page = 1}) async {
     final resp = await _dio.get('/api/v2/discovery/forum', queryParameters: {'page': page});
-    final list = (resp.data['data']['comments'] as List?) ?? const [];
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = (d['comments'] as List?) ?? const [];
     return list.map((raw) => _parseCommentItem(Map<String, dynamic>.from(raw))).toList();
   }
 
@@ -341,7 +372,8 @@ class LanServerSource implements ComicDataSource {
   @override
   Future<List<CommentItemModel>> getComments(String albumId, {int page = 1}) async {
     final resp = await _dio.get('/api/v2/album/$albumId/comments', queryParameters: {'page': page});
-    final list = (resp.data['data']['comments'] as List?) ?? const [];
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = (d['comments'] as List?) ?? const [];
     return list.map((raw) => _parseCommentItem(Map<String, dynamic>.from(raw))).toList();
   }
 
@@ -448,6 +480,66 @@ class LanServerSource implements ComicDataSource {
   }
 
   @override
+  Future<void> manageFavoriteFolder({
+    required String type,
+    String? folderId,
+    String? folderName,
+    String? albumId,
+  }) async {
+    await _dio.post(
+      '/api/v2/user/favorites/folder',
+      data: {
+        'type': type,
+        if (folderId != null && folderId.isNotEmpty) 'folder_id': folderId,
+        if (folderName != null && folderName.isNotEmpty) 'folder_name': folderName,
+        if (albumId != null && albumId.isNotEmpty) 'album_id': albumId,
+      },
+    );
+  }
+
+  @override
+  Future<List<FavoriteTagItem>> getFavoriteTags() async {
+    final resp = await _dio.get('/api/v2/user/favorite-tags');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = (d['tags'] as List?) ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => FavoriteTagItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((it) => it.tag.isNotEmpty)
+        .toList();
+  }
+
+  @override
+  Future<List<FavoriteTagItem>> addFavoriteTags(List<String> tags) async {
+    final resp = await _dio.post(
+      '/api/v2/user/favorite-tags',
+      data: {'tags': tags},
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = (d['tags'] as List?) ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => FavoriteTagItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((it) => it.tag.isNotEmpty)
+        .toList();
+  }
+
+  @override
+  Future<List<FavoriteTagItem>> removeFavoriteTags(List<String> tags) async {
+    final resp = await _dio.delete(
+      '/api/v2/user/favorite-tags',
+      data: {'tags': tags},
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = (d['tags'] as List?) ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => FavoriteTagItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((it) => it.tag.isNotEmpty)
+        .toList();
+  }
+
+  @override
   Future<DailyCheckinInfo> getDailyInfo() async {
     final resp = await _dio.get('/api/v2/user/daily');
     return DailyCheckinInfo.fromJson(Map<String, dynamic>.from(resp.data['data'] ?? const {}));
@@ -524,7 +616,11 @@ class LanServerSource implements ComicDataSource {
     final list = (resp.data['data'] as List?) ?? const [];
     return list.map((e) {
       final m = Map<String, dynamic>.from(e);
-      m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+      final aid = '${m['album_id'] ?? ''}';
+      final rawCover = '${m['cover_url'] ?? ''}';
+      m['cover_url'] = rawCover.isNotEmpty
+          ? _absUrl(rawCover)
+          : (aid.startsWith('novel:') ? '' : _absUrl('/api/v2/media/cover/$aid'));
       return LocalShelfItemModel.fromJson(m);
     }).toList();
   }
@@ -646,23 +742,504 @@ class LanServerSource implements ComicDataSource {
     return '${d['task_id'] ?? ''}';
   }
 
-  Future<List<String>> getBlockedTags() async {
+  @override
+  Future<CloudTrackingPageResult> getCloudTrackingList({int page = 1}) async {
+    final resp = await _dio.get('/api/v2/user/tracking', queryParameters: {'page': page});
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = ((d['items'] as List?) ?? const []).whereType<Map>().map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      final aid = '${m['album_id'] ?? ''}'.trim();
+      return CloudTrackingItemModel(
+        albumId: aid,
+        title: '${m['title'] ?? ''}',
+        coverUrl: _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/$aid'}'),
+        updateAt: '${m['update_at'] ?? ''}',
+        coverHeaders: _authHeaders,
+      );
+    }).where((e) => e.albumId.isNotEmpty).toList();
+    return CloudTrackingPageResult(
+      total: parseJsonInt(d['total'], list.length),
+      page: parseJsonInt(d['page'], page),
+      items: list,
+    );
+  }
+
+  @override
+  Future<bool> getCloudTrackingStatus(String albumId) async {
+    final resp = await _dio.get('/api/v2/user/tracking/${Uri.encodeComponent(albumId)}');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    return d['is_tracking'] == true;
+  }
+
+  @override
+  Future<bool> toggleCloudTracking(String albumId) async {
+    final resp = await _dio.post('/api/v2/user/tracking/${Uri.encodeComponent(albumId)}');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    return d['is_tracking'] == true;
+  }
+
+  Future<({int imported, int totalCloud, List<TrackedComicRecord> items})> importCloudTracked() async {
+    final resp = await _dio.post('/api/v2/sync/tracked/import-cloud');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = ((d['items'] as List?) ?? const []).map((e) {
+      final m = Map<String, dynamic>.from(e);
+      m['cover_url'] = _absUrl('${m['cover_url'] ?? '/api/v2/media/cover/${m['album_id']}'}');
+      return TrackedComicRecord.fromJson(m);
+    }).toList();
+    return (
+      imported: parseJsonInt(d['imported'], 0),
+      totalCloud: parseJsonInt(d['total_cloud'], 0),
+      items: list,
+    );
+  }
+
+  NovelSummaryModel _parseNovelSummary(Map<String, dynamic> m) {
+    final cover = '${m['cover_url'] ?? ''}'.trim();
+    return NovelSummaryModel(
+      id: '${m['id'] ?? ''}'.trim(),
+      name: '${m['name'] ?? ''}',
+      author: '${m['author'] ?? ''}',
+      coverUrl: cover.isNotEmpty ? _absUrl(cover) : '',
+      coverHeaders: _authHeaders,
+      liked: m['liked'] == true,
+      isFavorite: m['is_favorite'] is bool ? m['is_favorite'] as bool : null,
+      updateAt: '${m['update_at'] ?? ''}',
+      likes: '${m['likes'] ?? '0'}',
+      lastChapterIndex: '${m['last_chapter_index'] ?? ''}',
+      lastChapterTitle: '${m['last_chapter_title'] ?? ''}',
+    );
+  }
+
+  @override
+  Future<({List<NovelSummaryModel> novels, int total, int page})> getNovelList({
+    String order = 'mr',
+    int page = 1,
+  }) async {
+    final resp = await _dio.get('/api/v2/novel/list', queryParameters: {'order': order, 'page': page});
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = ((d['novels'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseNovelSummary(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    return (novels: list, total: parseJsonInt(d['total'], list.length), page: parseJsonInt(d['page'], page));
+  }
+
+  @override
+  Future<({List<NovelSummaryModel> novels, int total, int page})> searchNovels(
+    String query, {
+    int page = 1,
+  }) async {
+    final resp = await _dio.get('/api/v2/novel/search', queryParameters: {'q': query, 'page': page});
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = ((d['novels'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseNovelSummary(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    return (novels: list, total: parseJsonInt(d['total'], list.length), page: parseJsonInt(d['page'], page));
+  }
+
+  @override
+  Future<NovelDetailModel> getNovelDetail(String novelId) async {
+    final resp = await _dio.get('/api/v2/novel/${Uri.encodeComponent(novelId)}');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final cover = '${d['cover_url'] ?? ''}'.trim();
+    final chapters = ((d['chapters'] as List?) ?? const []).whereType<Map>().map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      return NovelChapterMetaModel(
+        ncid: '${m['ncid'] ?? ''}',
+        title: '${m['title'] ?? ''}',
+        sort: '${m['sort'] ?? ''}',
+        createdAt: '${m['created_at'] ?? ''}',
+        isNeedBuyNc: m['is_need_buy_nc'] == true,
+        isNeedLogin: m['is_need_login'] == true,
+        isNew: m['is_new'] == true,
+        purchased: m['purchased'] == true,
+      );
+    }).toList();
+    final related = ((d['related'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseNovelSummary(Map<String, dynamic>.from(e)))
+        .toList();
+    final comments = ((d['comments'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseCommentItem(Map<String, dynamic>.from(e)))
+        .toList();
+    return NovelDetailModel(
+      id: '${d['id'] ?? novelId}',
+      name: '${d['name'] ?? ''}',
+      coverUrl: cover.isNotEmpty ? _absUrl(cover) : '',
+      coverHeaders: _authHeaders,
+      description: '${d['description'] ?? ''}',
+      totalViews: '${d['total_views'] ?? '0'}',
+      likes: '${d['likes'] ?? '0'}',
+      isEnd: d['is_end'] == true,
+      serialStatus: '${d['serial_status'] ?? ''}',
+      author: '${d['author'] ?? ''}',
+      tags: (d['tags'] as List?)?.map((e) => '$e').toList() ?? const [],
+      liked: d['liked'] == true,
+      isFavorite: d['is_favorite'] is bool ? d['is_favorite'] as bool : null,
+      chapters: chapters,
+      related: related,
+      comments: comments,
+    );
+  }
+
+  @override
+  Future<NovelChapterContentModel> getNovelChapter(String chapterId, {String lang = '0'}) async {
+    final resp = await _dio.get(
+      '/api/v2/novel/chapter/${Uri.encodeComponent(chapterId)}',
+      queryParameters: {'lang': lang},
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    return NovelChapterContentModel(
+      ncid: '${d['ncid'] ?? chapterId}',
+      nid: '${d['nid'] ?? ''}',
+      name: '${d['name'] ?? ''}',
+      title: '${d['title'] ?? ''}',
+      contentText: '${d['content_text'] ?? ''}',
+      paragraphs: (d['paragraphs'] as List?)?.map((e) => '$e').toList() ?? const [],
+      adddt: '${d['adddt'] ?? ''}',
+    );
+  }
+
+  @override
+  Future<void> toggleNovelLike(String novelId) async {
+    await _dio.post('/api/v2/novel/${Uri.encodeComponent(novelId)}/like');
+  }
+
+  @override
+  Future<void> toggleNovelFavorite(String novelId, {String? folderId}) async {
+    await _dio.post(
+      '/api/v2/novel/${Uri.encodeComponent(novelId)}/favorite',
+      data: folderId != null ? {'folder_id': folderId} : null,
+    );
+  }
+
+  @override
+  Future<NovelFavoritesPageResult> getNovelFavorites({
+    int page = 1,
+    String folderId = '',
+    String order = 'mr',
+  }) async {
+    final resp = await _dio.get(
+      '/api/v2/novel/favorites',
+      queryParameters: {
+        'page': page,
+        'order': order,
+        if (folderId.isNotEmpty) 'folder_id': folderId,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final novels = ((d['novels'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseNovelSummary(Map<String, dynamic>.from(e)))
+        .toList();
+    final folders = ((d['folders'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => FavoriteFolder(folderId: '${e['folder_id'] ?? ''}', name: '${e['name'] ?? ''}'))
+        .where((f) => f.folderId.isNotEmpty)
+        .toList();
+    return NovelFavoritesPageResult(
+      novels: novels,
+      folders: folders,
+      total: parseJsonInt(d['total'], novels.length),
+      page: parseJsonInt(d['page'], page),
+    );
+  }
+
+  @override
+  Future<void> manageNovelFavoriteFolder({
+    required String type,
+    String? folderId,
+    String? folderName,
+    String? novelId,
+  }) async {
+    await _dio.post(
+      '/api/v2/novel/favorites/folder',
+      data: {
+        'type': type,
+        if (folderId != null && folderId.isNotEmpty) 'folder_id': folderId,
+        if (folderName != null && folderName.isNotEmpty) 'folder_name': folderName,
+        if (novelId != null && novelId.isNotEmpty) 'novel_id': novelId,
+      },
+    );
+  }
+
+  @override
+  Future<List<CommentItemModel>> getNovelComments(String novelId, {String? chapterId, int page = 1}) async {
+    final resp = await _dio.get(
+      '/api/v2/novel/${Uri.encodeComponent(novelId)}/comments',
+      queryParameters: {
+        'page': page,
+        if (chapterId != null && chapterId.isNotEmpty) 'chapter_id': chapterId,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final list = (d['comments'] as List?) ?? const [];
+    return list.map((c) => _parseCommentItem(Map<String, dynamic>.from(c))).toList();
+  }
+
+  @override
+  Future<void> postNovelComment(String novelId, String comment, {String? commentId, String? chapterId}) async {
+    await _dio.post(
+      '/api/v2/novel/${Uri.encodeComponent(novelId)}/comments',
+      data: {
+        'comment': comment,
+        if (commentId != null && commentId.isNotEmpty) 'comment_id': commentId,
+        if (chapterId != null && chapterId.isNotEmpty) 'chapter_id': chapterId,
+      },
+    );
+  }
+
+  CreatorWorkMetaModel _parseCreatorWork(Map<String, dynamic> m) {
+    final cover = '${m['cover_url'] ?? ''}'.trim();
+    return CreatorWorkMetaModel(
+      id: '${m['id'] ?? ''}',
+      name: '${m['name'] ?? ''}',
+      coverUrl: cover.isNotEmpty ? _absUrl(cover) : '',
+      headers: _authHeaders,
+      platformName: '${m['platform_name'] ?? ''}',
+      workDate: '${m['work_date'] ?? ''}',
+      authorName: '${m['author_name'] ?? ''}',
+      authorId: '${m['author_id'] ?? ''}',
+    );
+  }
+
+  @override
+  Future<({List<CreatorAuthorMetaModel> authors, int total, int page})> getCreatorAuthors({
+    int page = 1,
+    String query = '',
+  }) async {
+    final resp = await _dio.get(
+      '/api/v2/creator/authors',
+      queryParameters: {
+        'page': page,
+        if (query.isNotEmpty) 'q': query,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final authors = ((d['authors'] as List?) ?? const []).whereType<Map>().map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      final av = '${m['avatar_url'] ?? ''}'.trim();
+      final bg = '${m['background_url'] ?? ''}'.trim();
+      return CreatorAuthorMetaModel(
+        id: '${m['id'] ?? ''}',
+        name: '${m['name'] ?? ''}',
+        avatarUrl: av.isNotEmpty ? _absUrl(av) : '',
+        backgroundUrl: bg.isNotEmpty ? _absUrl(bg) : '',
+        headers: _authHeaders,
+        updateDate: '${m['update_date'] ?? ''}',
+      );
+    }).where((e) => e.id.isNotEmpty).toList();
+    return (authors: authors, total: parseJsonInt(d['total'], authors.length), page: parseJsonInt(d['page'], page));
+  }
+
+  @override
+  Future<({List<CreatorWorkMetaModel> works, int total, int page, Map<String, dynamic> filters})> getCreatorWorks({
+    int page = 1,
+    String query = '',
+    String lang = '',
+    String source = '',
+  }) async {
+    final resp = await _dio.get(
+      '/api/v2/creator/works',
+      queryParameters: {
+        'page': page,
+        if (query.isNotEmpty) 'q': query,
+        if (lang.isNotEmpty) 'lang': lang,
+        if (source.isNotEmpty) 'source': source,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final works = ((d['works'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseCreatorWork(Map<String, dynamic>.from(e)))
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    final filters = d['filters'] is Map ? Map<String, dynamic>.from(d['filters']) : const <String, dynamic>{};
+    return (
+      works: works,
+      total: parseJsonInt(d['total'], works.length),
+      page: parseJsonInt(d['page'], page),
+      filters: filters,
+    );
+  }
+
+  @override
+  Future<CreatorAuthorWorksPageResult> getCreatorAuthorWorks(
+    String creatorId, {
+    int page = 1,
+    String lang = '',
+    String source = '',
+  }) async {
+    final resp = await _dio.get(
+      '/api/v2/creator/author/${Uri.encodeComponent(creatorId)}',
+      queryParameters: {
+        'page': page,
+        if (lang.isNotEmpty) 'lang': lang,
+        if (source.isNotEmpty) 'source': source,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final av = '${d['avatar_url'] ?? ''}'.trim();
+    final bg = '${d['background_url'] ?? ''}'.trim();
+    final sponsors = ((d['sponsors'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((sp) => CreatorSponsorModel(
+              platformUrl: '${sp['platform_url'] ?? ''}',
+              platformName: '${sp['platform_name'] ?? ''}',
+            ))
+        .where((s) => s.platformUrl.isNotEmpty)
+        .toList();
+    final works = ((d['works'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseCreatorWork(Map<String, dynamic>.from(e)))
+        .toList();
+    final filters = d['filters'] is Map ? Map<String, dynamic>.from(d['filters']) : const <String, dynamic>{};
+    return CreatorAuthorWorksPageResult(
+      creatorId: '${d['creator_id'] ?? creatorId}',
+      workTitle: '${d['work_title'] ?? ''}',
+      authorName: '${d['author_name'] ?? ''}',
+      workDate: '${d['work_date'] ?? ''}',
+      avatarUrl: av.isNotEmpty ? _absUrl(av) : '',
+      backgroundUrl: bg.isNotEmpty ? _absUrl(bg) : '',
+      headers: _authHeaders,
+      sponsors: sponsors,
+      works: works,
+      filters: filters,
+      error: '${d['error'] ?? ''}',
+    );
+  }
+
+  @override
+  Future<CreatorWorkInfoModel> getCreatorWorkInfo(String workId) async {
+    final resp = await _dio.get('/api/v2/creator/work/${Uri.encodeComponent(workId)}/info');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final related = ((d['related_works'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => _parseCreatorWork(Map<String, dynamic>.from(e)))
+        .toList();
+    return CreatorWorkInfoModel(
+      workId: '${d['work_id'] ?? workId}',
+      workDate: '${d['work_date'] ?? ''}',
+      authorName: '${d['author_name'] ?? ''}',
+      workTitle: '${d['work_title'] ?? ''}',
+      relatedWorks: related,
+    );
+  }
+
+  @override
+  Future<CreatorWorkDetailModel> getCreatorWorkDetail(String workId) async {
+    final resp = await _dio.get('/api/v2/creator/work/${Uri.encodeComponent(workId)}');
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final images = ((d['images'] as List?) ?? const []).whereType<Map>().map((raw) {
+      final m = Map<String, dynamic>.from(raw);
+      final u = '${m['proxy_url'] ?? m['raw_url'] ?? ''}'.trim();
+      return CreatorWorkImageItem(
+        page: parseJsonInt(m['page'], 1),
+        url: u.isNotEmpty ? _absUrl(u) : '',
+        headers: _authHeaders,
+      );
+    }).where((e) => e.url.isNotEmpty).toList();
+    return CreatorWorkDetailModel(
+      id: '${d['id'] ?? workId}',
+      name: '${d['name'] ?? ''}',
+      totalPage: parseJsonInt(d['total_page'], images.length),
+      images: images,
+      content: '${d['content'] ?? ''}',
+      adddt: '${d['adddt'] ?? ''}',
+    );
+  }
+
+  @override
+  Future<Map<String, List<String>>> fetchAlbumTagsBatch(
+    List<String> albumIds, {
+    Map<String, dynamic>? htmlHint,
+  }) async {
+    final cleanIds = albumIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
+    if (cleanIds.isEmpty) return const {};
+    final resp = await _dio.post(
+      '/api/v2/albums/tags',
+      data: {
+        'album_ids': cleanIds.take(80).toList(),
+        'fetch_missing': true,
+        if (htmlHint != null) 'html_hint': htmlHint,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    final rawMap = d['tags_map'];
+    if (rawMap is! Map) return const {};
+    final out = <String, List<String>>{};
+    rawMap.forEach((k, v) {
+      if (v is List) {
+        out['$k'] = v.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList();
+      }
+    });
+    return out;
+  }
+
+  Future<SyncPreferencesResult> getSyncPreferences() async {
     final resp = await _dio.get('/api/v2/sync/preferences');
     final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
-    return (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [];
+    return SyncPreferencesResult(
+      blockedTags: (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [],
+      blockedTagsUpdatedAt: parseJsonInt(d['blocked_tags_updated_at'] ?? d['updated_at']),
+      localFavoriteTags: (d['local_favorite_tags'] as List?)?.map((e) => '$e').toList() ?? const [],
+      localFavoriteTagsUpdatedAt: parseJsonInt(d['local_favorite_tags_updated_at']),
+    );
+  }
+
+  Future<List<String>> getBlockedTags() async {
+    final prefs = await getSyncPreferences();
+    return prefs.blockedTags;
   }
 
   Future<List<String>> updateBlockedTags(List<String> tags, {bool merge = false, int? updatedAt}) async {
+    final res = await updateBlockedTagsWithMeta(tags, merge: merge, updatedAt: updatedAt);
+    return res.tags;
+  }
+
+  Future<({List<String> tags, int updatedAt})> updateBlockedTagsWithMeta(
+    List<String> tags, {
+    bool merge = false,
+    int? updatedAt,
+  }) async {
     final resp = await _dio.put(
       '/api/v2/sync/preferences',
       data: {
         'blocked_tags': tags,
         'merge': merge,
+        if (updatedAt != null) 'blocked_tags_updated_at': updatedAt,
         if (updatedAt != null) 'updated_at': updatedAt,
       },
     );
     final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
-    return (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [];
+    return (
+      tags: (d['blocked_tags'] as List?)?.map((e) => '$e').toList() ?? const [],
+      updatedAt: parseJsonInt(d['blocked_tags_updated_at'] ?? d['updated_at']),
+    );
+  }
+
+  Future<({List<String> tags, int updatedAt})> updateLocalFavoriteTags(
+    List<String> tags, {
+    bool merge = false,
+    int? updatedAt,
+  }) async {
+    final resp = await _dio.put(
+      '/api/v2/sync/preferences',
+      data: {
+        'local_favorite_tags': tags,
+        'merge': merge,
+        if (updatedAt != null) 'local_favorite_tags_updated_at': updatedAt,
+      },
+    );
+    final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
+    return (
+      tags: (d['local_favorite_tags'] as List?)?.map((e) => '$e').toList() ?? const <String>[],
+      updatedAt: parseJsonInt(d['local_favorite_tags_updated_at']),
+    );
   }
 
   Future<List<TrackedComicRecord>> listTracked() async {
@@ -774,7 +1351,11 @@ class LanServerSource implements ComicDataSource {
       final shelf = LocalShelfModel.fromJson(m);
       final shelfItems = ((m['items'] as List?) ?? const []).map((it) {
         final im = Map<String, dynamic>.from(it);
-        im['cover_url'] = _absUrl('${im['cover_url'] ?? '/api/v2/media/cover/${im['album_id']}'}');
+        final aid = '${im['album_id'] ?? ''}';
+        final rawCover = '${im['cover_url'] ?? ''}';
+        im['cover_url'] = rawCover.isNotEmpty
+            ? _absUrl(rawCover)
+            : (aid.startsWith('novel:') ? '' : _absUrl('/api/v2/media/cover/$aid'));
         return LocalShelfItemModel.fromJson(im);
       }).toList();
       return (shelf: shelf, items: shelfItems);
@@ -789,7 +1370,11 @@ class LanServerSource implements ComicDataSource {
       final shelf = LocalShelfModel.fromJson(m);
       final items = ((m['items'] as List?) ?? const []).map((it) {
         final im = Map<String, dynamic>.from(it);
-        im['cover_url'] = _absUrl('${im['cover_url'] ?? '/api/v2/media/cover/${im['album_id']}'}');
+        final aid = '${im['album_id'] ?? ''}';
+        final rawCover = '${im['cover_url'] ?? ''}';
+        im['cover_url'] = rawCover.isNotEmpty
+            ? _absUrl(rawCover)
+            : (aid.startsWith('novel:') ? '' : _absUrl('/api/v2/media/cover/$aid'));
         return LocalShelfItemModel.fromJson(im);
       }).toList();
       return (shelf: shelf, items: items);

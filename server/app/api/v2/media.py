@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import Response
 
-from app.services.image_proxy import fetch_and_decode_image_async, fetch_cover_async
+from app.services.image_proxy import fetch_and_decode_image_async, fetch_asset_async, fetch_cover_async
 
 router = APIRouter(prefix="/media", tags=["media"])
 
@@ -56,3 +56,20 @@ async def proxy_cover(
         return Response(content=content, media_type=media_type, headers=headers)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"封面加载失败: {exc}")
+
+
+@router.get("/asset")
+async def proxy_asset(
+    url: str = Query(...),
+    if_none_match: Optional[str] = Header(default=None),
+):
+    try:
+        content, media_type, etag = await fetch_asset_async(url)
+        headers = {**_CACHE_HEADERS, "ETag": etag}
+        if _etag_matches(if_none_match, etag):
+            return Response(status_code=304, headers=headers)
+        return Response(content=content, media_type=media_type, headers=headers)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"媒体资源加载失败: {exc}")

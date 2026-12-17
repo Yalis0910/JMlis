@@ -279,6 +279,9 @@ class AppStrings {
   final String directAlbumJumpTpl;
   final String missingAlbumBannerTpl;
   final String allSubCategories;
+  final String tagBlocksTitle;
+  final String tagBlocksDefaultTitle;
+  final String officialHotTagsTitle;
   final String directFilterTip;
   final String selectWeekIssue;
   final String weekIssueTpl;
@@ -454,6 +457,48 @@ class AppStrings {
   final String trackedCountTpl;
   final String checking;
   final String checkAllUpdates;
+  final String syncCloudTracked;
+  final String cloudTrackedTitleTpl;
+  final String cloudTrackedEmpty;
+  final String cloudTrack;
+  final String cloudTracking;
+  final String cloudSyncedTpl;
+  final String favContentComic;
+  final String favContentNovel;
+  final String shelfTypeAll;
+  final String novelsTitle;
+  final String novelTabAll;
+  final String novelTabFav;
+  final String novelSearchHint;
+  final String novelEmpty;
+  final String novelEmptyFav;
+  final String novelLocalBadge;
+  final String novelLoginNeeded;
+  final String novelFolderAll;
+  final String novelFolderNew;
+  final String manageFolders;
+  final String cloudFolderManagerTitle;
+  final String noCustomCloudFolders;
+  final String novelChaptersCountTpl;
+  final String novelRelated;
+  final String novelComments;
+  final String novelStatusEnded;
+  final String novelStatusOngoing;
+  final String novelToc;
+  final String novelPrevChapter;
+  final String novelNextChapter;
+  final String novelEmptyContent;
+  final String creatorsTitle;
+  final String creatorTabAuthors;
+  final String creatorTabWorks;
+  final String creatorSearchAuthorHint;
+  final String creatorSearchWorkHint;
+  final String creatorAllLangs;
+  final String creatorAllSources;
+  final String creatorSponsors;
+  final String creatorWorksCountTpl;
+  final String creatorEmptyAuthors;
+  final String creatorEmptyWorks;
   final String trackedChapterCountTpl;
   final String editBookmarkNoteTitle;
   final String bookmarkNotePlaceholder;
@@ -700,6 +745,55 @@ class AppStrings {
   final String sectionBlockedTags;
   final String blockedTagsPlaceholder;
   final String blockedTagsEmpty;
+  final String blockedScopeAll;
+  final String blockedScopeTag;
+  final String blockedScopeAuthor;
+  final String blockedScopeTitle;
+  final String blockedExact;
+  final String blockedClearAll;
+  final String blockedEnrichLabel;
+  final String blockedEnrichDesc;
+  final String blockedSyntaxHint;
+  final String tagsBlockOption;
+  final String tagsBlockOptionDesc;
+  final String tagsBlockAddedTpl;
+  final String tagsBlockRemovedTpl;
+  final String albumBlockedBannerTitleTpl;
+  final String albumBlockedBannerDesc;
+  final String albumBlockedReveal;
+  final String albumQuickBlock;
+  final String albumQuickBlockTitle;
+  final String albumQuickBlockAuthors;
+  final String albumQuickBlockTags;
+  final String sectionLocalFavoriteTags;
+  final String localFavoriteTagsPlaceholder;
+  final String localFavoriteTagsEmpty;
+  final String tagsPanelTitle;
+  final String tagsCloudSection;
+  final String tagsLocalSection;
+  final String tagsCloudBadgeTpl;
+  final String tagsLocalBadgeTpl;
+  final String tagsManage;
+  final String tagsRefresh;
+  final String tagsLoginHint;
+  final String tagsGoLogin;
+  final String tagsCloudEmpty;
+  final String tagsLocalEmpty;
+  final String tagsAddPlaceholder;
+  final String tagsCopyToLocal;
+  final String tagsCopyToCloud;
+  final String tagsCollectTag;
+  final String tagsCollectedTag;
+  final String tagsSheetTitleTpl;
+  final String tagsCloudOption;
+  final String tagsCloudOptionDesc;
+  final String tagsLocalOption;
+  final String tagsLocalOptionDesc;
+  final String tagsSearchThisTag;
+  final String tagsToastCloudAdded;
+  final String tagsToastCloudRemoved;
+  final String tagsToastLocalAdded;
+  final String tagsToastLocalRemoved;
   final String sectionAppearanceAndAbout;
   final String settingsTabAccount;
   final String settingsTabAppearance;
@@ -881,6 +975,9 @@ class AppStrings {
     required this.directAlbumJumpTpl,
     required this.missingAlbumBannerTpl,
     required this.allSubCategories,
+    required this.tagBlocksTitle,
+    required this.tagBlocksDefaultTitle,
+    required this.officialHotTagsTitle,
     required this.directFilterTip,
     required this.selectWeekIssue,
     required this.weekIssueTpl,
@@ -1052,6 +1149,48 @@ class AppStrings {
     required this.trackedCountTpl,
     required this.checking,
     required this.checkAllUpdates,
+    required this.syncCloudTracked,
+    required this.cloudTrackedTitleTpl,
+    required this.cloudTrackedEmpty,
+    required this.cloudTrack,
+    required this.cloudTracking,
+    required this.cloudSyncedTpl,
+    required this.favContentComic,
+    required this.favContentNovel,
+    required this.shelfTypeAll,
+    required this.novelsTitle,
+    required this.novelTabAll,
+    required this.novelTabFav,
+    required this.novelSearchHint,
+    required this.novelEmpty,
+    required this.novelEmptyFav,
+    required this.novelLocalBadge,
+    required this.novelLoginNeeded,
+    required this.novelFolderAll,
+    required this.novelFolderNew,
+    required this.manageFolders,
+    required this.cloudFolderManagerTitle,
+    required this.noCustomCloudFolders,
+    required this.novelChaptersCountTpl,
+    required this.novelRelated,
+    required this.novelComments,
+    required this.novelStatusEnded,
+    required this.novelStatusOngoing,
+    required this.novelToc,
+    required this.novelPrevChapter,
+    required this.novelNextChapter,
+    required this.novelEmptyContent,
+    required this.creatorsTitle,
+    required this.creatorTabAuthors,
+    required this.creatorTabWorks,
+    required this.creatorSearchAuthorHint,
+    required this.creatorSearchWorkHint,
+    required this.creatorAllLangs,
+    required this.creatorAllSources,
+    required this.creatorSponsors,
+    required this.creatorWorksCountTpl,
+    required this.creatorEmptyAuthors,
+    required this.creatorEmptyWorks,
     required this.trackedChapterCountTpl,
     required this.editBookmarkNoteTitle,
     required this.bookmarkNotePlaceholder,
@@ -1294,6 +1433,55 @@ class AppStrings {
     required this.sectionBlockedTags,
     required this.blockedTagsPlaceholder,
     required this.blockedTagsEmpty,
+    required this.blockedScopeAll,
+    required this.blockedScopeTag,
+    required this.blockedScopeAuthor,
+    required this.blockedScopeTitle,
+    required this.blockedExact,
+    required this.blockedClearAll,
+    required this.blockedEnrichLabel,
+    required this.blockedEnrichDesc,
+    required this.blockedSyntaxHint,
+    required this.tagsBlockOption,
+    required this.tagsBlockOptionDesc,
+    required this.tagsBlockAddedTpl,
+    required this.tagsBlockRemovedTpl,
+    required this.albumBlockedBannerTitleTpl,
+    required this.albumBlockedBannerDesc,
+    required this.albumBlockedReveal,
+    required this.albumQuickBlock,
+    required this.albumQuickBlockTitle,
+    required this.albumQuickBlockAuthors,
+    required this.albumQuickBlockTags,
+    required this.sectionLocalFavoriteTags,
+    required this.localFavoriteTagsPlaceholder,
+    required this.localFavoriteTagsEmpty,
+    required this.tagsPanelTitle,
+    required this.tagsCloudSection,
+    required this.tagsLocalSection,
+    required this.tagsCloudBadgeTpl,
+    required this.tagsLocalBadgeTpl,
+    required this.tagsManage,
+    required this.tagsRefresh,
+    required this.tagsLoginHint,
+    required this.tagsGoLogin,
+    required this.tagsCloudEmpty,
+    required this.tagsLocalEmpty,
+    required this.tagsAddPlaceholder,
+    required this.tagsCopyToLocal,
+    required this.tagsCopyToCloud,
+    required this.tagsCollectTag,
+    required this.tagsCollectedTag,
+    required this.tagsSheetTitleTpl,
+    required this.tagsCloudOption,
+    required this.tagsCloudOptionDesc,
+    required this.tagsLocalOption,
+    required this.tagsLocalOptionDesc,
+    required this.tagsSearchThisTag,
+    required this.tagsToastCloudAdded,
+    required this.tagsToastCloudRemoved,
+    required this.tagsToastLocalAdded,
+    required this.tagsToastLocalRemoved,
     required this.sectionAppearanceAndAbout,
     required this.settingsTabAccount,
     required this.settingsTabAppearance,
@@ -1475,6 +1663,9 @@ const AppStrings _zhHans = AppStrings(
   directAlbumJumpTpl: '直达车号详情：JM{id}',
   missingAlbumBannerTpl: '未找到车号 JM{id} 对应的漫画，已为你展示关键词搜索结果。',
   allSubCategories: '全部子分类',
+  tagBlocksTitle: '分类标签区块',
+  tagBlocksDefaultTitle: '精选标签',
+  officialHotTagsTitle: '官方热搜',
   directFilterTip: '直连模式使用 APP 接口；切换局域网模式可解锁二级子分类与评分/评论排序',
   selectWeekIssue: '选择期数',
   weekIssueTpl: '第{id}期',
@@ -1646,6 +1837,48 @@ const AppStrings _zhHans = AppStrings(
   trackedCountTpl: '共追踪 {count} 部连载作品',
   checking: '检查中...',
   checkAllUpdates: '检查全部更新',
+  syncCloudTracked: '同步云端追漫',
+  cloudTrackedTitleTpl: 'JM 账号云端追漫 ({count})',
+  cloudTrackedEmpty: '云端暂无连载追踪作品',
+  cloudTrack: '云端追更',
+  cloudTracking: '云端追更中',
+  cloudSyncedTpl: '已同步 {count} 部云端追漫到本地',
+  favContentComic: '漫画',
+  favContentNovel: '小说',
+  shelfTypeAll: '全部',
+  novelsTitle: '轻小说',
+  novelTabAll: '全部小说',
+  novelTabFav: '小说收藏',
+  novelSearchHint: '搜索小说标题、作者或关键词...',
+  novelEmpty: '暂无符合条件的小说',
+  novelEmptyFav: '暂无收藏的小说',
+  novelLocalBadge: '小说',
+  novelLoginNeeded: '请先登录 JM 账号后管理云端小说收藏',
+  novelFolderAll: '全部收藏',
+  novelFolderNew: '新建文件夹',
+  manageFolders: '管理',
+  cloudFolderManagerTitle: '云端收藏夹管理',
+  noCustomCloudFolders: '暂无自定义收藏夹，点击右上角新建',
+  novelChaptersCountTpl: '章节目录 ({count})',
+  novelRelated: '相关小说推荐',
+  novelComments: '小说评论',
+  novelStatusEnded: '已完结',
+  novelStatusOngoing: '连载中',
+  novelToc: '章节目录',
+  novelPrevChapter: '上一章',
+  novelNextChapter: '下一章',
+  novelEmptyContent: '本章节暂无正文内容（可能需要登录或购买章节）',
+  creatorsTitle: '创作者',
+  creatorTabAuthors: '创作者列表',
+  creatorTabWorks: '作品浏览',
+  creatorSearchAuthorHint: '搜索创作者名称...',
+  creatorSearchWorkHint: '搜索创作者作品...',
+  creatorAllLangs: '全部语言',
+  creatorAllSources: '全部平台',
+  creatorSponsors: '赞助支持平台',
+  creatorWorksCountTpl: '作者作品 ({count})',
+  creatorEmptyAuthors: '暂无创作者数据',
+  creatorEmptyWorks: '暂无创作者作品',
   trackedChapterCountTpl: 'JM{id} · 已记录 {count} 话',
   editBookmarkNoteTitle: '编辑书签备注',
   bookmarkNotePlaceholder: '输入备注说明（留空清除）',
@@ -1886,8 +2119,57 @@ const AppStrings _zhHans = AppStrings(
   nodeUnreachable: '不可达',
   directDomainsNote: '仅作用于手机直连模式，置顶顺序会保存在本地；若当前优先节点不可用仍会自动回退备选节点。',
   sectionBlockedTags: '内容屏蔽词 / 标签黑名单',
-  blockedTagsPlaceholder: '输入需屏蔽的标签或关键词...',
-  blockedTagsEmpty: '当前未设置屏蔽词（连入局域网后将与电脑端自动合并同步）',
+  blockedTagsPlaceholder: '输入标签、作者或标题（如 重口、#NTR、author:某人）...',
+  blockedTagsEmpty: '当前未设置屏蔽词（连入局域网后将与电脑端按时间戳同步）',
+  blockedScopeAll: '全部',
+  blockedScopeTag: '仅标签',
+  blockedScopeAuthor: '仅作者',
+  blockedScopeTitle: '仅标题',
+  blockedExact: '精确',
+  blockedClearAll: '清空全部',
+  blockedEnrichLabel: '自动补全列表标签',
+  blockedEnrichDesc: '存在屏蔽词时后台低频补全缺失的列表标签（带持久化缓存与限流熔断，无屏蔽词不请求）',
+  blockedSyntaxHint: '支持自动去 # 号、简繁互通与 tag:/author:/title:/=精确 前缀；短英文词（如 AI、BL、NTR）按词边界匹配防误杀；不会隐藏收藏与书架。',
+  tagsBlockOption: '加入内容屏蔽',
+  tagsBlockOptionDesc: '在首页、探索与搜索列表中自动隐藏含此标签的作品',
+  tagsBlockAddedTpl: '已加入屏蔽：{rule}',
+  tagsBlockRemovedTpl: '已移出屏蔽：{rule}',
+  albumBlockedBannerTitleTpl: '该作品命中屏蔽规则「{rule}」',
+  albumBlockedBannerDesc: '已为你折叠阅读与下载入口。若确认需要查看，可点击下方按钮临时展开。',
+  albumBlockedReveal: '仍要查看',
+  albumQuickBlock: '屏蔽标签/作者',
+  albumQuickBlockTitle: '快速屏蔽本作品标签或作者',
+  albumQuickBlockAuthors: '作者',
+  albumQuickBlockTags: '标签',
+  sectionLocalFavoriteTags: '本地收藏标签',
+  localFavoriteTagsPlaceholder: '输入想收藏的常用标签，如 全彩...',
+  localFavoriteTagsEmpty: '当前未设置本地收藏标签（未登录也可用，并支持局域网跨端同步）',
+  tagsPanelTitle: '我的收藏标签',
+  tagsCloudSection: '云端收藏标签',
+  tagsLocalSection: '本地收藏标签',
+  tagsCloudBadgeTpl: '云端 {count}',
+  tagsLocalBadgeTpl: '本地 {count}',
+  tagsManage: '管理',
+  tagsRefresh: '刷新云端',
+  tagsLoginHint: '登录禁漫账号后可同步原版云端收藏标签',
+  tagsGoLogin: '去登录',
+  tagsCloudEmpty: '云端暂无收藏标签',
+  tagsLocalEmpty: '暂无本地收藏标签，点右上角管理即可添加',
+  tagsAddPlaceholder: '添加本地收藏标签...',
+  tagsCopyToLocal: '存一份到本地',
+  tagsCopyToCloud: '同步到云端',
+  tagsCollectTag: '收藏标签',
+  tagsCollectedTag: '已收藏标签',
+  tagsSheetTitleTpl: '收藏标签 #{tag}',
+  tagsCloudOption: '云端收藏（禁漫账号）',
+  tagsCloudOptionDesc: '同步到禁漫原版账号，含标签更新时间统计',
+  tagsLocalOption: '本地收藏（跨端同步）',
+  tagsLocalOptionDesc: '未登录/离线可用，连入局域网与电脑端自动同步',
+  tagsSearchThisTag: '按该标签搜索漫画',
+  tagsToastCloudAdded: '已添加到云端收藏标签',
+  tagsToastCloudRemoved: '已从云端收藏标签移除',
+  tagsToastLocalAdded: '已添加到本地收藏标签',
+  tagsToastLocalRemoved: '已从本地收藏标签移除',
   sectionAppearanceAndAbout: '语言、外观与关于',
   settingsTabAccount: '我的',
   settingsTabAppearance: '外观与阅读',
@@ -2068,6 +2350,9 @@ const AppStrings _zhHant = AppStrings(
   directAlbumJumpTpl: '直達車號詳情：JM{id}',
   missingAlbumBannerTpl: '未找到車號 JM{id} 對應的漫畫，已為你展示關鍵字搜尋結果。',
   allSubCategories: '全部子分類',
+  tagBlocksTitle: '分類標籤區塊',
+  tagBlocksDefaultTitle: '精選標籤',
+  officialHotTagsTitle: '官方熱搜',
   directFilterTip: '直連模式使用 APP 介面；切換區域網路模式可解鎖二級子分類與評分/評論排序',
   selectWeekIssue: '選擇期數',
   weekIssueTpl: '第{id}期',
@@ -2239,6 +2524,48 @@ const AppStrings _zhHant = AppStrings(
   trackedCountTpl: '共追蹤 {count} 部連載作品',
   checking: '檢查中...',
   checkAllUpdates: '檢查全部更新',
+  syncCloudTracked: '同步雲端追漫',
+  cloudTrackedTitleTpl: 'JM 帳號雲端追漫 ({count})',
+  cloudTrackedEmpty: '雲端暫無連載追蹤作品',
+  cloudTrack: '雲端追更',
+  cloudTracking: '雲端追更中',
+  cloudSyncedTpl: '已同步 {count} 部雲端追漫到本機',
+  favContentComic: '漫畫',
+  favContentNovel: '小說',
+  shelfTypeAll: '全部',
+  novelsTitle: '輕小說',
+  novelTabAll: '全部小說',
+  novelTabFav: '小說收藏',
+  novelSearchHint: '搜尋小說標題、作者或關鍵字...',
+  novelEmpty: '暫無符合條件的小說',
+  novelEmptyFav: '暫無收藏的小說',
+  novelLocalBadge: '小說',
+  novelLoginNeeded: '請先登入 JM 帳號後管理雲端小說收藏',
+  novelFolderAll: '全部收藏',
+  novelFolderNew: '新增資料夾',
+  manageFolders: '管理',
+  cloudFolderManagerTitle: '雲端收藏夾管理',
+  noCustomCloudFolders: '暫無自訂收藏夾，點擊右上角新增',
+  novelChaptersCountTpl: '章節目錄 ({count})',
+  novelRelated: '相關小說推薦',
+  novelComments: '小說評論',
+  novelStatusEnded: '已完結',
+  novelStatusOngoing: '連載中',
+  novelToc: '章節目錄',
+  novelPrevChapter: '上一章',
+  novelNextChapter: '下一章',
+  novelEmptyContent: '本章節暫無正文內容（可能需要登入或購買章節）',
+  creatorsTitle: '創作者',
+  creatorTabAuthors: '創作者列表',
+  creatorTabWorks: '作品瀏覽',
+  creatorSearchAuthorHint: '搜尋創作者名稱...',
+  creatorSearchWorkHint: '搜尋創作者作品...',
+  creatorAllLangs: '全部語言',
+  creatorAllSources: '全部平台',
+  creatorSponsors: '贊助支援平台',
+  creatorWorksCountTpl: '作者作品 ({count})',
+  creatorEmptyAuthors: '暫無創作者資料',
+  creatorEmptyWorks: '暫無創作者作品',
   trackedChapterCountTpl: 'JM{id} · 已記錄 {count} 話',
   editBookmarkNoteTitle: '編輯書籤備註',
   bookmarkNotePlaceholder: '輸入備註說明（留空清除）',
@@ -2479,8 +2806,57 @@ const AppStrings _zhHant = AppStrings(
   nodeUnreachable: '不可達',
   directDomainsNote: '僅作用於手機直連模式，置頂順序會儲存在本機；若目前優先節點不可用仍會自動回退備選節點。',
   sectionBlockedTags: '內容屏蔽詞 / 標籤黑名單',
-  blockedTagsPlaceholder: '輸入需屏蔽的標籤或關鍵字...',
-  blockedTagsEmpty: '目前未設定屏蔽詞（連入區域網路後將與電腦端自動合併同步）',
+  blockedTagsPlaceholder: '輸入標籤、作者或標題（如 重口、#NTR、author:某人）...',
+  blockedTagsEmpty: '目前未設定屏蔽詞（連入區域網路後將與電腦端依時間戳同步）',
+  blockedScopeAll: '全部',
+  blockedScopeTag: '僅標籤',
+  blockedScopeAuthor: '僅作者',
+  blockedScopeTitle: '僅標題',
+  blockedExact: '精確',
+  blockedClearAll: '清空全部',
+  blockedEnrichLabel: '自動補全列表標籤',
+  blockedEnrichDesc: '存在屏蔽詞時背景低頻補全缺失的列表標籤（帶持久化快取與限流熔斷，無屏蔽詞不請求）',
+  blockedSyntaxHint: '支援自動去 # 號、簡繁互通與 tag:/author:/title:/=精確 前綴；短英文詞（如 AI、BL、NTR）依詞邊界比對防誤殺；不會隱藏收藏與書架。',
+  tagsBlockOption: '加入內容屏蔽',
+  tagsBlockOptionDesc: '在首頁、探索與搜尋列表中自動隱藏含此標籤的作品',
+  tagsBlockAddedTpl: '已加入屏蔽：{rule}',
+  tagsBlockRemovedTpl: '已移出屏蔽：{rule}',
+  albumBlockedBannerTitleTpl: '此作品命中屏蔽規則「{rule}」',
+  albumBlockedBannerDesc: '已為你摺疊閱讀與下載入口。若確認需要查看，可點擊下方按鈕暫時展開。',
+  albumBlockedReveal: '仍要查看',
+  albumQuickBlock: '屏蔽標籤/作者',
+  albumQuickBlockTitle: '快速屏蔽本作品標籤或作者',
+  albumQuickBlockAuthors: '作者',
+  albumQuickBlockTags: '標籤',
+  sectionLocalFavoriteTags: '本地收藏標籤',
+  localFavoriteTagsPlaceholder: '輸入想收藏的常用標籤，如 全彩...',
+  localFavoriteTagsEmpty: '目前未設定本地收藏標籤（未登入也可用，並支援區域網路跨端同步）',
+  tagsPanelTitle: '我的收藏標籤',
+  tagsCloudSection: '雲端收藏標籤',
+  tagsLocalSection: '本地收藏標籤',
+  tagsCloudBadgeTpl: '雲端 {count}',
+  tagsLocalBadgeTpl: '本地 {count}',
+  tagsManage: '管理',
+  tagsRefresh: '重新整理雲端',
+  tagsLoginHint: '登入禁漫帳號後可同步原版雲端收藏標籤',
+  tagsGoLogin: '去登入',
+  tagsCloudEmpty: '雲端暫無收藏標籤',
+  tagsLocalEmpty: '暫無本地收藏標籤，點右上角管理即可新增',
+  tagsAddPlaceholder: '新增本地收藏標籤...',
+  tagsCopyToLocal: '存一份到本地',
+  tagsCopyToCloud: '同步到雲端',
+  tagsCollectTag: '收藏標籤',
+  tagsCollectedTag: '已收藏標籤',
+  tagsSheetTitleTpl: '收藏標籤 #{tag}',
+  tagsCloudOption: '雲端收藏（禁漫帳號）',
+  tagsCloudOptionDesc: '同步到禁漫原版帳號，含標籤更新時間統計',
+  tagsLocalOption: '本地收藏（跨端同步）',
+  tagsLocalOptionDesc: '未登入/離線可用，連入區域網路與電腦端自動同步',
+  tagsSearchThisTag: '依此標籤搜尋漫畫',
+  tagsToastCloudAdded: '已新增到雲端收藏標籤',
+  tagsToastCloudRemoved: '已從雲端收藏標籤移除',
+  tagsToastLocalAdded: '已新增到本地收藏標籤',
+  tagsToastLocalRemoved: '已從本地收藏標籤移除',
   sectionAppearanceAndAbout: '語言、外觀與關於',
   settingsTabAccount: '我的',
   settingsTabAppearance: '外觀與閱讀',
@@ -2661,6 +3037,9 @@ const AppStrings _en = AppStrings(
   directAlbumJumpTpl: 'Open directly: JM{id}',
   missingAlbumBannerTpl: 'JM{id} was not found. Showing keyword search results instead.',
   allSubCategories: 'All Sub-tags',
+  tagBlocksTitle: 'Tag Blocks',
+  tagBlocksDefaultTitle: 'Featured Tags',
+  officialHotTagsTitle: 'Hot Searches',
   directFilterTip: 'Direct mode uses APP API; switch to LAN mode for sub-tags and rating/comment sorting',
   selectWeekIssue: 'Select Issue',
   weekIssueTpl: 'Issue #{id}',
@@ -2832,6 +3211,48 @@ const AppStrings _en = AppStrings(
   trackedCountTpl: 'Following {count} titles',
   checking: 'Checking...',
   checkAllUpdates: 'Check Updates',
+  syncCloudTracked: 'Sync Cloud Follows',
+  cloudTrackedTitleTpl: 'JM Cloud Follows ({count})',
+  cloudTrackedEmpty: 'No cloud serialization follows yet',
+  cloudTrack: 'Cloud Follow',
+  cloudTracking: 'Cloud Followed',
+  cloudSyncedTpl: 'Synced {count} cloud follows locally',
+  favContentComic: 'Comics',
+  favContentNovel: 'Novels',
+  shelfTypeAll: 'All',
+  novelsTitle: 'Novels',
+  novelTabAll: 'All Novels',
+  novelTabFav: 'Novel Favs',
+  novelSearchHint: 'Search novel title, author, or keyword...',
+  novelEmpty: 'No novels found',
+  novelEmptyFav: 'No favorited novels yet',
+  novelLocalBadge: 'Novel',
+  novelLoginNeeded: 'Log in to manage cloud novel bookmarks',
+  novelFolderAll: 'All Favorites',
+  novelFolderNew: 'New Folder',
+  manageFolders: 'Manage',
+  cloudFolderManagerTitle: 'Cloud Folder Manager',
+  noCustomCloudFolders: 'No custom folders yet. Tap + to create one.',
+  novelChaptersCountTpl: 'Chapters ({count})',
+  novelRelated: 'Related Novels',
+  novelComments: 'Comments',
+  novelStatusEnded: 'Completed',
+  novelStatusOngoing: 'Ongoing',
+  novelToc: 'Chapters',
+  novelPrevChapter: 'Previous',
+  novelNextChapter: 'Next',
+  novelEmptyContent: 'No text returned for this chapter (login or purchase may be required)',
+  creatorsTitle: 'Creators',
+  creatorTabAuthors: 'Authors',
+  creatorTabWorks: 'Works',
+  creatorSearchAuthorHint: 'Search creators...',
+  creatorSearchWorkHint: 'Search creator works...',
+  creatorAllLangs: 'All Languages',
+  creatorAllSources: 'All Platforms',
+  creatorSponsors: 'Support Platforms',
+  creatorWorksCountTpl: 'Author Works ({count})',
+  creatorEmptyAuthors: 'No creators found',
+  creatorEmptyWorks: 'No creator works found',
   trackedChapterCountTpl: 'JM{id} · {count} ch. recorded',
   editBookmarkNoteTitle: 'Edit Bookmark Note',
   bookmarkNotePlaceholder: 'Enter note (leave blank to clear)',
@@ -3072,8 +3493,57 @@ const AppStrings _en = AppStrings(
   nodeUnreachable: 'Unreachable',
   directDomainsNote: 'Applies to Mobile Direct mode and persists locally; automatic fallback to backup hosts remains active if primary fails.',
   sectionBlockedTags: 'BLOCKED KEYWORDS / TAGS',
-  blockedTagsPlaceholder: 'Enter tag or keyword to block...',
+  blockedTagsPlaceholder: 'Enter tag, author, or title (e.g. #NTR, author:name)...',
   blockedTagsEmpty: 'No blocked keywords (syncs automatically with LAN server)',
+  blockedScopeAll: 'All',
+  blockedScopeTag: 'Tag',
+  blockedScopeAuthor: 'Author',
+  blockedScopeTitle: 'Title',
+  blockedExact: 'Exact',
+  blockedClearAll: 'Clear all',
+  blockedEnrichLabel: 'Auto-enrich list tags',
+  blockedEnrichDesc: 'Quietly enriches missing list tags with persistent cache and rate-limit protection',
+  blockedSyntaxHint: 'Strips leading #, matches Simplified/Traditional both ways, and supports tag:/author:/title:/=exact. Short ASCII words use word boundaries. Favorites and shelves are never hidden.',
+  tagsBlockOption: 'Block this tag',
+  tagsBlockOptionDesc: 'Hide comics with this tag in Home, Explore, and Search',
+  tagsBlockAddedTpl: 'Blocked: {rule}',
+  tagsBlockRemovedTpl: 'Unblocked: {rule}',
+  albumBlockedBannerTitleTpl: 'Matched block rule "{rule}"',
+  albumBlockedBannerDesc: 'Reading and download controls are collapsed. Tap below to reveal anyway.',
+  albumBlockedReveal: 'Show anyway',
+  albumQuickBlock: 'Block Tag/Author',
+  albumQuickBlockTitle: 'Quick-block tag or author',
+  albumQuickBlockAuthors: 'Authors',
+  albumQuickBlockTags: 'Tags',
+  sectionLocalFavoriteTags: 'LOCAL FAVORITE TAGS',
+  localFavoriteTagsPlaceholder: 'Enter a favorite tag, e.g. Full Color...',
+  localFavoriteTagsEmpty: 'No local favorite tags yet (available offline & synced with LAN)',
+  tagsPanelTitle: 'Favorite Tags',
+  tagsCloudSection: 'Cloud Favorite Tags',
+  tagsLocalSection: 'Local Favorite Tags',
+  tagsCloudBadgeTpl: 'Cloud {count}',
+  tagsLocalBadgeTpl: 'Local {count}',
+  tagsManage: 'Manage',
+  tagsRefresh: 'Refresh Cloud',
+  tagsLoginHint: 'Sign in to JM account to sync Cloud Favorite Tags',
+  tagsGoLogin: 'Sign In',
+  tagsCloudEmpty: 'No cloud favorite tags yet',
+  tagsLocalEmpty: 'No local favorite tags yet. Tap Manage to add one.',
+  tagsAddPlaceholder: 'Add local favorite tag...',
+  tagsCopyToLocal: 'Save to Local',
+  tagsCopyToCloud: 'Sync to Cloud',
+  tagsCollectTag: 'Favorite Tag',
+  tagsCollectedTag: 'Favorited Tag',
+  tagsSheetTitleTpl: 'Favorite Tag #{tag}',
+  tagsCloudOption: 'Cloud Favorite (JM Account)',
+  tagsCloudOptionDesc: 'Synced to official JM account with update timestamps',
+  tagsLocalOption: 'Local Favorite (Cross-Device)',
+  tagsLocalOptionDesc: 'Available offline/logged out and synced over LAN',
+  tagsSearchThisTag: 'Search comics with this tag',
+  tagsToastCloudAdded: 'Added to cloud favorite tags',
+  tagsToastCloudRemoved: 'Removed from cloud favorite tags',
+  tagsToastLocalAdded: 'Added to local favorite tags',
+  tagsToastLocalRemoved: 'Removed from local favorite tags',
   sectionAppearanceAndAbout: 'LANGUAGE, APPEARANCE & ABOUT',
   settingsTabAccount: 'Account',
   settingsTabAppearance: 'Display',

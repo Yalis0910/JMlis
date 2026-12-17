@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Bookmark,
   Copy,
   Download,
   Eye,
@@ -19,6 +20,8 @@ import {
 } from 'lucide-react';
 import { api, getPanelToken, setPanelToken } from '../../api/client';
 import { useAppStore, type CoverPrivacyMode, type GridDensity, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
+import { pushBlockedTags, pushLocalFavoriteTags } from '../../utils/tagSync';
+import { formatScopedBlockRule, type BlockRuleScope } from '../../utils/filter';
 import { ConfirmSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 import { useI18n } from '../../i18n/useI18n';
 import type { AppLanguage, RemoteConversionMode } from '../../utils/opencc';
@@ -95,6 +98,14 @@ export function SettingsPage() {
     blockedTags,
     addBlockedTag,
     removeBlockedTag,
+    clearBlockedTags,
+    setBlockedTags,
+    enrichBlockedTags,
+    setEnrichBlockedTags,
+    quickTags,
+    addQuickTag,
+    removeQuickTag,
+    setQuickTags,
     showToast,
   } = useAppStore();
 
@@ -123,6 +134,9 @@ export function SettingsPage() {
   const [cacheMaxFiles, setCacheMaxFiles] = useState(5000);
   const [cacheMaxMb, setCacheMaxMb] = useState(2048);
   const [blockInput, setBlockInput] = useState('');
+  const [blockScope, setBlockScope] = useState<BlockRuleScope>('all');
+  const [blockExact, setBlockExact] = useState(false);
+  const [localTagInput, setLocalTagInput] = useState('');
   const [qrSvg, setQrSvg] = useState('');
   const [showQr, setShowQr] = useState(false);
   const [selectedNetUrl, setSelectedNetUrl] = useState('');
@@ -255,6 +269,15 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
       queryClient.invalidateQueries({ queryKey: ['shelves'] });
       queryClient.invalidateQueries({ queryKey: ['tracked'] });
+      void api.getPreferences().then((prefs) => {
+        const blockedTs = Number(prefs.blocked_tags_updated_at ?? prefs.updated_at ?? 0);
+        if (blockedTs > 0 && Array.isArray(prefs.blocked_tags)) {
+          setBlockedTags(prefs.blocked_tags, blockedTs);
+        }
+        if (prefs.local_favorite_tags_updated_at > 0) {
+          setQuickTags(prefs.local_favorite_tags, prefs.local_favorite_tags_updated_at);
+        }
+      }).catch(() => {});
     } catch (err: any) {
       showToast(
         t('settings.toastImportFailed', { msg: err.message || t('settings.toastInvalidJson') }),
@@ -1034,15 +1057,74 @@ export function SettingsPage() {
                 footer={t('settings.groupBlockedFooter')}
               >
                 <div className="px-5 py-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: t('settings.blockedScopeAll') },
+                          { id: 'tag', label: t('settings.blockedScopeTag') },
+                          { id: 'author', label: t('settings.blockedScopeAuthor') },
+                          { id: 'title', label: t('settings.blockedScopeTitle') },
+                        ] as const
+                      ).map((opt) => {
+                        const active = blockScope === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setBlockScope(opt.id)}
+                            className="px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: active ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
+                              color: active ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
+                              border: active
+                                ? '1px solid var(--liquid-focus)'
+                                : '1px solid var(--liquid-separator)',
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setBlockExact((v) => !v)}
+                        className="px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: blockExact ? 'var(--liquid-focus-soft)' : 'var(--liquid-fill-soft)',
+                          color: blockExact ? 'var(--liquid-accent)' : 'var(--liquid-muted)',
+                          border: blockExact
+                            ? '1px solid var(--liquid-focus)'
+                            : '1px solid var(--liquid-separator)',
+                        }}
+                      >
+                        ={t('settings.blockedExact')}
+                      </button>
+                    </div>
+                    {blockedTags.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearBlockedTags();
+                          const next = useAppStore.getState();
+                          void pushBlockedTags(next.blockedTags, next.blockedTagsUpdatedAt);
+                        }}
+                        className="text-[11.5px] font-medium cursor-pointer opacity-75 hover:opacity-100"
+                        style={{ color: 'var(--liquid-danger)' }}
+                      >
+                        {t('settings.blockedClearAll')}
+                      </button>
+                    )}
+                  </div>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const clean = blockInput.trim();
-                      if (clean) {
-                        addBlockedTag(clean);
+                      const formatted = formatScopedBlockRule(blockInput, blockScope, blockExact);
+                      if (formatted) {
+                        addBlockedTag(formatted);
                         setBlockInput('');
-                        const next = useAppStore.getState().blockedTags;
-                        api.updatePreferences({ blocked_tags: next }).catch(() => {});
+                        const next = useAppStore.getState();
+                        void pushBlockedTags(next.blockedTags, next.blockedTagsUpdatedAt);
                       }
                     }}
                     className="flex items-center gap-2"
@@ -1081,8 +1163,8 @@ export function SettingsPage() {
                             type="button"
                             onClick={() => {
                               removeBlockedTag(tag);
-                              const next = useAppStore.getState().blockedTags;
-                              api.updatePreferences({ blocked_tags: next }).catch(() => {});
+                              const next = useAppStore.getState();
+                              void pushBlockedTags(next.blockedTags, next.blockedTagsUpdatedAt);
                             }}
                             className="opacity-65 hover:opacity-100 cursor-pointer"
                           >
@@ -1094,6 +1176,92 @@ export function SettingsPage() {
                   ) : (
                     <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
                       {t('settings.blockedEmpty')}
+                    </div>
+                  )}
+                  <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--liquid-muted)' }}>
+                    {t('settings.blockedSyntaxHint')}
+                  </div>
+                </div>
+                <InsetRow
+                  icon={<ShieldCheck className="w-4 h-4" />}
+                  label={t('settings.blockedEnrichLabel')}
+                  sublabel={t('settings.blockedEnrichDesc')}
+                  isLast
+                  right={
+                    <LiquidSwitch
+                      checked={enrichBlockedTags}
+                      onChange={setEnrichBlockedTags}
+                    />
+                  }
+                />
+              </InsetGroup>
+
+              <InsetGroup
+                title={t('settings.groupLocalFavTags')}
+                footer={t('settings.groupLocalFavTagsFooter')}
+              >
+                <div className="px-5 py-3.5 space-y-3">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = localTagInput.trim();
+                      if (clean) {
+                        addQuickTag(clean);
+                        setLocalTagInput('');
+                        const next = useAppStore.getState();
+                        void pushLocalFavoriteTags(next.quickTags, next.quickTagsUpdatedAt);
+                      }
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={localTagInput}
+                      onChange={(e) => setLocalTagInput(e.target.value)}
+                      placeholder={t('settings.localFavTagsPlaceholder')}
+                      className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[14px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!localTagInput.trim()}
+                      className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-40 liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      <Plus className="w-4 h-4" /> {t('common.add')}
+                    </button>
+                  </form>
+                  {quickTags.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {quickTags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 rounded-full text-[12.5px] font-medium"
+                          style={{
+                            backgroundColor: 'var(--liquid-focus-soft)',
+                            color: 'var(--liquid-accent)',
+                          }}
+                        >
+                          <Bookmark className="w-3 h-3 opacity-75" />
+                          {tag}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              removeQuickTag(tag);
+                              const next = useAppStore.getState();
+                              void pushLocalFavoriteTags(next.quickTags, next.quickTagsUpdatedAt);
+                            }}
+                            className="opacity-70 hover:opacity-100 cursor-pointer"
+                            style={{ color: 'var(--liquid-danger)' }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                      {t('settings.localFavTagsEmpty')}
                     </div>
                   )}
                 </div>

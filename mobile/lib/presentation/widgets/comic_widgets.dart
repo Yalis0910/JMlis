@@ -169,7 +169,9 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
           width: widget.width,
           height: widget.height,
           fit: widget.fit,
-          cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
+          cacheWidth: (widget.width != null && widget.width!.isFinite)
+              ? (widget.width! * 2.5).round().clamp(160, 600)
+              : 480,
           headers: widget.headers.isEmpty ? null : widget.headers,
           loadingBuilder: (ctx, imgChild, progress) {
             if (progress == null) return imgChild;
@@ -209,7 +211,9 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
                 width: widget.width,
                 height: widget.height,
                 fit: widget.fit,
-                cacheWidth: widget.width != null ? (widget.width! * 2.5).round().clamp(160, 600) : 480,
+                cacheWidth: (widget.width != null && widget.width!.isFinite)
+              ? (widget.width! * 2.5).round().clamp(160, 600)
+              : 480,
                 gaplessPlayback: true,
                 frameBuilder: (ctx, imgChild, frame, wasSynchronouslyLoaded) {
                   if (wasSynchronouslyLoaded || frame != null) return imgChild;

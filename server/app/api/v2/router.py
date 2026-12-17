@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from app.api.v2 import album, discovery, download, library, media, search, sync, system, user
+from app.api.v2 import album, creator, discovery, download, library, media, novel, search, sync, system, user
 from app.core.security import require_panel_access
 
 api_v2_router = APIRouter(prefix="/api/v2")
@@ -13,6 +13,8 @@ api_v2_router.include_router(media.router, dependencies=protected_deps)
 api_v2_router.include_router(discovery.router, dependencies=protected_deps)
 api_v2_router.include_router(search.router, dependencies=protected_deps)
 api_v2_router.include_router(album.router, dependencies=protected_deps)
+api_v2_router.include_router(novel.router, dependencies=protected_deps)
+api_v2_router.include_router(creator.router, dependencies=protected_deps)
 api_v2_router.include_router(user.router, dependencies=protected_deps)
 api_v2_router.include_router(download.router, dependencies=protected_deps)
 api_v2_router.include_router(library.router, dependencies=protected_deps)
