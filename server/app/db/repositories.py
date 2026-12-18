@@ -5,10 +5,31 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Set
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import aiosqlite
 
 from app.db.database import Database, db as default_db
+
+
+def sanitize_sync_cover_url(raw_url: Any) -> str:
+    """将本地服务端媒体/书库封面地址规范化为无主机与无 token 的相对路径。"""
+    raw = str(raw_url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    path = parsed.path or ""
+    if not (path.startswith("/api/v2/media/") or path.startswith("/api/v2/library/")):
+        return raw
+    kept_params = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k.lower() != "token"]
+    query = urlencode(kept_params)
+    return f"{path}?{query}" if query else path
+
+
+def _sanitize_row_cover(row_dict: Dict[str, Any]) -> Dict[str, Any]:
+    if "cover_url" in row_dict:
+        row_dict["cover_url"] = sanitize_sync_cover_url(row_dict.get("cover_url"))
+    return row_dict
 
 
 class HistoryRepository:
@@ -17,7 +38,7 @@ class HistoryRepository:
 
     @staticmethod
     def _normalize_row(row: aiosqlite.Row) -> Dict[str, Any]:
-        d = dict(row)
+        d = _sanitize_row_cover(dict(row))
         lib_from_jmlis = d.pop("lib_from_jmlis", None)
         lib_format = d.pop("lib_format", None)
         if lib_from_jmlis is not None:
@@ -85,7 +106,7 @@ class HistoryRepository:
                     (album_id,),
                 )
                 row = await cur2.fetchone()
-                return dict(row)
+                return _sanitize_row_cover(dict(row))
 
             await conn.execute(
                 """
@@ -110,7 +131,7 @@ class HistoryRepository:
                     source,
                     item.get("title") or "",
                     item.get("chapter_title") or "",
-                    item.get("cover_url") or "",
+                    sanitize_sync_cover_url(item.get("cover_url")),
                     int(item.get("page_index") or 0),
                     int(item.get("total_pages") or 0),
                     now_ms,
@@ -123,7 +144,7 @@ class HistoryRepository:
                 (album_id,),
             )
             row = await cur2.fetchone()
-            return dict(row)
+            return _sanitize_row_cover(dict(row))
 
     async def soft_delete(self, album_id: str) -> None:
         now_ms = int(time.time() * 1000)
@@ -378,7 +399,7 @@ class BookmarkRepository:
                     """,
                     (limit,),
                 )
-            return [dict(r) for r in await cur.fetchall()]
+            return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
 
     async def list_all_including_deleted(self, since_ms: int = 0) -> List[Dict[str, Any]]:
         async with self.db.connect() as conn:
@@ -387,7 +408,7 @@ class BookmarkRepository:
                 "SELECT * FROM bookmarks WHERE updated_at > ? ORDER BY updated_at DESC",
                 (since_ms,),
             )
-            return [dict(r) for r in await cur.fetchall()]
+            return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
 
     async def upsert(self, item: Dict[str, Any]) -> Dict[str, Any]:
         now_ms = int(item.get("updated_at") or time.time() * 1000)
@@ -412,7 +433,7 @@ class BookmarkRepository:
                     "SELECT * FROM bookmarks WHERE bookmark_id = ?",
                     (bookmark_id,),
                 )
-                return dict(await cur2.fetchone())
+                return _sanitize_row_cover(dict(await cur2.fetchone()))
 
             await conn.execute(
                 """
@@ -435,7 +456,7 @@ class BookmarkRepository:
                     source,
                     item.get("title") or "",
                     item.get("chapter_title") or "",
-                    item.get("cover_url") or "",
+                    sanitize_sync_cover_url(item.get("cover_url")),
                     page_index,
                     item.get("note") or "",
                     created_at,
@@ -448,7 +469,7 @@ class BookmarkRepository:
                 "SELECT * FROM bookmarks WHERE bookmark_id = ?",
                 (bookmark_id,),
             )
-            return dict(await cur2.fetchone())
+            return _sanitize_row_cover(dict(await cur2.fetchone()))
 
     async def soft_delete(self, bookmark_id: str) -> None:
         now_ms = int(time.time() * 1000)
@@ -538,7 +559,7 @@ class ShelfRepository:
             )
             out = []
             for r in await cur.fetchall():
-                d = dict(r)
+                d = _sanitize_row_cover(dict(r))
                 d["tags"] = json.loads(d.pop("tags_json", "[]"))
                 out.append(d)
             return out
@@ -546,7 +567,7 @@ class ShelfRepository:
     async def add_item(self, shelf_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
         album_id = str(item["album_id"])
-        raw_cover = str(item.get("cover_url") or "")
+        raw_cover = sanitize_sync_cover_url(item.get("cover_url"))
         if not raw_cover and not album_id.startswith("novel:"):
             raw_cover = f"/api/v2/media/cover/{album_id}"
         async with self.db.connect() as conn:
@@ -584,7 +605,7 @@ class ShelfRepository:
                 "SELECT * FROM local_shelf_items WHERE shelf_id = ? AND album_id = ?",
                 (shelf_id, album_id),
             )
-            d = dict(await cur.fetchone())
+            d = _sanitize_row_cover(dict(await cur.fetchone()))
             d["tags"] = json.loads(d.pop("tags_json", "[]"))
             return d
 
@@ -663,7 +684,7 @@ class ShelfRepository:
                     continue
                 added_at = int(it.get("added_at") or in_ts)
                 deleted = 1 if it.get("deleted") else 0
-                raw_cover = str(it.get("cover_url") or "")
+                raw_cover = sanitize_sync_cover_url(it.get("cover_url"))
                 if not raw_cover and not aid.startswith("novel:"):
                     raw_cover = f"/api/v2/media/cover/{aid}"
                 await conn.execute(
@@ -712,7 +733,7 @@ class TrackedRepository:
             cur = await conn.execute(
                 f"SELECT * FROM tracked_comics {where}ORDER BY has_update DESC, updated_at DESC"
             )
-            return [dict(r) for r in await cur.fetchall()]
+            return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
 
     async def get_tracked(self, album_id: str) -> Optional[Dict[str, Any]]:
         async with self.db.connect() as conn:
@@ -722,7 +743,7 @@ class TrackedRepository:
                 (str(album_id),),
             )
             row = await cur.fetchone()
-            return dict(row) if row else None
+            return _sanitize_row_cover(dict(row)) if row else None
 
     async def upsert_tracked(self, item: Dict[str, Any], *, lww: bool = False) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
@@ -738,8 +759,9 @@ class TrackedRepository:
                 )
                 existing = await cur_ex.fetchone()
                 if existing and int(existing["updated_at"] or 0) > in_ts:
-                    return dict(existing)
+                    return _sanitize_row_cover(dict(existing))
 
+            clean_cover = sanitize_sync_cover_url(item.get("cover_url")) or f"/api/v2/media/cover/{aid}"
             await conn.execute(
                 """
                 INSERT INTO tracked_comics (
@@ -759,7 +781,7 @@ class TrackedRepository:
                 (
                     aid,
                     item.get("title") or "",
-                    item.get("cover_url") or f"/api/v2/media/cover/{aid}",
+                    clean_cover,
                     max(1, int(item.get("known_chapter_count") or 1)),
                     str(item.get("latest_photo_id") or ""),
                     1 if item.get("has_update") else 0,
@@ -770,7 +792,7 @@ class TrackedRepository:
             )
             await conn.commit()
             cur = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
-            return dict(await cur.fetchone())
+            return _sanitize_row_cover(dict(await cur.fetchone()))
 
     async def remove_tracked(self, album_id: str) -> None:
         now_ms = int(time.time() * 1000)
@@ -788,7 +810,7 @@ class TrackedRepository:
                 "SELECT * FROM tracked_comics WHERE updated_at >= ? ORDER BY updated_at DESC",
                 (since_ms,),
             )
-            return [dict(r) for r in await cur.fetchall()]
+            return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
 
     async def ack_update(self, album_id: str, known_chapter_count: Optional[int] = None, latest_photo_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         now_ms = int(time.time() * 1000)
@@ -811,7 +833,7 @@ class TrackedRepository:
             )
             await conn.commit()
             cur2 = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
-            return dict(await cur2.fetchone())
+            return _sanitize_row_cover(dict(await cur2.fetchone()))
 
 
 class PreferenceRepository:

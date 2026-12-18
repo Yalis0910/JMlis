@@ -40,16 +40,20 @@ class LanServerSource implements ComicDataSource {
       panelToken.isNotEmpty ? {'X-Panel-Token': panelToken} : const {};
 
   String _absUrl(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return '';
     final cleanBase = baseUrl.replaceAll(RegExp(r'/$'), '');
-    final full = path.startsWith('http') ? path : '$cleanBase$path';
-    if (panelToken.isEmpty) return full;
-    if (!full.contains('/api/v2/media/') && !full.contains('/api/v2/library/')) {
-      return full;
+    final normalized = sanitizePersistCoverUrl(trimmed);
+    if (normalized.startsWith('/api/v2/media/') || normalized.startsWith('/api/v2/library/')) {
+      final full = '$cleanBase$normalized';
+      if (panelToken.isEmpty) return full;
+      final sep = full.contains('?') ? '&' : '?';
+      return '$full${sep}token=${Uri.encodeQueryComponent(panelToken)}';
     }
-    if (full.contains('token=')) return full;
-    final sep = full.contains('?') ? '&' : '?';
-    return '$full${sep}token=${Uri.encodeQueryComponent(panelToken)}';
+    return trimmed.startsWith('http') ? trimmed : '$cleanBase$trimmed';
   }
+
+  String resolveMediaUrl(String path) => _absUrl(path);
 
   ComicSummary _parseSummary(Map<String, dynamic> m) {
     return ComicSummary(
@@ -400,7 +404,14 @@ class LanServerSource implements ComicDataSource {
       },
     );
     final items = (resp.data['data']['items'] as List?) ?? const [];
-    return items.map((e) => HistoryRecord.fromJson(Map<String, dynamic>.from(e))).toList();
+    return items.map((e) {
+      final m = Map<String, dynamic>.from(e);
+      final rawCover = '${m['cover_url'] ?? ''}';
+      if (rawCover.isNotEmpty) {
+        m['cover_url'] = _absUrl(rawCover);
+      }
+      return HistoryRecord.fromJson(m);
+    }).toList();
   }
 
   UserAccountStatus _parseUserStatus(Map<String, dynamic> d) {
@@ -580,7 +591,14 @@ class LanServerSource implements ComicDataSource {
       },
     );
     final items = (resp.data['data']['items'] as List?) ?? const [];
-    return items.map((e) => BookmarkRecord.fromJson(Map<String, dynamic>.from(e))).toList();
+    return items.map((e) {
+      final m = Map<String, dynamic>.from(e);
+      final rawCover = '${m['cover_url'] ?? ''}';
+      if (rawCover.isNotEmpty) {
+        m['cover_url'] = _absUrl(rawCover);
+      }
+      return BookmarkRecord.fromJson(m);
+    }).toList();
   }
 
   Future<void> deleteBookmark(String bookmarkId) async {
@@ -639,7 +657,7 @@ class LanServerSource implements ComicDataSource {
         'album_id': albumId,
         'title': title,
         'author': author,
-        'cover_url': coverUrl,
+        'cover_url': sanitizePersistCoverUrl(coverUrl),
         'tags': tags,
       },
     );
@@ -1258,7 +1276,7 @@ class LanServerSource implements ComicDataSource {
       data: {
         'album_id': item.albumId,
         'title': item.title,
-        'cover_url': item.coverUrl,
+        'cover_url': sanitizePersistCoverUrl(item.coverUrl),
         'known_chapter_count': item.knownChapterCount,
         'latest_photo_id': item.latestPhotoId,
       },

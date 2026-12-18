@@ -211,7 +211,7 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                     (ctx, idx) {
                       final n = visibleNovels[idx];
                       return LiquidSpringControl(
-                        onTap: () => Navigator.of(context, rootNavigator: false).push(
+                        onTap: () => Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: n.id)),
                         ),
                         child: LiquidSolidCard(
@@ -286,7 +286,9 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                     ],
                   ),
                 ),
-              ),
+              )
+            else
+              const SliverToBoxAdapter(child: SizedBox(height: 112)),
           ],
         ],
       ),

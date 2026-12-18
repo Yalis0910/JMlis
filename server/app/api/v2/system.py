@@ -5,14 +5,14 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from curl_cffi import requests as curl_requests
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from jmcomic import JmCryptoTool, JmModuleConfig
 from pydantic import BaseModel
 
 from app.api.v2.common import ok
 from app.core.config import APP_VERSION, build_proxy_uri, config_manager
 from app.core.executor import run_blocking
-from app.core.security import hash_pin, issue_panel_token, require_panel_access, verify_pin
+from app.core.security import hash_pin, issue_panel_token, pin_unlock_limiter, require_panel_access, verify_pin
 from app.services.image_proxy import image_cache
 from app.services.jm_adapter import jm_adapter
 
@@ -125,12 +125,28 @@ async def health():
 
 
 @router.post("/unlock")
-async def unlock_panel(body: PinUnlockBody):
+async def unlock_panel(body: PinUnlockBody, request: Request):
     settings = config_manager.get_settings()
     if not settings.pin_enabled or not settings.pin_hash:
         return ok({"token": ""})
+    client_ip = (request.client.host if request.client else "") or "unknown"
+    retry_after = pin_unlock_limiter.check_allowed(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=f"PIN 尝试次数过多，请 {retry_after} 秒后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
     if not verify_pin(body.pin, settings.pin_hash):
+        locked_for = pin_unlock_limiter.record_failure(client_ip)
+        if locked_for is not None:
+            raise HTTPException(
+                status_code=429,
+                detail=f"PIN 尝试次数过多，请 {locked_for} 秒后再试",
+                headers={"Retry-After": str(locked_for)},
+            )
         raise HTTPException(status_code=401, detail="PIN 码错误")
+    pin_unlock_limiter.reset(client_ip)
     return ok({"token": issue_panel_token()})
 
 
@@ -138,6 +154,7 @@ async def unlock_panel(body: PinUnlockBody):
 async def get_settings():
     settings = config_manager.get_settings().model_dump()
     settings.pop("pin_hash", None)
+    settings.pop("pin_token_version", None)
     return ok(
         {
             "panel": settings,
@@ -161,6 +178,7 @@ async def update_settings(patch: Dict[str, Any] = Body(...)):
     jm_adapter.reset_clients()
     data = updated.model_dump()
     data.pop("pin_hash", None)
+    data.pop("pin_token_version", None)
     return ok({"panel": data, "cache": image_cache.stats()}, "设置已保存并立即生效")
 
 
@@ -183,16 +201,21 @@ async def update_option(option_patch: Dict[str, Any] = Body(...)):
 async def configure_pin(body: PinSetupBody):
     settings = config_manager.get_settings()
     token = ""
+    next_version = max(1, int(getattr(settings, "pin_token_version", 1) or 1)) + 1
     if body.enabled:
         if not body.pin or len(body.pin) < 4:
             raise HTTPException(status_code=400, detail="PIN 码至少 4 位")
         settings.pin_enabled = True
         settings.pin_hash = hash_pin(body.pin)
+        settings.pin_token_version = next_version
+        config_manager.save_settings(settings)
         token = issue_panel_token()
     else:
         settings.pin_enabled = False
         settings.pin_hash = ""
-    config_manager.save_settings(settings)
+        settings.pin_token_version = next_version
+        config_manager.save_settings(settings)
+    pin_unlock_limiter.reset()
     return ok({"pin_enabled": settings.pin_enabled, "token": token}, "局域网 PIN 保护已更新")
 
 

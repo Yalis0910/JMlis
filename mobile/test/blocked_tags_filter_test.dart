@@ -54,5 +54,7 @@ void main() {
     expect(formatScopedBlockRule('  #純愛 ', scope: BlockRuleScope.tag), 'tag:純愛');
     expect(formatScopedBlockRule('＃重口', scope: BlockRuleScope.all, exact: true), '=重口');
     expect(formatScopedBlockRule('author:#张三'), 'author:张三');
+    expect(formatScopedBlockRule('author:张三', scope: BlockRuleScope.tag), 'author:张三');
+    expect(formatScopedBlockRule('title:=剧透', scope: BlockRuleScope.author), 'title:=剧透');
   });
 }

@@ -293,6 +293,306 @@ class _TagCollectModalSheetState extends ConsumerState<_TagCollectModalSheet> {
   }
 }
 
+Future<void> showExploreTagsHubSheet(
+  BuildContext context, {
+  required List<CategoryBlockItem> tagBlocks,
+  required void Function(String tag) onSelectTag,
+  VoidCallback? onRequestLogin,
+}) async {
+  await showCupertinoModalPopup<void>(
+    context: context,
+    useRootNavigator: true,
+    builder: (sheetCtx) => _ExploreTagsHubSheet(
+      tagBlocks: tagBlocks,
+      onSelectTag: onSelectTag,
+      onRequestLogin: onRequestLogin,
+    ),
+  );
+}
+
+class _ExploreTagsHubSheet extends ConsumerStatefulWidget {
+  final List<CategoryBlockItem> tagBlocks;
+  final void Function(String tag) onSelectTag;
+  final VoidCallback? onRequestLogin;
+
+  const _ExploreTagsHubSheet({
+    required this.tagBlocks,
+    required this.onSelectTag,
+    this.onRequestLogin,
+  });
+
+  @override
+  ConsumerState<_ExploreTagsHubSheet> createState() => _ExploreTagsHubSheetState();
+}
+
+class _ExploreTagsHubSheetState extends ConsumerState<_ExploreTagsHubSheet> {
+  bool _managing = false;
+  bool _cloudBusy = false;
+  final TextEditingController _addCtrl = TextEditingController();
+
+  Future<void> _runCloudAction(Future<void> Function() action) async {
+    if (_cloudBusy) return;
+    setState(() => _cloudBusy = true);
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        final i18n = ref.read(appI18nProvider);
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: Text(i18n.s.favOpFailed),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [
+              CupertinoDialogAction(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(i18n.s.ok),
+              ),
+            ],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _cloudBusy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _addCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
+    final hybrid = ref.watch(hybridControllerProvider);
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final isLoggedIn = hybrid.account.isLoggedIn;
+    final cloudTags = hybrid.cloudFavoriteTags;
+    final localTags = hybrid.settings.localFavoriteTags;
+    final media = MediaQuery.of(context);
+    final availableHeight = (media.size.height - media.viewInsets.bottom).clamp(240.0, media.size.height);
+    final maxSheetHeight = (availableHeight * 0.86).clamp(240.0, media.size.height * 0.84);
+
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxSheetHeight),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+          child: LiquidGlassSurface(
+            variant: LiquidGlassVariant.tinted,
+            borderRadius: LiquidTokens.radiusSheet,
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.separator(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              i18n.s.tagsPanelTitle,
+                              style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+                            ),
+                            if (isLoggedIn)
+                              _TagCountBadge(
+                                label: i18n.fmt(i18n.s.tagsCloudBadgeTpl, {'count': cloudTags.length}),
+                                accent: true,
+                              ),
+                            _TagCountBadge(
+                              label: i18n.fmt(i18n.s.tagsLocalBadgeTpl, {'count': localTags.length}),
+                              accent: false,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isLoggedIn)
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          minimumSize: const Size(32, 32),
+                          onPressed: hybrid.cloudFavoriteTagsLoading
+                              ? null
+                              : () => ctrl.refreshCloudFavoriteTags(),
+                          child: hybrid.cloudFavoriteTagsLoading
+                              ? const CupertinoActivityIndicator(radius: 8)
+                              : Icon(CupertinoIcons.refresh, size: 16, color: LiquidTokens.muted(context)),
+                        ),
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        minimumSize: const Size(44, 30),
+                        color: _managing ? LiquidTokens.scene(context) : LiquidTokens.solid(context),
+                        borderRadius: BorderRadius.circular(999),
+                        onPressed: () => setState(() => _managing = !_managing),
+                        child: Text(
+                          _managing ? i18n.s.done : i18n.s.tagsManage,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _managing ? CupertinoColors.white : LiquidTokens.ink(context),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      CupertinoButton(
+                        padding: const EdgeInsets.all(4),
+                        minimumSize: const Size(30, 30),
+                        onPressed: () => Navigator.pop(context),
+                        child: Icon(
+                          CupertinoIcons.xmark,
+                          size: 16,
+                          color: LiquidTokens.muted(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _FavoriteTagsBody(
+                            managing: _managing,
+                            cloudBusy: _cloudBusy,
+                            addCtrl: _addCtrl,
+                            onRunCloudAction: _runCloudAction,
+                            onRequestLogin: widget.onRequestLogin,
+                            onSelectTag: (tag) {
+                              Navigator.pop(context);
+                              widget.onSelectTag(tag);
+                            },
+                          ),
+                          if (widget.tagBlocks.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Container(height: 0.7, color: LiquidTokens.separator(context)),
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                Icon(
+                                  CupertinoIcons.square_grid_2x2,
+                                  size: 14,
+                                  color: LiquidTokens.accentStrong(context),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${i18n.s.tagBlocksTitle} (${widget.tagBlocks.length})',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: LiquidTokens.ink(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            for (final block in widget.tagBlocks) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Text(
+                                  block.title.isNotEmpty
+                                      ? i18n.td(block.title)
+                                      : i18n.s.tagBlocksDefaultTitle,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: LiquidTokens.muted(context),
+                                  ),
+                                ),
+                              ),
+                              Wrap(
+                                spacing: 7,
+                                runSpacing: 7,
+                                children: [
+                                  for (final tag in block.tags)
+                                    LiquidSoftTag(
+                                      label: '#${i18n.td(tag)}',
+                                      active: localTags.any((l) => isTagMatched(l, tag, i18n)) ||
+                                          (isLoggedIn && cloudTags.any((c) => isTagMatched(c.tag, tag, i18n))),
+                                      compact: true,
+                                      pill: true,
+                                      onTap: () {
+                                        Navigator.pop(context);
+                                        widget.onSelectTag(tag);
+                                      },
+                                      onLongPress: () => handleCollectTagAction(
+                                        context,
+                                        ref,
+                                        tag,
+                                        onSearchTag: (picked) {
+                                          if (mounted) Navigator.pop(context);
+                                          widget.onSelectTag(picked);
+                                        },
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TagCountBadge extends StatelessWidget {
+  final String label;
+  final bool accent;
+
+  const _TagCountBadge({required this.label, required this.accent});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: accent ? LiquidTokens.accentSoft(context) : LiquidTokens.solid(context),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: accent ? LiquidTokens.accentStrong(context) : LiquidTokens.muted(context),
+        ),
+      ),
+    );
+  }
+}
+
 class FavoriteTagsPanel extends ConsumerStatefulWidget {
   final void Function(String tag) onSelectTag;
   final VoidCallback? onRequestLogin;
@@ -375,35 +675,13 @@ class _FavoriteTagsPanelState extends ConsumerState<FavoriteTagsPanel> {
                       style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
                     ),
                     if (isLoggedIn)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: LiquidTokens.accentSoft(context),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          i18n.fmt(i18n.s.tagsCloudBadgeTpl, {'count': cloudTags.length}),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: LiquidTokens.accentStrong(context),
-                          ),
-                        ),
+                      _TagCountBadge(
+                        label: i18n.fmt(i18n.s.tagsCloudBadgeTpl, {'count': cloudTags.length}),
+                        accent: true,
                       ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.solid(context),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        i18n.fmt(i18n.s.tagsLocalBadgeTpl, {'count': localTags.length}),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: LiquidTokens.muted(context),
-                        ),
-                      ),
+                    _TagCountBadge(
+                      label: i18n.fmt(i18n.s.tagsLocalBadgeTpl, {'count': localTags.length}),
+                      accent: false,
                     ),
                   ],
                 ),
@@ -447,226 +725,270 @@ class _FavoriteTagsPanelState extends ConsumerState<FavoriteTagsPanel> {
             ],
           ),
           if (_expanded) ...[
-            if (isLoggedIn) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Icon(CupertinoIcons.cloud, size: 14, color: LiquidTokens.accentStrong(context)),
-                  const SizedBox(width: 5),
-                  Text(
-                    i18n.s.tagsCloudSection,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: LiquidTokens.muted(context),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (cloudTags.isEmpty && !hybrid.cloudFavoriteTagsLoading)
-                Text(
-                  i18n.s.tagsCloudEmpty,
-                  style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                )
-              else
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final item in cloudTags)
-                      GestureDetector(
-                        onTap: () => widget.onSelectTag(item.tag),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: LiquidTokens.accentSoft(context),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                CupertinoIcons.cloud,
-                                size: 12.5,
-                                color: LiquidTokens.accentStrong(context),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                '#${i18n.td(item.tag)}',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: LiquidTokens.accentStrong(context),
-                                ),
-                              ),
-                              if (_managing && !localTags.any((l) => isTagMatched(l, item.tag, i18n))) ...[
-                                const SizedBox(width: 6),
-                                GestureDetector(
-                                  onTap: () => ctrl.addLocalFavoriteTag(item.tag),
-                                  child: Icon(
-                                    CupertinoIcons.bookmark,
-                                    size: 14,
-                                    color: LiquidTokens.accentStrong(context),
-                                  ),
-                                ),
-                              ],
-                              if (_managing) ...[
-                                const SizedBox(width: 6),
-                                GestureDetector(
-                                  onTap: _cloudBusy ? null : () => _runCloudAction(() => ctrl.removeCloudFavoriteTag(item.tag)),
-                                  child: const Icon(
-                                    CupertinoIcons.xmark_circle_fill,
-                                    size: 15,
-                                    color: CupertinoColors.systemRed,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(CupertinoIcons.bookmark, size: 14, color: LiquidTokens.accentStrong(context)),
-                const SizedBox(width: 5),
-                Text(
-                  i18n.s.tagsLocalSection,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: LiquidTokens.muted(context),
-                  ),
-                ),
-                if (!isLoggedIn) ...[
-                  const Spacer(),
-                  if (widget.onRequestLogin != null)
-                    GestureDetector(
-                      onTap: widget.onRequestLogin,
-                      child: Text(
-                        i18n.s.tagsGoLogin,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: LiquidTokens.accentStrong(context),
-                        ),
-                      ),
-                    ),
-                ],
-              ],
+            const SizedBox(height: 10),
+            _FavoriteTagsBody(
+              managing: _managing,
+              cloudBusy: _cloudBusy,
+              addCtrl: _addCtrl,
+              onRunCloudAction: _runCloudAction,
+              onSelectTag: widget.onSelectTag,
+              onRequestLogin: widget.onRequestLogin,
             ),
-            if (!isLoggedIn) ...[
-              const SizedBox(height: 4),
-              Text(
-                i18n.s.tagsLoginHint,
-                style: TextStyle(fontSize: 11, color: LiquidTokens.muted(context)),
-              ),
-            ],
-            if (_managing) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: CupertinoTextField(
-                      controller: _addCtrl,
-                      placeholder: i18n.s.tagsAddPlaceholder,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.solid(context),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      onSubmitted: (val) {
-                        if (val.trim().isNotEmpty) {
-                          ctrl.addLocalFavoriteTag(val);
-                          _addCtrl.clear();
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    color: LiquidTokens.scene(context),
-                    borderRadius: BorderRadius.circular(999),
-                    onPressed: () {
-                      final clean = _addCtrl.text.trim();
-                      if (clean.isEmpty) return;
-                      ctrl.addLocalFavoriteTag(clean);
-                      _addCtrl.clear();
-                    },
-                    child: Text(i18n.s.add, style: const TextStyle(color: CupertinoColors.white, fontSize: 12.5)),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 8),
-            if (localTags.isEmpty)
-              Text(
-                i18n.s.tagsLocalEmpty,
-                style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-              )
-            else
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final tag in localTags)
-                    GestureDetector(
-                      onTap: () => widget.onSelectTag(tag),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: LiquidTokens.accentSoft(context),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '#${i18n.td(tag)}',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: LiquidTokens.accentStrong(context),
-                              ),
-                            ),
-                            if (_managing &&
-                                isLoggedIn &&
-                                !cloudTags.any((c) => isTagMatched(c.tag, tag, i18n))) ...[
-                              const SizedBox(width: 6),
-                              GestureDetector(
-                                onTap: _cloudBusy ? null : () => _runCloudAction(() => ctrl.addCloudFavoriteTag(tag)),
-                                child: Icon(
-                                  CupertinoIcons.cloud_upload,
-                                  size: 14,
-                                  color: LiquidTokens.accentStrong(context),
-                                ),
-                              ),
-                            ],
-                            if (_managing) ...[
-                              const SizedBox(width: 6),
-                              GestureDetector(
-                                onTap: () => ctrl.removeLocalFavoriteTag(tag),
-                                child: const Icon(
-                                  CupertinoIcons.xmark_circle_fill,
-                                  size: 15,
-                                  color: CupertinoColors.systemRed,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              ),
           ],
         ],
       ),
+    );
+  }
+}
+
+class _FavoriteTagsBody extends ConsumerWidget {
+  final bool managing;
+  final bool cloudBusy;
+  final TextEditingController addCtrl;
+  final Future<void> Function(Future<void> Function() action) onRunCloudAction;
+  final void Function(String tag) onSelectTag;
+  final VoidCallback? onRequestLogin;
+
+  const _FavoriteTagsBody({
+    required this.managing,
+    required this.cloudBusy,
+    required this.addCtrl,
+    required this.onRunCloudAction,
+    required this.onSelectTag,
+    this.onRequestLogin,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final i18n = ref.watch(appI18nProvider);
+    final hybrid = ref.watch(hybridControllerProvider);
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final isLoggedIn = hybrid.account.isLoggedIn;
+    final cloudTags = hybrid.cloudFavoriteTags;
+    final localTags = hybrid.settings.localFavoriteTags;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (isLoggedIn) ...[
+          Row(
+            children: [
+              Icon(CupertinoIcons.cloud, size: 14, color: LiquidTokens.accentStrong(context)),
+              const SizedBox(width: 5),
+              Text(
+                i18n.s.tagsCloudSection,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: LiquidTokens.muted(context),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (cloudTags.isEmpty && !hybrid.cloudFavoriteTagsLoading)
+            Text(
+              i18n.s.tagsCloudEmpty,
+              style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final item in cloudTags)
+                  GestureDetector(
+                    onTap: () => onSelectTag(item.tag),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.cloud,
+                            size: 12.5,
+                            color: LiquidTokens.accentStrong(context),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '#${i18n.td(item.tag)}',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.accentStrong(context),
+                            ),
+                          ),
+                          if (managing && !localTags.any((l) => isTagMatched(l, item.tag, i18n))) ...[
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onTap: () => ctrl.addLocalFavoriteTag(item.tag),
+                              child: Icon(
+                                CupertinoIcons.bookmark,
+                                size: 14,
+                                color: LiquidTokens.accentStrong(context),
+                              ),
+                            ),
+                          ],
+                          if (managing) ...[
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onTap: cloudBusy
+                                  ? null
+                                  : () => onRunCloudAction(() => ctrl.removeCloudFavoriteTag(item.tag)),
+                              child: const Icon(
+                                CupertinoIcons.xmark_circle_fill,
+                                size: 15,
+                                color: CupertinoColors.systemRed,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 12),
+        ],
+        Row(
+          children: [
+            Icon(CupertinoIcons.bookmark, size: 14, color: LiquidTokens.accentStrong(context)),
+            const SizedBox(width: 5),
+            Text(
+              i18n.s.tagsLocalSection,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: LiquidTokens.muted(context),
+              ),
+            ),
+            if (!isLoggedIn) ...[
+              const Spacer(),
+              if (onRequestLogin != null)
+                GestureDetector(
+                  onTap: onRequestLogin,
+                  child: Text(
+                    i18n.s.tagsGoLogin,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.accentStrong(context),
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+        if (!isLoggedIn) ...[
+          const SizedBox(height: 4),
+          Text(
+            i18n.s.tagsLoginHint,
+            style: TextStyle(fontSize: 11, color: LiquidTokens.muted(context)),
+          ),
+        ],
+        if (managing) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: CupertinoTextField(
+                  controller: addCtrl,
+                  placeholder: i18n.s.tagsAddPlaceholder,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.solid(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  onSubmitted: (val) {
+                    if (val.trim().isNotEmpty) {
+                      ctrl.addLocalFavoriteTag(val);
+                      addCtrl.clear();
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                color: LiquidTokens.scene(context),
+                borderRadius: BorderRadius.circular(999),
+                onPressed: () {
+                  final clean = addCtrl.text.trim();
+                  if (clean.isEmpty) return;
+                  ctrl.addLocalFavoriteTag(clean);
+                  addCtrl.clear();
+                },
+                child: Text(i18n.s.add, style: const TextStyle(color: CupertinoColors.white, fontSize: 12.5)),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 8),
+        if (localTags.isEmpty)
+          Text(
+            i18n.s.tagsLocalEmpty,
+            style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+          )
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final tag in localTags)
+                GestureDetector(
+                  onTap: () => onSelectTag(tag),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.accentSoft(context),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '#${i18n.td(tag)}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: LiquidTokens.accentStrong(context),
+                          ),
+                        ),
+                        if (managing &&
+                            isLoggedIn &&
+                            !cloudTags.any((c) => isTagMatched(c.tag, tag, i18n))) ...[
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: cloudBusy ? null : () => onRunCloudAction(() => ctrl.addCloudFavoriteTag(tag)),
+                            child: Icon(
+                              CupertinoIcons.cloud_upload,
+                              size: 14,
+                              color: LiquidTokens.accentStrong(context),
+                            ),
+                          ),
+                        ],
+                        if (managing) ...[
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: () => ctrl.removeLocalFavoriteTag(tag),
+                            child: const Icon(
+                              CupertinoIcons.xmark_circle_fill,
+                              size: 15,
+                              color: CupertinoColors.systemRed,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
     );
   }
 }

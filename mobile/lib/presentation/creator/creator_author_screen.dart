@@ -342,7 +342,7 @@ class _CreatorAuthorScreenState extends ConsumerState<CreatorAuthorScreen> {
                             ),
                           ),
                         ),
-                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                      SliverToBoxAdapter(child: SizedBox(height: MediaQuery.paddingOf(context).bottom + 28)),
                     ],
                   ),
       ),

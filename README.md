@@ -6,13 +6,13 @@
 
 **顺手、耐看、随时随地都能接着看的双端漫画阅读与管理站**
 
-PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass 液态玻璃浮层 · 一键隐藏封面 · SQLite 进度同步
+PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · 轻小说 & 创作者专栏 · 双向 OpenCC 繁简转换 · Liquid Glass 液态玻璃浮层 · SQLite 跨端同步
 
 [**快速上手**](#-三分钟跑起来) · [**PC 与 App 预览**](#-界面预览) · [**技术细节**](#-工程架构与技术细节) · [**下载发行版 (Releases)**](https://github.com/Yalis0910/JMlis/releases) · [**问题反馈 (Issues)**](https://github.com/Yalis0910/JMlis/issues)
 
 <p>
   <a href="https://github.com/Yalis0910/JMlis/releases"><img src="https://img.shields.io/github/v/release/Yalis0910/JMlis?style=flat-square&color=25414A&label=Release" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Version-2.8.0-25414A?style=flat-square" alt="Version 2.8.0" />
+  <img src="https://img.shields.io/badge/Version-2.8.1-25414A?style=flat-square" alt="Version 2.8.1" />
   <img src="https://img.shields.io/badge/Web-React%2019%20%2B%20TS-0f172a?style=flat-square" alt="Web: React 19 + TS" />
   <img src="https://img.shields.io/badge/Mobile-Flutter%20Android-1e293b?style=flat-square" alt="Mobile: Flutter Android" />
   <img src="https://img.shields.io/badge/Server-FastAPI%20%2B%20SQLite-2a7b62?style=flat-square" alt="Server: FastAPI + SQLite" />
@@ -41,11 +41,12 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
 ## 用起来怎么样（核心亮点）
 
 - **操作层用玻璃，看漫画留在暖纸上**：没有花哨乱闪的特效，白天的 **暖纸白 (`#F3F2ED`)** 和晚上的 **深海夜读 (`#0E1619`)** 都是专门调过的低刺激底色，只有顶栏、搜框、悬浮按钮这些控件层才用 Liquid Glass 液态玻璃。
-- **在家飞快，出门不断档**：手机连上家里 Wi-Fi 自动走电脑局域网服务端，直接读硬盘里的本地书库和双上限缓存，支持从 Web 设置页生成 **局域网配对串 / 二维码** 一键配对；出门切流量后自动转为手机端直连解密，章节可以离线缓存，回家连上内网自动双向 LWW 合并进度。
-- **公共场合不社死，支持内容屏蔽**：Web 和 App 都内置了**「显示漫画封面」开关**（隐藏或模糊占位）与可选局域网 PIN 码锁；Web 端还支持**内容屏蔽词 / 标签黑名单**，自动隐藏命中作品。
-- **双端四模式沉浸阅读与书签**：PC 端与手机端均支持**纵向条漫、单页左→右、单页日漫右→左、双页跨页**四种模式；支持 `Ctrl + K`（`⌘ + K`）全局玻璃检索、首页专题**「查看更多」完整分页**、Web 阅读器**背景切换 / 自动滚动 / 缩放平移**，以及**带备注的阅读书签**。
-- **追漫追踪、本地书库刮削与批量下载**：服务端自动扫描本地文件夹、`.zip` / `.cbz` 与 `.pdf`，支持**格式/进度筛选排序**、**在线元信息一键刮削与手动编辑**、**追漫更新检测**、**多选章节/整单批量下载**（支持去重、失败自动重试与桌面通知），以及**全量阅读数据 JSON 备份与恢复**。
-- **顺滑不卡顿且自带更新**：图片代理与反混淆采用后台并发池 + 磁盘「文件数 / 总体积」双上限 LRU 淘汰与 **ETag `304` 协商缓存**；移动端采用**前台优先加载队列**与有限并发 Isolate 解码，并支持 **Android 应用内自动检查更新与 APK 安装**。
+- **在家飞快，出门不断档**：手机连上家里 Wi-Fi 自动走电脑局域网服务端，直接读硬盘里的本地书库和双上限缓存，支持从 Web 设置页生成 **局域网配对串 / 二维码** 一键配对；出门切流量后自动转为手机端直连解密，支持章节/归档离线缓存，回家连上内网自动双向 LWW 合并进度（含删除 Tombstone 与路径脱敏）。
+- **漫画、轻小说与创作者一站浏览**：除漫画阅读外，Web 与 App 均已内置**轻小说（Novel）阅读与收藏体系**（支持简/繁本地瞬时切换与章节评论）及**创作者（Creator）专栏与作品浏览**，满足多体裁阅读需求。
+- **三语界面、双向 OpenCC 与多维屏蔽规则**：双端原生支持**简体中文 / 繁體中文 / English** 三语切换，内置离线 OpenCC 词库（繁转简 `tw2sp` + 简转繁 `s2twp`）自动转换远端标题/标签/正文；支持**「显示漫画封面」隐私开关**、**标签 / 作者 / 标题多维黑名单（精确/包含）**与**自动列表标签补全**，同时支持**云端收藏标签 + 本地常用标签**跨端同步。
+- **双端四模式沉浸阅读与书签**：PC 端与手机端均支持**纵向条漫、单页左→右、单页日漫右→左、双页跨页**四种模式；支持 `Ctrl + K`（`⌘ + K`）全局玻璃检索、首页专题**「查看更多」完整分页**、网格列数密度调节、**双指/滚轮缩放与平移**、**背景切换 / 自动滚动**、**长按复制作品 ID**，以及**带备注的阅读书签**。
+- **追漫追踪、本地书库刮削与多格式下载**：服务端自动扫描本地文件夹、`.zip` / `.cbz` 与 `.pdf`，支持**格式/进度/来源筛选排序**、**在线元信息一键刮削与手动编辑**、**云端连载追踪一键导入与更新检测**、**多选章节/整单批量下载**（支持 `文件夹 / ZIP / CBZ / PDF / 长图` 及**按章节独立打包**、去重、失败自动重试与桌面通知），以及**全量阅读数据 JSON 备份与恢复**。
+- **节点测速调度与安全防护**：Web 与手机直连均支持 **API / HTML / 图床 CDN 节点测速与一键置顶**；图片与媒体代理采用后台并发池 + 磁盘双上限 LRU 与 **ETag `304` 协商缓存**，内置严格 SSRF 防护、Cookie 隔离及 PIN 锁防暴力枚举与令牌吊销机制；移动端采用**前台优先加载队列**与有限并发 Isolate 解码，支持 **Android 应用内自动检查更新与分 ABI APK 安装**。
 
 ---
 
@@ -57,11 +58,11 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
   <img src="assets/screenshots/pc-showcase.webp" width="100%" alt="JMlis PC Web 端界面与 Ctrl+K 快捷搜索演示" />
 </p>
 
-- **顶部悬浮胶囊导航栏与 PWA 支持**：集成在「探索 / 排行分类 / 本地书库 / 下载队列 / 我的收藏」五个高频入口之间，切换时有阻尼弹簧滑动指示器；支持 PWA (`manifest.webmanifest`) 安装为桌面/主屏独立应用。
-- **`Ctrl + K` 着色玻璃全局检索与专题分页**：随时按下快捷键呼出全局检索（支持车号、作者、标签与 `+包含 -排除` 组合词），首页推荐专题支持点击**「查看更多」**进入完整分页列表。
-- **Chromium 实时边缘折光**：在 Chrome / Edge 等 Chromium 内核浏览器里会启用基于解析圆角法线的 SVG `<feDisplacementMap>` 边缘折光与 `1px` 定向高光；Firefox / Safari 等浏览器会自动平滑降级为一致的磨砂质感。
-- **四模式沉浸阅读器**：上下悬浮双胶囊 HUD 脱离屏幕边缘，支持纵向/单页/双页跨页、曜石/纯黑/暖纸背景切换、自动滚动、缩放平移、带备注书签与章节正倒序切换。
-- **一站式管理台**：集成书库格式/进度筛选与**在线刮削 / 元信息编辑**、**批量下载（按章节多选或整本/整单入队）与桌面通知**、**追漫更新检测**、**屏蔽词黑名单**、**数据 JSON 备份恢复**以及**手机配对二维码生成**。
+- **顶部悬浮胶囊导航栏与 PWA 支持**：集成在「探索 / 排行分类 / 轻小说 / 创作者 / 本地书库 / 下载队列 / 我的收藏」等核心入口之间，切换时有阻尼弹簧滑动指示器；支持 PWA (`manifest.webmanifest`) 安装为桌面/主屏独立应用。
+- **`Ctrl + K` 着色玻璃全局检索与标签协同**：随时按下快捷键呼出全局检索（支持车号直达、作者、标签与 `+包含 -排除` 组合词），首页推荐专题支持**「查看更多」**完整分页；集成热门标签、云端收藏标签与本地常用标签管理面板。
+- **Chromium 实时边缘折光与三语 OpenCC**：在 Chrome / Edge 等 Chromium 内核浏览器里启用基于解析圆角法线的 SVG `<feDisplacementMap>` 边缘折光与 `1px` 定向高光（Firefox / Safari 平滑降级）；内置三语界面与 `opencc-js` 双向繁简转换。
+- **漫画与轻小说双阅读器**：漫画阅读器采用上下悬浮双胶囊 HUD，支持纵向/单页/双页跨页、曜石/纯黑/暖纸背景切换、自动滚动、缩放平移、带备注书签与正倒序切换；轻小说阅读器支持字体调节、背景切换、章节目录/评论与本地简繁瞬时切换。
+- **一站式管理台**：集成书库格式/进度/来源筛选、**单章或整本导出（ZIP / CBZ / PDF）**、**在线刮削 / 元信息编辑**、**批量下载（含按章节独立打包与桌面通知）**、**云端追踪导入与更新检测**、**节点测速与置顶**、**多维黑名单**、**数据 JSON 备份恢复**以及**手机配对二维码生成**。
 
 ### 2. App 端：在家连内网，出门切直连
 
@@ -69,19 +70,19 @@ PC 暖纸阅读面板 · 手机局域网 / 外出直连双模式 · Liquid Glass
   <img src="assets/screenshots/app-showcase.webp" width="100%" alt="JMlis Flutter App 局域网模式与外出直连模式双主题演示" />
 </p>
 
-- **局域网模式（LAN Server）**：连接家里电脑的 `server/`，右上角亮起绿色 `● 局域网` 状态胶囊，直接读取本地已下载书库、控制电脑端后台下载任务并复用磁盘缓存；支持粘贴 Web 端生成的 **`jmlis://` 配对串**一键导入地址与 PIN Token。
-- **外出直连模式（Direct JM）**：离开家连不上内网时自动（或手动）切为手机直连禁漫，右上角切换为 `● 直连`，内置 Dart 版 `JmCrypto`（Token 签名 + AES-ECB 解密）与并发限流 `JmImageDecoder`（Isolate 条带还原），支持章节离线缓存与阅读历史双向 LWW 合并。
-- **移动阅读与完整收藏管理**：同样支持纵向/左右单页/双页阅读模式、前台优先加载调度与 140MB 智能内存缓存、首页专题「查看更多」分页、本地书单增删改名、云端多收藏夹选择管理，以及**应用内检查 GitHub Releases 更新并直接下载安装**。
-- **为单手操作打磨的手感**：底部悬浮 `LiquidCapsuleNavBar` 支持左右滑动切换页面，配合 `SpringSimulation` 按压缩放、拖拽拉伸与 `420ms` 弹性回弹。
+- **局域网模式（LAN Server）**：连接家里电脑的 `server/`，右上角亮起绿色 `● 局域网` 状态胶囊，直接读取本地已下载书库、控制电脑端后台下载任务（含 CBZ / 按章节打包）并复用磁盘缓存；支持扫码或粘贴 Web 端生成的 **`jmlis://` 配对串**一键导入地址与 PIN Token。
+- **外出直连模式（Direct JM）**：离开家连不上内网时自动（或手动）切为手机直连禁漫，右上角切换为 `● 直连`，内置 Dart 版 `JmCrypto`（Token 签名 + AES-ECB 解密）与并发限流 `JmImageDecoder`（Isolate 条带还原），支持**API / 图床 CDN 节点并发测速与置顶**、章节及外部 ZIP/CBZ 导入离线缓存与双向 LWW 同步（含删除 Tombstone）。
+- **移动全能阅读与标签黑名单体系**：支持漫画四模式缩放阅读、轻小说沉浸阅读（悬浮胶囊 HUD + 本地 OpenCC 简繁瞬时切换）、创作者专栏与作品大图浏览、探索页标签聚合中心（云端/本地常用标签 + 分类标签块）、Settings 独立「黑名单与标签」页（标签/作者/标题多维规则），以及**应用内检查 GitHub Releases 更新并直接下载安装**。
+- **为单手操作打磨的手感**：底部悬浮 `LiquidCapsuleNavBar` 支持左右滑动切换页面，配合 `SpringSimulation` 按压缩放、拖拽拉伸与 `420ms` 弹性回弹；支持网格列数密度调节与动态封面格式（GIF/WebP）原样透传。
 
 <details>
 <summary><strong>技术细节：服务端架构、缓存策略、同步与安全边界（点击展开）</strong></summary>
 
-- **统一本地服务端 (`server/`)**：基于 **FastAPI + aiosqlite + Pydantic** 构建 API v2（默认监听 `0.0.0.0:8800`）。封装并扩展标准 `jmcomic`（支持 `api` APP 端与 `html` 网页端双通道切换，含收藏夹跨目录移动与 401/301 自动重试），覆盖首页专题精选与分页 (`/promote/{id}`)、最新更新 (`/latest`)、每周必看 (`/week`)、六维排行榜、分类/副分类筛选、组合关键词搜索、详情推荐、评论区（含剧透标记与发表）、账号登录与每日签到日历。
-- **非阻塞图片代理、ETag 协商与双上限 LRU 缓存**：封面拉取与漫画分片反混淆均在异步单飞去重 + 受控线程池中执行，避免阻塞 FastAPI 事件循环与重复回源；媒体响应附带 `ETag` 支持 `304 Not Modified`。磁盘缓存受 `image_cache_max_files`（默认 `5000`）与 `image_cache_max_size_mb`（默认 `2048 MB`）约束，超限时按 LRU 自动清理。
-- **SQLite 持久化、本地书库刮削与批量下载**：下载队列、阅读历史、书签、本地书单与追漫列表持久化存储于 `server/data/jm_panel.db`；支持单个/批量入队 (`/download/batch`)、任务去重、失败指数退避自动重试与 SSE (`/api/v2/download/events`) 实时推送；本地书库通过目录/归档签名缓存章节索引，并支持 `.jmlis-meta.json` 伴生元信息编辑与在线刮削 (`/library/{id}/scrape`)。
-- **跨端进度同步、追漫检测与全量备份**：Web 与 App 阅读历史按 `updated_at` 执行 Last-Write-Wins (LWW) 增量合并；支持 `/sync/tracked*` 批量检测连载章节更新，以及 `/sync/backup` 与 `/sync/restore` 一键导出/恢复全部阅读数据。
-- **局域网配对与可选 PIN 保护**：可在 Web 设置页开启 PIN 码锁，接口与受保护本地资源自动校验 `X-Panel-Token` / `token`（密钥存于 `server/data/.secret.key`）；`/system/network-info` 自动探测本机局域网 IPv4 并生成 `jmlis://connect?...` 配对串供移动端快捷导入。
+- **统一本地服务端 (`server/`)**：基于 **FastAPI + aiosqlite + Pydantic** 构建 API v2（默认监听 `0.0.0.0:8800`）。封装并扩展标准 `jmcomic`（`jm_adapter.py` + `jm_extra.py`，支持 `api` APP 端与 `html` 网页端双通道切换、401/301 自动重试及节点测速置顶），覆盖漫画发现、搜索、详情/推荐/评论、**轻小说全套接口 (`/novel/*`)**、**创作者专栏 (`/creator/*`)**、**标签收藏与热门标签 (`/user/favorite-tags`, `/discovery/hot-tags`)**、**云端追踪导入 (`/sync/tracked/import-cloud`)**、账号登录与每日签到日历。
+- **非阻塞图片与媒体代理、SSRF 防护与双上限 LRU 缓存**：封面拉取、漫画分片反混淆（`/media/image`）与通用媒体代理（`/media/asset`）均在异步单飞去重 + 受控线程池中执行，附带 `ETag` 支持 `304 Not Modified`。代理链路强制剥离会话 Cookie、禁用自动重定向并逐跳校验目标 IP/Magic Bytes/响应大小，严防 SSRF 与凭证泄露；磁盘缓存受 `image_cache_max_files`（默认 `5000`）与 `image_cache_max_size_mb`（默认 `2048 MB`）约束按 LRU 清理。
+- **SQLite 持久化、本地书库刮削与批量下载**：下载队列、阅读历史、书签、本地书单、追漫列表、偏好同步与专辑标签元数据缓存（`AlbumMetaCacheRepository`）持久化存储于 `server/data/jm_panel.db`；支持单本/按章节独立打包下载（`folder` / `zip` / `cbz` / `pdf` / `long_img`）、任务去重、失败指数退避自动重试与 SSE (`/api/v2/download/events`) 实时推送；本地书库支持文件夹、多归档 ZIP/CBZ、多 PDF 扫描、单章导出与 `.jmlis-meta.json` 伴生元信息刮削编辑。
+- **跨端进度与偏好同步、追漫检测与全量备份**：Web 与 App 阅读历史、书签、本地书单（含删除 Tombstone）、连载追踪及偏好（`quick_tags`、`blocked_tags`）均按 `updated_at` 执行 Last-Write-Wins (LWW) 增量合并；同步持久化层自动对内网封面 URL 与 `token` 参数脱敏；支持 `/sync/tracked*` 批量检测更新与 `/sync/backup` / `/sync/restore` 全量备份恢复。
+- **局域网配对与强化 PIN 保护**：可在 Web 设置页开启 PIN 码锁，接口与受保护本地资源自动校验 `X-Panel-Token` / `token`（密钥存于 `server/data/.secret.key`）；内置 **IP 级 PIN 解锁限流（429 锁定）** 与 **`pin_token_version` 令牌版本吊销**（修改或关闭 PIN 立即作废旧令牌）；`/system/network-info` 自动探测局域网 IPv4 并生成 `jmlis://connect?...` 配对串与二维码。
 
 </details>
 
@@ -159,21 +160,24 @@ JMlis/
 ├── assets/                   # README 品牌图标与双端展示配图
 ├── server/                   # FastAPI + SQLite 异步本地服务端 (API v2 + SSE + 本地书库 + LRU 缓存)
 │   ├── app/
-│   │   ├── api/v2/           # 发现、搜索、详情、媒体代理、下载队列、同步、系统与用户接口
-│   │   ├── core/             # 配置管理、线程池执行器、PIN 锁鉴权
-│   │   ├── db/               # SQLite 连接与仓储层
-│   │   └── services/         # jmcomic 适配、图片代理解码、下载调度、本地书库扫描
+│   │   ├── api/v2/           # 发现、搜索、详情、轻小说、创作者、媒体代理、下载队列、同步、系统与用户接口
+│   │   ├── core/             # 配置管理、线程池执行器、PIN 锁与限流鉴权
+│   │   ├── db/               # SQLite 连接与仓储层（含元数据缓存与同步脱敏）
+│   │   └── services/         # jmcomic 适配/扩展 (jm_extra)、图片/媒体代理解码、下载调度、本地书库扫描
 │   └── tests/                # 后端自动化测试套件
 ├── web/                      # React 19 + TypeScript + Vite + Tailwind CSS v4 (Liquid Glass 面板)
 │   └── src/
-│       ├── components/liquid/ # LiquidGlass 光学容器、ComicCard、CoverImage、Capsule Dock
-│       ├── features/         # 探索、排行分类、本地书库、下载队列、收藏历史、阅读器、设置
-│       └── stores/           # Zustand 本地状态持久化（主题、阅读模式、封面开关等）
+│       ├── components/liquid/ # LiquidGlass 光学容器、ComicCard、NovelCard、TagCollectSheet、Capsule Dock
+│       ├── features/         # 探索、排行分类、轻小说、创作者、本地书库、下载队列、收藏历史、阅读器、设置
+│       ├── i18n/ & utils/    # 三语词条、OpenCC 双向简繁转换、多维黑名单与标签同步工具
+│       └── stores/           # Zustand 本地状态持久化（主题、阅读模式、封面开关、屏蔽词等）
 ├── mobile/                   # Flutter Liquid Glass + Cupertino 混合双模式 App
+│   ├── assets/               # 应用图标与 OpenCC 离线词库（tw2sp / s2twp）
 │   ├── lib/
-│   │   ├── core/network/     # Dart 版 JmCrypto (AES-ECB/Token) 与 Isolate 图片条带还原
+│   │   ├── core/             # 三语 i18n、OpenCC 引擎、HTML 清洗、Dart 版 JmCrypto 与 Isolate 图片解码
 │   │   ├── data/             # LAN Server 与 Direct JM 双数据源及混合控制调度
-│   │   └── presentation/     # 探索、排行、书架、详情、阅读器、设置与液态玻璃组件
+│   │   └── presentation/     # 探索、排行、轻小说、创作者、书架、详情、阅读器、设置与液态玻璃组件
+│   └── test/                 # Flutter 单元测试套件
 ├── .github/workflows/        # GitHub Actions CI & Android APK 自动打包
 └── start-panel.bat           # Windows 一键启动脚本
 ```

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -18,14 +19,30 @@ void main() {
     expect(converter.convert(''), '');
   });
 
-  test('OpenCcManager caches results and skips ASCII-only strings', () {
+  test('OpenCcConverter converts Simplified Chinese to Traditional (s2twp) accurately', () {
+    final gzBytes = File('assets/opencc/s2twp.json.gz').readAsBytesSync();
+    final raw = utf8.decode(gzip.decode(gzBytes));
+    final converter = OpenCcConverter.fromJsonString(raw);
+
+    expect(converter.convert('连载更新 文件夹 软件 服务器'), '連載更新 資料夾 軟體 伺服器');
+    expect(converter.convert('某栋高楼大厦 侦探事务所 招呼'), '某棟高樓大廈 偵探事務所 招呼');
+    expect(converter.convert('头发 后面 皇后 发展'), '頭髮 後面 皇后 發展');
+  });
+
+  test('OpenCcManager caches both tw2sp and s2twp results', () {
     final raw = File('assets/opencc/tw2sp.json').readAsStringSync();
+    final tradGz = File('assets/opencc/s2twp.json.gz').readAsBytesSync();
+    final tradRaw = utf8.decode(gzip.decode(tradGz));
     final mgr = OpenCcManager.instance;
     mgr.loadFromJsonStringForTest(raw);
+    mgr.loadTraditionalFromJsonStringForTest(tradRaw);
 
     expect(mgr.isReady, isTrue);
+    expect(mgr.isTraditionalReady, isTrue);
     expect(mgr.convert('JM998877'), 'JM998877');
     expect(mgr.convert('連載更新'), '连载更新');
     expect(mgr.convert('連載更新'), '连载更新');
+    expect(mgr.convertToTraditional('连载更新'), '連載更新');
+    expect(mgr.convertToTraditional('连载更新'), '連載更新');
   });
 }

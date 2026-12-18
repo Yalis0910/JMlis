@@ -75,6 +75,7 @@ class ServerSettings(BaseModel):
     download_auto_retry: int = 1
     pin_enabled: bool = False
     pin_hash: str = ""
+    pin_token_version: int = 1
     proxy_enabled: bool = False
     proxy_url: str = ""
     proxy_username: str = ""
@@ -149,7 +150,7 @@ class ConfigManager:
     def update_settings(self, patch: Dict[str, Any]) -> ServerSettings:
         current = self.get_settings().model_dump()
         for key, value in patch.items():
-            if key in current and key != "pin_hash" and value is not None:
+            if key in current and key not in ("pin_hash", "pin_token_version") and value is not None:
                 current[key] = value
         next_settings = ServerSettings(**current)
         next_settings.proxy_url = next_settings.proxy_url.strip()

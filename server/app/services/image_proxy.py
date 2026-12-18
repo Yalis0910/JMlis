@@ -25,7 +25,7 @@ from app.services.jm_adapter import jm_adapter
 
 logger = logging.getLogger("jm_panel.image")
 
-_PHOTO_URL_RE = re.compile(r"/media/photos/(\d+)/")
+_PHOTO_PATH_RE = re.compile(r"^/media/photos/(\d+)/[^/]+")
 _UTIME_THROTTLE_SECONDS = 60.0
 
 
@@ -301,12 +301,20 @@ def detect_image_mime(data: bytes, fallback: str = "image/jpeg") -> str:
 
 
 def parse_photo_id_from_url(url: str) -> Optional[str]:
-    m = _PHOTO_URL_RE.search(url)
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    parsed = urlsplit(raw)
+    path = parsed.path or ""
+    if ".." in path.split("/"):
+        return None
+    m = _PHOTO_PATH_RE.match(path)
     return m.group(1) if m else None
 
 
 def _resolve_page_cache_key(url: str, scramble_id: Optional[str]) -> Tuple[str, str]:
-    photo_id = parse_photo_id_from_url(url)
+    normalized_url = _normalize_and_validate_image_url(url)
+    photo_id = parse_photo_id_from_url(normalized_url)
     if not photo_id:
         raise ValueError("无法从图片 URL 中解析 photo_id")
     sid = scramble_id
@@ -316,12 +324,23 @@ def _resolve_page_cache_key(url: str, scramble_id: Optional[str]) -> Tuple[str, 
             sid = str(client.get_scramble_id(photo_id))
         else:
             sid = str(jm_adapter.get_api_client().get_scramble_id(photo_id))
-    return sid, f"page|{url}|{sid}"
+    return sid, f"page|{normalized_url}|{sid}"
+
+
+def _build_image_request_headers(client: object) -> Dict[str, str]:
+    is_api_fn = getattr(client, "is_api", None)
+    if callable(is_api_fn) and is_api_fn():
+        return {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
+    return JmModuleConfig.new_html_headers()
 
 
 def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
-    client = jm_adapter.get_client()
-    parsed = urlsplit(url)
+    normalized_url = _normalize_and_validate_image_url(url)
+    if not parse_photo_id_from_url(normalized_url):
+        raise ValueError("无法从图片 URL 中解析 photo_id")
+
+    client = jm_adapter.get_client(prefer_auth=False)
+    parsed = urlsplit(normalized_url)
     pinned = [str(d).strip().split("/")[0] for d in (config_manager.get_settings().pinned_image_domains or []) if str(d).strip()]
     candidates = []
     if parsed.scheme and parsed.netloc:
@@ -329,8 +348,8 @@ def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
             alt_url = urlunsplit((parsed.scheme, clean_dom, parsed.path, parsed.query, parsed.fragment))
             if alt_url not in candidates:
                 candidates.append(alt_url)
-    if url not in candidates:
-        candidates.append(url)
+    if normalized_url not in candidates:
+        candidates.append(normalized_url)
     if parsed.scheme and parsed.netloc:
         for dom in JmModuleConfig.DOMAIN_IMAGE_LIST or []:
             clean_dom = str(dom).strip().split("/")[0]
@@ -345,20 +364,36 @@ def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
     last_exc: Optional[Exception] = None
     for candidate_url in candidates:
         try:
-            resp = client.get_jm_image(candidate_url)
-            resp.require_success()
-            if not resp.content:
-                raise ValueError("图片响应数据为空")
-            num = JmImageTool.get_num_by_url(sid, candidate_url)
-            clean_url = candidate_url.split("?", 1)[0].split("#", 1)[0].lower()
+            validated_candidate = _normalize_and_validate_image_url(candidate_url)
+            if hasattr(client, "postman") and hasattr(client.postman, "get"):
+                content = _fetch_via_postman_no_redirect(
+                    client,
+                    validated_candidate,
+                    headers=_build_image_request_headers(client),
+                    allow_unresolved_dns=True,
+                )
+            else:
+                resp = client.get_jm_image(validated_candidate)
+                resp.require_success()
+                content = getattr(resp, "content", b"") or b""
+                if not content:
+                    raise ValueError("图片响应数据为空")
+                if len(content) > _MAX_ASSET_BYTES:
+                    raise ValueError("图片体积超出限制")
+                if not detect_image_mime(content, fallback=""):
+                    raise ValueError("目标资源不是受支持的图片格式")
+
+            num = JmImageTool.get_num_by_url(sid, validated_candidate)
+            clean_url = validated_candidate.split("?", 1)[0].split("#", 1)[0].lower()
+            mime = detect_image_mime(content, fallback="image/webp")
             if (
                 num == 0
                 or clean_url.endswith(".gif")
-                or detect_image_mime(resp.content, fallback="") == "image/gif"
-                or JmcomicClient.img_is_not_need_to_decode(candidate_url, resp)
+                or mime == "image/gif"
+                or JmcomicClient.img_is_not_need_to_decode(validated_candidate, None)
             ):
-                return resp.content, 0, detect_image_mime(resp.content, fallback="image/webp")
-            return resp.content, num, "image/webp"
+                return content, 0, mime
+            return content, num, "image/webp"
         except Exception as exc:
             last_exc = exc
 
@@ -410,7 +445,7 @@ async def fetch_and_decode_image_async(url: str, scramble_id: Optional[str] = No
 
 
 def _fetch_cover_uncached_sync(album_id: str, size: str) -> Tuple[bytes, str]:
-    client = jm_adapter.get_client()
+    client = jm_adapter.get_client(prefer_auth=False)
     domains = list(dict.fromkeys(JmModuleConfig.DOMAIN_IMAGE_LIST or []))
     candidate_domains = domains[:3] if domains else [None]
     candidate_sizes = [size] if size in ("", "_3x4") else [size, ""]
@@ -490,7 +525,7 @@ def _is_disallowed_ip(ip_obj: ipaddress._BaseAddress) -> bool:
     )
 
 
-def _normalize_and_validate_asset_url(raw_url: str) -> str:
+def _validate_remote_http_url(raw_url: str, *, allow_unresolved_dns: bool = False) -> str:
     raw = str(raw_url or "").strip()
     if not raw:
         raise ValueError("图片 URL 不能为空")
@@ -526,51 +561,87 @@ def _normalize_and_validate_asset_url(raw_url: str) -> str:
                 if _is_disallowed_ip(ip_resolved):
                     raise ValueError("目标域名解析到私网或保留 IP 地址")
         except socket.gaierror as gai_exc:
-            # 仅在启用代理且目标为多段公网域名时允许交由代理侧解析，其余情况严格拒绝
-            if not config_manager.get_settings().proxy_enabled or "." not in host:
+            if "." not in host:
+                raise ValueError("目标域名无法解析") from gai_exc
+            # 仅在启用代理或明确允许未解析测试/备用域名的场景下放行多段域名
+            if not allow_unresolved_dns and not config_manager.get_settings().proxy_enabled:
                 raise ValueError("目标域名无法解析") from gai_exc
 
     return raw
+
+
+def _normalize_and_validate_asset_url(raw_url: str) -> str:
+    return _validate_remote_http_url(raw_url, allow_unresolved_dns=False)
+
+
+def _normalize_and_validate_image_url(raw_url: str) -> str:
+    return _validate_remote_http_url(raw_url, allow_unresolved_dns=True)
+
+
+def _fetch_via_postman_no_redirect(
+    client: object,
+    start_url: str,
+    *,
+    headers: Dict[str, str],
+    allow_unresolved_dns: bool,
+) -> bytes:
+    current_url = start_url
+    for _ in range(_MAX_ASSET_REDIRECTS + 1):
+        resp = client.postman.get(
+            current_url,
+            headers=headers,
+            allow_redirects=False,
+            cookies={},
+        )
+        status = int(getattr(resp, "status_code", 200) or 200)
+        if status in (301, 302, 303, 307, 308):
+            resp_headers = getattr(resp, "headers", None) or {}
+            location = resp_headers.get("location") or resp_headers.get("Location") or ""
+            if not location:
+                raise ValueError("重定向响应缺少目标地址")
+            current_url = _validate_remote_http_url(
+                urljoin(current_url, str(location)),
+                allow_unresolved_dns=allow_unresolved_dns,
+            )
+            continue
+        if status != 200:
+            raise RuntimeError(f"HTTP 状态异常: {status}")
+        content = getattr(resp, "content", b"") or b""
+        if not content:
+            raise ValueError("资源响应数据为空")
+        if len(content) > _MAX_ASSET_BYTES:
+            raise ValueError("媒体资源体积超出限制")
+        if not detect_image_mime(content, fallback=""):
+            raise ValueError("目标资源不是受支持的图片格式")
+        return content
+
+    raise ValueError("媒体资源重定向次数过多")
 
 
 def _fetch_asset_uncached_sync(url: str) -> Tuple[bytes, str]:
     client = jm_adapter.get_client(prefer_auth=False)
     current_url = _normalize_and_validate_asset_url(url)
 
-    for _ in range(_MAX_ASSET_REDIRECTS + 1):
-        if hasattr(client, "postman") and hasattr(client.postman, "get"):
-            resp = client.postman.get(
-                current_url,
-                headers=JmModuleConfig.new_html_headers(),
-                allow_redirects=False,
-                cookies={},
-            )
-            status = int(getattr(resp, "status_code", 200) or 200)
-            if status in (301, 302, 303, 307, 308):
-                headers = getattr(resp, "headers", None) or {}
-                location = headers.get("location") or headers.get("Location") or ""
-                if not location:
-                    raise ValueError("重定向响应缺少目标地址")
-                current_url = _normalize_and_validate_asset_url(urljoin(current_url, str(location)))
-                continue
-            if status != 200:
-                raise RuntimeError(f"HTTP 状态异常: {status}")
-            content = getattr(resp, "content", b"") or b""
-        else:
-            resp = client.get_jm_image(current_url)
-            resp.require_success()
-            content = resp.content or b""
+    if hasattr(client, "postman") and hasattr(client.postman, "get"):
+        content = _fetch_via_postman_no_redirect(
+            client,
+            current_url,
+            headers=JmModuleConfig.new_html_headers(),
+            allow_unresolved_dns=False,
+        )
+        return content, detect_image_mime(content, fallback="image/jpeg")
 
-        if not content:
-            raise ValueError("资源响应数据为空")
-        if len(content) > _MAX_ASSET_BYTES:
-            raise ValueError("媒体资源体积超出限制")
-        content_type = detect_image_mime(content, fallback="")
-        if not content_type:
-            raise ValueError("目标资源不是受支持的图片格式")
-        return content, content_type
-
-    raise ValueError("媒体资源重定向次数过多")
+    resp = client.get_jm_image(current_url)
+    resp.require_success()
+    content = resp.content or b""
+    if not content:
+        raise ValueError("资源响应数据为空")
+    if len(content) > _MAX_ASSET_BYTES:
+        raise ValueError("媒体资源体积超出限制")
+    content_type = detect_image_mime(content, fallback="")
+    if not content_type:
+        raise ValueError("目标资源不是受支持的图片格式")
+    return content, content_type
 
 
 async def fetch_asset_async(url: str) -> Tuple[bytes, str, str]:

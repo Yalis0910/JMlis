@@ -1,16 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/utils/html_cleaner.dart';
+import '../../core/utils/opencc_converter.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../theme/liquid_glass_theme.dart';
+import '../widgets/comic_widgets.dart';
+import '../widgets/liquid_glass.dart';
+import 'novel_actions.dart';
 
 class NovelReaderScreen extends ConsumerStatefulWidget {
   final String novelId;
   final String chapterId;
   final String novelTitle;
   final List<NovelChapterMetaModel> chapters;
+  final String coverUrl;
+  final String author;
+  final List<String> tags;
+  final bool? initialIsFavorite;
 
   const NovelReaderScreen({
     super.key,
@@ -18,6 +29,10 @@ class NovelReaderScreen extends ConsumerStatefulWidget {
     required this.chapterId,
     required this.novelTitle,
     this.chapters = const [],
+    this.coverUrl = '',
+    this.author = '',
+    this.tags = const [],
+    this.initialIsFavorite,
   });
 
   @override
@@ -25,14 +40,34 @@ class NovelReaderScreen extends ConsumerStatefulWidget {
 }
 
 class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
+  final ScrollController _scrollCtrl = ScrollController();
+
   late String _chapterId;
-  late String _lang;
+  late bool _useSimplified;
   double _fontSize = 17;
   int _themeIdx = 0; // 0: paper, 1: obsidian, 2: black
+
+  List<NovelChapterMetaModel> _chapters = const [];
+  String _novelTitle = '';
+  String _coverUrl = '';
+  String _author = '';
+  List<String> _tags = const [];
+  bool? _isFavorite;
+  List<String> _localShelfIds = const [];
+  bool _favBusy = false;
+  bool _localFavBusy = false;
+
   NovelChapterContentModel? _chapter;
+  final Map<String, NovelChapterContentModel> _chapterCache = {};
   bool _loading = true;
   String? _error;
   int _reqSeq = 0;
+
+  bool _hudVisible = true;
+  bool _hudMounted = true;
+  Timer? _hudUnmountTimer;
+  String? _modeBanner;
+  Timer? _bannerTimer;
 
   static const _bgColors = [Color(0xFFF3F2ED), Color(0xFF0E1619), Color(0xFF000000)];
   static const _fgColors = [Color(0xFF202929), Color(0xFFE4ECEA), Color(0xFFE5E7EB)];
@@ -41,20 +76,193 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   void initState() {
     super.initState();
     _chapterId = widget.chapterId;
-    _lang = ref.read(hybridControllerProvider).settings.convertRemoteToSimplified ? '1' : '0';
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    _chapters = widget.chapters;
+    _novelTitle = widget.novelTitle;
+    _coverUrl = widget.coverUrl;
+    _author = widget.author;
+    _tags = widget.tags;
+    _isFavorite = widget.initialIsFavorite;
+    _useSimplified = ref.read(hybridControllerProvider).settings.convertRemoteToSimplified;
+
+    // 按当前所需简/繁方向惰性加载对应词库，避免未切换到繁体时占用额外内存
+    if (_useSimplified) {
+      OpenCcManager.instance.ensureInitialized();
+    } else {
+      OpenCcManager.instance.ensureTraditionalInitialized();
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _load();
+      _loadLocalShelfStatus();
+      if (_chapters.isEmpty || _isFavorite == null || _coverUrl.isEmpty) {
+        _loadNovelMeta();
+      }
+    });
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _hudUnmountTimer?.cancel();
+    _bannerTimer?.cancel();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _showModeBanner(String message) {
+    _bannerTimer?.cancel();
+    setState(() => _modeBanner = message);
+    _bannerTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _modeBanner = null);
+    });
+  }
+
+  void _toggleHud() {
+    _hudUnmountTimer?.cancel();
+    final next = !_hudVisible;
+    if (next) {
+      setState(() {
+        _hudMounted = true;
+        _hudVisible = true;
+      });
+    } else {
+      setState(() => _hudVisible = false);
+      _hudUnmountTimer = Timer(const Duration(milliseconds: 460), () {
+        if (mounted && !_hudVisible) {
+          setState(() => _hudMounted = false);
+        }
+      });
+    }
+  }
+
+  Future<void> _loadNovelMeta() async {
+    try {
+      final src = ref.read(hybridControllerProvider.notifier).activeSource;
+      final detail = await src.getNovelDetail(widget.novelId);
+      if (!mounted) return;
+      setState(() {
+        if (_chapters.isEmpty && detail.chapters.isNotEmpty) {
+          _chapters = detail.chapters;
+        }
+        if (_novelTitle.isEmpty && detail.name.isNotEmpty) {
+          _novelTitle = detail.name;
+        }
+        if (_coverUrl.isEmpty && detail.coverUrl.isNotEmpty) {
+          _coverUrl = detail.coverUrl;
+        }
+        if (_author.isEmpty && detail.author.isNotEmpty) {
+          _author = detail.author;
+        }
+        if (_tags.isEmpty && detail.tags.isNotEmpty) {
+          _tags = detail.tags;
+        }
+        _isFavorite ??= detail.isFavorite;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _loadLocalShelfStatus() async {
+    try {
+      final ids = await ref.read(hybridControllerProvider.notifier).listAlbumShelves('novel:${widget.novelId}');
+      if (mounted) setState(() => _localShelfIds = ids);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleCloudFavorite() async {
+    if (_favBusy) return;
+    final i18n = ref.read(appI18nProvider);
+    setState(() => _favBusy = true);
+    try {
+      final res = await toggleNovelCloudFavorite(
+        context,
+        ref,
+        novelId: widget.novelId,
+        currentIsFavorite: _isFavorite,
+      );
+      if (!mounted || res.cancelled) return;
+      setState(() => _isFavorite = res.isFavorite);
+      if (res.message.isNotEmpty) {
+        _showModeBanner(res.message);
+      }
+    } catch (_) {
+      if (mounted) _showModeBanner(i18n.s.favOpFailed);
+    } finally {
+      if (mounted) setState(() => _favBusy = false);
+    }
+  }
+
+  Future<void> _toggleLocalFavorite() async {
+    if (_localFavBusy) return;
+    final i18n = ref.read(appI18nProvider);
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    setState(() => _localFavBusy = true);
+    try {
+      final res = await ctrl.toggleDefaultLocalFavorite(
+        albumId: 'novel:${widget.novelId}',
+        title: _novelTitle.isNotEmpty ? _novelTitle : 'Novel ${widget.novelId}',
+        author: _author,
+        coverUrl: sanitizeNovelShelfCoverUrl(_coverUrl),
+        tags: _tags,
+        defaultShelfName: i18n.s.defaultLocalFavShelfName,
+      );
+      if (!mounted) return;
+      setState(() => _localShelfIds = res.shelfIds);
+      if (res.added) {
+        _showModeBanner(i18n.s.localFavAddedHint);
+      } else if (res.shelfIds.isEmpty) {
+        _showModeBanner(i18n.s.localFavRemovedHint);
+      } else {
+        _showModeBanner(i18n.fmt(i18n.s.localFavRemovedStillInOthersTpl, {'count': res.shelfIds.length}));
+      }
+    } catch (_) {
+      if (mounted) _showModeBanner(i18n.s.favOpFailed);
+    } finally {
+      if (mounted) setState(() => _localFavBusy = false);
+    }
+  }
+
+  Future<void> _openLocalShelfPicker() async {
+    final updated = await showLocalShelfPickerSheet(
+      context: context,
+      ref: ref,
+      albumId: 'novel:${widget.novelId}',
+      title: _novelTitle.isNotEmpty ? _novelTitle : 'Novel ${widget.novelId}',
+      author: _author,
+      coverUrl: sanitizeNovelShelfCoverUrl(_coverUrl),
+      tags: _tags,
+      onShelfIdsChanged: (ids) {
+        if (mounted) setState(() => _localShelfIds = ids);
+      },
+    );
+    if (mounted) setState(() => _localShelfIds = updated);
+  }
+
+  Future<void> _load({bool resetScroll = false}) async {
+    final targetId = _chapterId;
+    if (resetScroll && _scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
+    final cached = _chapterCache[targetId];
+    if (cached != null) {
+      setState(() {
+        _chapter = cached;
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
+
     final seq = ++_reqSeq;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
+      // 统一拉取原文 (lang='0')，避免 JM 服务端 lang=1 转简产生「招唿」等错字，
+      // 再由本地 OpenCC 双向完整词库实时转换。
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
-      final res = await src.getNovelChapter(_chapterId, lang: _lang);
+      final res = await src.getNovelChapter(targetId, lang: '0');
       if (mounted && seq == _reqSeq) {
+        _chapterCache[targetId] = res;
         setState(() {
           _chapter = res;
           _loading = false;
@@ -70,61 +278,130 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     }
   }
 
+  void _switchChapter(NovelChapterMetaModel target) {
+    if (target.ncid == _chapterId) return;
+    setState(() => _chapterId = target.ncid);
+    _load(resetScroll: true);
+  }
+
+  void _toggleScriptVariant() {
+    final i18n = ref.read(appI18nProvider);
+    final next = !_useSimplified;
+    if (next) {
+      OpenCcManager.instance.ensureInitialized();
+    } else {
+      OpenCcManager.instance.ensureTraditionalInitialized();
+    }
+    setState(() => _useSimplified = next);
+    _showModeBanner(next ? i18n.s.novelSwitchedSimp : i18n.s.novelSwitchedTrad);
+  }
+
+  String _formatText(String raw) {
+    if (raw.isEmpty) return raw;
+    final cleaned = (raw.contains('<') || raw.contains('&')) ? cleanCommentHtml(raw) : raw;
+    if (_useSimplified) {
+      return OpenCcManager.instance.convert(cleaned);
+    }
+    return OpenCcManager.instance.convertToTraditional(cleaned);
+  }
+
   void _openToc() {
     final i18n = ref.read(appI18nProvider);
     showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => Container(
-        height: MediaQuery.of(context).size.height * 0.65,
-        decoration: BoxDecoration(
-          color: LiquidTokens.canvas(ctx),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(i18n.s.novelToc, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                    CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      onPressed: () => Navigator.pop(ctx),
-                      child: Text(i18n.s.done),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: widget.chapters.length,
-                  itemBuilder: (c, idx) {
-                    final ch = widget.chapters[idx];
-                    final active = ch.ncid == _chapterId;
-                    return CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                      alignment: Alignment.centerLeft,
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        setState(() => _chapterId = ch.ncid);
-                        _load();
-                      },
-                      child: Text(
-                        i18n.td(ch.title),
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                          color: active ? LiquidTokens.accentStrong(c) : LiquidTokens.ink(c),
-                        ),
+      builder: (ctx) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+        child: LiquidGlassSurface(
+          variant: LiquidGlassVariant.tinted,
+          borderRadius: LiquidTokens.radiusSheet,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: SafeArea(
+            top: false,
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.65,
+              child: Column(
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.separator(ctx),
+                        borderRadius: BorderRadius.circular(999),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        i18n.fmt(i18n.s.novelChaptersCountTpl, {'count': _chapters.length}),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                      ),
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.pop(ctx),
+                        child: Text(i18n.s.done),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: _chapters.length,
+                      itemBuilder: (c, idx) {
+                        final ch = _chapters[idx];
+                        final active = ch.ncid == _chapterId;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          decoration: BoxDecoration(
+                            color: active ? LiquidTokens.accentSoft(c) : LiquidTokens.solid(c),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: active
+                                  ? LiquidTokens.accentStrong(c).withValues(alpha: 0.35)
+                                  : LiquidTokens.separator(c),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                            alignment: Alignment.centerLeft,
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _switchChapter(ch);
+                            },
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _formatText(ch.title),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                                      color: active ? LiquidTokens.accentStrong(c) : LiquidTokens.ink(c),
+                                    ),
+                                  ),
+                                ),
+                                if (active)
+                                  Icon(
+                                    CupertinoIcons.checkmark_alt,
+                                    size: 16,
+                                    color: LiquidTokens.accentStrong(c),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -134,57 +411,42 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
+    final mq = MediaQuery.of(context);
+    final topPad = mq.padding.top;
+    final bottomPad = mq.padding.bottom;
+
     final bg = _bgColors[_themeIdx];
     final fg = _fgColors[_themeIdx];
-    final currentIdx = widget.chapters.indexWhere((c) => c.ncid == _chapterId);
-    final prevChap = currentIdx > 0 ? widget.chapters[currentIdx - 1] : null;
-    final nextChap = (currentIdx >= 0 && currentIdx < widget.chapters.length - 1)
-        ? widget.chapters[currentIdx + 1]
-        : null;
+    final isDarkScene = _themeIdx != 0;
+    final hudFg = isDarkScene ? CupertinoColors.white : LiquidTokens.lightInk;
+    final hudSubFg = isDarkScene
+        ? CupertinoColors.white.withValues(alpha: 0.72)
+        : LiquidTokens.lightInk.withValues(alpha: 0.65);
+    final hudPillBg = isDarkScene
+        ? CupertinoColors.white.withValues(alpha: 0.14)
+        : LiquidTokens.lightInk.withValues(alpha: 0.08);
+
+    final currentIdx = _chapters.indexWhere((c) => c.ncid == _chapterId);
+    final currentMeta = currentIdx >= 0 ? _chapters[currentIdx] : null;
+    final prevChap = currentIdx > 0 ? _chapters[currentIdx - 1] : null;
+    final nextChap = (currentIdx >= 0 && currentIdx < _chapters.length - 1) ? _chapters[currentIdx + 1] : null;
+
+    final rawChapterTitle = (_chapter?.title.isNotEmpty == true)
+        ? _chapter!.title
+        : (_chapter?.name.isNotEmpty == true ? _chapter!.name : (currentMeta?.title ?? ''));
+    final displayChapterTitle = _formatText(rawChapterTitle);
+    final displayNovelTitle = _formatText(_novelTitle);
 
     return CupertinoPageScaffold(
       backgroundColor: bg,
-      navigationBar: CupertinoNavigationBar(
-        backgroundColor: bg.withValues(alpha: 0.92),
-        leading: CupertinoButton(
-          padding: EdgeInsets.zero,
-          onPressed: () => Navigator.of(context).maybePop(),
-          child: Icon(CupertinoIcons.back, color: fg),
-        ),
-        middle: Text(
-          _chapter?.title.isNotEmpty == true
-              ? (_lang == '0' ? _chapter!.title : i18n.td(_chapter!.title))
-              : i18n.td(widget.novelTitle),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: fg, fontSize: 14),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              onPressed: () {
-                setState(() => _lang = _lang == '0' ? '1' : '0');
-                _load();
-              },
-              child: Text(_lang == '0' ? '繁' : '简', style: TextStyle(color: fg, fontSize: 13)),
-            ),
-            if (widget.chapters.isNotEmpty)
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                onPressed: _openToc,
-                child: Icon(CupertinoIcons.list_bullet, size: 19, color: fg),
-              ),
-          ],
-        ),
-      ),
-      child: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _toggleHud,
               child: _loading
-                  ? const Center(child: CupertinoActivityIndicator())
+                  ? Center(child: CupertinoActivityIndicator(color: fg))
                   : _error != null
                       ? Center(
                           child: Padding(
@@ -195,7 +457,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
                                 Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: fg)),
                                 const SizedBox(height: 12),
                                 CupertinoButton.filled(
-                                  onPressed: _load,
+                                  onPressed: () => _load(),
                                   child: Text(i18n.s.retry),
                                 ),
                               ],
@@ -203,18 +465,32 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
                           ),
                         )
                       : ListView(
-                          padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+                          controller: _scrollCtrl,
+                          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                          padding: EdgeInsets.fromLTRB(
+                            20,
+                            topPad + 76,
+                            20,
+                            (bottomPad > 0 ? bottomPad : 14) + 132,
+                          ),
                           children: [
-                            if (_chapter?.title.isNotEmpty == true) ...[
+                            if (displayChapterTitle.isNotEmpty) ...[
                               Text(
-                                _lang == '0' ? _chapter!.title : i18n.td(_chapter!.title),
+                                displayChapterTitle,
                                 style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700, color: fg),
                               ),
-                              const SizedBox(height: 16),
+                              if ((_chapter?.adddt ?? '').isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  _chapter!.adddt,
+                                  style: TextStyle(fontSize: 12, color: fg.withValues(alpha: 0.55)),
+                                ),
+                              ],
+                              const SizedBox(height: 18),
                             ],
                             if ((_chapter?.paragraphs ?? const []).isEmpty)
                               Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 32),
+                                padding: const EdgeInsets.symmetric(vertical: 36),
                                 child: Text(
                                   i18n.s.novelEmptyContent,
                                   textAlign: TextAlign.center,
@@ -226,89 +502,431 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 14),
                                   child: Text(
-                                    '　　${_lang == '0' ? p : i18n.td(p)}',
+                                    '　　${_formatText(p)}',
                                     style: TextStyle(fontSize: _fontSize, height: 1.85, color: fg),
                                   ),
                                 ),
-                            const SizedBox(height: 18),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                CupertinoButton(
-                                  onPressed: prevChap == null
-                                      ? null
-                                      : () {
-                                          setState(() => _chapterId = prevChap.ncid);
-                                          _load();
-                                        },
-                                  child: Text(i18n.s.novelPrevChapter),
-                                ),
-                                CupertinoButton(
-                                  onPressed: nextChap == null
-                                      ? null
-                                      : () {
-                                          setState(() => _chapterId = nextChap.ncid);
-                                          _load();
-                                        },
-                                  child: Text(i18n.s.novelNextChapter),
-                                ),
-                              ],
-                            ),
+                            if (_chapters.isNotEmpty) ...[
+                              const SizedBox(height: 22),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: LiquidSpringControl(
+                                      onTap: prevChap != null ? () => _switchChapter(prevChap) : null,
+                                      child: Opacity(
+                                        opacity: prevChap != null ? 1.0 : 0.38,
+                                        child: Container(
+                                          height: 44,
+                                          alignment: Alignment.center,
+                                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: fg.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            i18n.s.novelPrevChapter,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: fg,
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: LiquidSpringControl(
+                                      onTap: nextChap != null ? () => _switchChapter(nextChap) : null,
+                                      child: Opacity(
+                                        opacity: nextChap != null ? 1.0 : 0.38,
+                                        child: Container(
+                                          height: 44,
+                                          alignment: Alignment.center,
+                                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: nextChap != null
+                                                ? LiquidTokens.accentSoft(context)
+                                                : fg.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            nextChap != null
+                                                ? '${i18n.s.novelNextChapter} · ${_formatText(nextChap.title)}'
+                                                : i18n.s.novelNextChapter,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: nextChap != null ? LiquidTokens.accentStrong(context) : fg,
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
                         ),
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: bg.withValues(alpha: 0.94),
-                border: Border(top: BorderSide(color: fg.withValues(alpha: 0.12), width: 0.5)),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        onPressed: () => setState(() => _fontSize = (_fontSize - 1).clamp(13, 26)),
-                        child: Text('A-', style: TextStyle(color: fg, fontSize: 14)),
+          ),
+
+          // 顶部操作反馈横幅
+          if (_modeBanner != null)
+            Positioned(
+              top: topPad + (_hudVisible ? 68 : 14),
+              left: 24,
+              right: 24,
+              child: IgnorePointer(
+                child: Center(
+                  child: LiquidGlassSurface(
+                    variant: LiquidGlassVariant.tinted,
+                    onDarkScene: true,
+                    borderRadius: 999,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    child: Text(
+                      _modeBanner!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: LiquidTokens.lightIce,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
                       ),
-                      Text('${_fontSize.round()}', style: TextStyle(color: fg, fontSize: 12.5)),
-                      CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        onPressed: () => setState(() => _fontSize = (_fontSize + 1).clamp(13, 26)),
-                        child: Text('A+', style: TextStyle(color: fg, fontSize: 14)),
-                      ),
-                    ],
+                    ),
                   ),
-                  Row(
-                    children: [
-                      for (var i = 0; i < _bgColors.length; i++)
-                        GestureDetector(
-                          onTap: () => setState(() => _themeIdx = i),
-                          child: Container(
-                            width: 24,
-                            height: 24,
-                            margin: const EdgeInsets.only(left: 8),
-                            decoration: BoxDecoration(
-                              color: _bgColors[i],
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: _themeIdx == i
-                                    ? LiquidTokens.accentStrong(context)
-                                    : fg.withValues(alpha: 0.3),
-                                width: _themeIdx == i ? 2.2 : 1,
+                ),
+              ),
+            ),
+
+          // 顶部悬浮液态玻璃胶囊 HUD
+          if (_hudMounted)
+            Positioned(
+              top: topPad + 10,
+              left: 14,
+              right: 14,
+              child: IgnorePointer(
+                ignoring: !_hudVisible,
+                child: AnimatedSlide(
+                  offset: _hudVisible ? Offset.zero : const Offset(0, -1.6),
+                  duration: LiquidTokens.releaseDuration,
+                  curve: const Cubic(0.26, 1.32, 0.52, 1.0),
+                  child: AnimatedOpacity(
+                    opacity: _hudVisible ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 220),
+                    child: LiquidGlassSurface(
+                      variant: LiquidGlassVariant.clear,
+                      onDarkScene: isDarkScene,
+                      blurSigma: 8,
+                      borderRadius: 999,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      child: Row(
+                        children: [
+                          LiquidSpringControl(
+                            onTap: () => Navigator.of(context).maybePop(),
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(color: hudPillBg, shape: BoxShape.circle),
+                              child: Icon(CupertinoIcons.back, size: 18, color: hudFg),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  displayNovelTitle.isNotEmpty ? displayNovelTitle : displayChapterTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: hudFg,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                if (displayChapterTitle.isNotEmpty && displayNovelTitle.isNotEmpty)
+                                  Text(
+                                    displayChapterTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: hudSubFg, fontSize: 11),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (_chapters.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            LiquidSpringControl(
+                              onTap: _openToc,
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(color: hudPillBg, shape: BoxShape.circle),
+                                child: Icon(CupertinoIcons.list_bullet, size: 17, color: hudFg),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 6),
+                          LiquidSpringControl(
+                            onTap: _toggleScriptVariant,
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(color: hudPillBg, shape: BoxShape.circle),
+                              child: Text(
+                                _useSimplified ? i18n.s.novelLangSimpShort : i18n.s.novelLangTradShort,
+                                style: TextStyle(
+                                  color: hudFg,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                          const SizedBox(width: 6),
+                          LiquidSpringControl(
+                            onTap: _favBusy ? null : _toggleCloudFavorite,
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: _isFavorite == true
+                                    ? CupertinoColors.systemPink.withValues(alpha: 0.22)
+                                    : hudPillBg,
+                                shape: BoxShape.circle,
+                              ),
+                              child: _favBusy
+                                  ? const Center(child: CupertinoActivityIndicator(radius: 7))
+                                  : Icon(
+                                      _isFavorite == true ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
+                                      size: 16,
+                                      color: _isFavorite == true ? CupertinoColors.systemPink : hudFg,
+                                    ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onLongPress: _openLocalShelfPicker,
+                            child: LiquidSpringControl(
+                              onTap: _localFavBusy ? null : _toggleLocalFavorite,
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: _localShelfIds.isNotEmpty
+                                      ? const Color(0xFFFBBF24).withValues(alpha: 0.24)
+                                      : hudPillBg,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: _localFavBusy
+                                    ? const Center(child: CupertinoActivityIndicator(radius: 7))
+                                    : Icon(
+                                        _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                        size: 16,
+                                        color: _localShelfIds.isNotEmpty ? const Color(0xFFFBBF24) : hudFg,
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
+                ),
               ),
             ),
-          ],
-        ),
+
+          // 底部悬浮液态玻璃胶囊 HUD
+          if (_hudMounted)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: bottomPad > 0 ? bottomPad + 8 : 14,
+              child: IgnorePointer(
+                ignoring: !_hudVisible,
+                child: AnimatedSlide(
+                  offset: _hudVisible ? Offset.zero : const Offset(0, 1.6),
+                  duration: LiquidTokens.releaseDuration,
+                  curve: const Cubic(0.26, 1.32, 0.52, 1.0),
+                  child: AnimatedOpacity(
+                    opacity: _hudVisible ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 220),
+                    child: LiquidGlassSurface(
+                      variant: LiquidGlassVariant.clear,
+                      onDarkScene: isDarkScene,
+                      blurSigma: 8,
+                      borderRadius: LiquidTokens.radiusSheet,
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_chapters.isNotEmpty) ...[
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: LiquidSpringControl(
+                                    onTap: prevChap != null ? () => _switchChapter(prevChap) : null,
+                                    child: Opacity(
+                                      opacity: prevChap != null ? 1.0 : 0.38,
+                                      child: Container(
+                                        height: 36,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: hudPillBg,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          i18n.s.readerPrevChapterBtn,
+                                          style: TextStyle(
+                                            color: hudFg,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                LiquidSpringControl(
+                                  onTap: _openToc,
+                                  child: Container(
+                                    height: 36,
+                                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: isDarkScene
+                                          ? CupertinoColors.white.withValues(alpha: 0.18)
+                                          : LiquidTokens.accentSoft(context),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      i18n.fmt(i18n.s.readerTocBtnTpl, {'count': _chapters.length}),
+                                      style: TextStyle(
+                                        color: isDarkScene ? LiquidTokens.lightIce : LiquidTokens.accentStrong(context),
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: LiquidSpringControl(
+                                    onTap: nextChap != null ? () => _switchChapter(nextChap) : null,
+                                    child: Opacity(
+                                      opacity: nextChap != null ? 1.0 : 0.38,
+                                      child: Container(
+                                        height: 36,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: hudPillBg,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          i18n.s.readerNextChapterBtn,
+                                          style: TextStyle(
+                                            color: hudFg,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                          ],
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: hudPillBg,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    CupertinoButton(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      minimumSize: const Size(32, 30),
+                                      onPressed: () => setState(() => _fontSize = (_fontSize - 1).clamp(13, 26)),
+                                      child: Text(
+                                        'A-',
+                                        style: TextStyle(color: hudFg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: 26,
+                                      child: Text(
+                                        '${_fontSize.round()}',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: hudFg,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    CupertinoButton(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      minimumSize: const Size(32, 30),
+                                      onPressed: () => setState(() => _fontSize = (_fontSize + 1).clamp(13, 26)),
+                                      child: Text(
+                                        'A+',
+                                        style: TextStyle(color: hudFg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Row(
+                                children: [
+                                  for (var i = 0; i < _bgColors.length; i++)
+                                    GestureDetector(
+                                      onTap: () => setState(() => _themeIdx = i),
+                                      child: Container(
+                                        width: 26,
+                                        height: 26,
+                                        margin: const EdgeInsets.only(left: 8),
+                                        decoration: BoxDecoration(
+                                          color: _bgColors[i],
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: _themeIdx == i
+                                                ? LiquidTokens.accentStrong(context)
+                                                : hudFg.withValues(alpha: 0.35),
+                                            width: _themeIdx == i ? 2.4 : 1,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
