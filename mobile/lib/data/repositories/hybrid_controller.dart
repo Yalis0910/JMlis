@@ -696,6 +696,7 @@ class HybridController extends StateNotifier<HybridState> {
         connectedServerUrl: probe.matchedUrl,
         pinAuthRequired: false,
       );
+      _refreshInMemoryLanCoverUrls();
       await Future.wait([_syncWithLan(), refreshAccount()]);
       return probe;
     }
@@ -707,6 +708,7 @@ class HybridController extends StateNotifier<HybridState> {
         clearLanTelemetry: true,
         pinAuthRequired: probe.pinAuthFailed,
       );
+      _refreshInMemoryLanCoverUrls();
       return LanProbeResult(
         lanReachable: false,
         pinAuthFailed: probe.pinAuthFailed,
@@ -1151,6 +1153,37 @@ class HybridController extends StateNotifier<HybridState> {
     await updateSettings(state.settings.copyWith(blockedTags: nextTags));
   }
 
+  Future<void> updateBlockedTag(String oldRule, String newRule) async {
+    final cleanNew = newRule.trim();
+    if (cleanNew.isEmpty) {
+      await removeBlockedTag(oldRule);
+      return;
+    }
+    if (oldRule == cleanNew) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
+    final current = state.settings.blockedTags;
+    final hasDuplicate = current.any(
+      (t) => t != oldRule && t.toLowerCase() == cleanNew.toLowerCase(),
+    );
+    final nextTags = <String>[];
+    var replaced = false;
+    for (final t in current) {
+      if (t == oldRule) {
+        if (!hasDuplicate && !replaced) {
+          nextTags.add(cleanNew);
+          replaced = true;
+        }
+      } else {
+        nextTags.add(t);
+      }
+    }
+    if (!replaced && !hasDuplicate) {
+      nextTags.add(cleanNew);
+    }
+    await updateSettings(state.settings.copyWith(blockedTags: nextTags));
+  }
+
   Future<void> clearBlockedTags() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
@@ -1256,6 +1289,62 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
     final nextTags = state.settings.localFavoriteTags.where((t) => t.trim().toLowerCase() != clean).toList();
     await updateSettings(state.settings.copyWith(localFavoriteTags: nextTags));
+  }
+
+  void _refreshInMemoryLanCoverUrls() {
+    final lan = _getLanSource();
+    String resolveIfLanPath(String url) {
+      final clean = sanitizePersistCoverUrl(url);
+      if (clean.startsWith('/api/v2/media/') || clean.startsWith('/api/v2/library/')) {
+        return lan.resolveMediaUrl(clean);
+      }
+      return url;
+    }
+
+    final nextHist = state.history
+        .map((h) => HistoryRecord(
+              albumId: h.albumId,
+              photoId: h.photoId,
+              source: h.source,
+              title: h.title,
+              chapterTitle: h.chapterTitle,
+              coverUrl: resolveIfLanPath(h.coverUrl),
+              pageIndex: h.pageIndex,
+              totalPages: h.totalPages,
+              updatedAt: h.updatedAt,
+              deleted: h.deleted,
+              fromJmlis: h.fromJmlis,
+              localFormat: h.localFormat,
+            ))
+        .toList();
+    final nextBm = state.bookmarks
+        .map((b) => BookmarkRecord(
+              bookmarkId: b.bookmarkId,
+              albumId: b.albumId,
+              photoId: b.photoId,
+              source: b.source,
+              title: b.title,
+              chapterTitle: b.chapterTitle,
+              coverUrl: resolveIfLanPath(b.coverUrl),
+              pageIndex: b.pageIndex,
+              note: b.note,
+              createdAt: b.createdAt,
+              updatedAt: b.updatedAt,
+              deleted: b.deleted,
+            ))
+        .toList();
+    final nextTracked = state.tracked
+        .map((t) => t.copyWith(
+              coverUrl: t.coverUrl.isNotEmpty
+                  ? resolveIfLanPath(t.coverUrl)
+                  : lan.resolveMediaUrl('/api/v2/media/cover/${t.albumId}'),
+            ))
+        .toList();
+    state = state.copyWith(
+      history: nextHist,
+      bookmarks: nextBm,
+      tracked: nextTracked,
+    );
   }
 
   Future<void> _persistTracked(List<TrackedComicRecord> list) async {

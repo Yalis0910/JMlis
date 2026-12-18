@@ -39,6 +39,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String _tab = 'account';
   BlockRuleScope _blockScope = BlockRuleScope.all;
   bool _blockExact = false;
+  BlockRuleScope? _blockFilterScope;
 
   Future<void> _refreshDirectDomains() async {
     final snap = await ref.read(hybridControllerProvider.notifier).directSource.getDomainSnapshot();
@@ -599,6 +600,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final tabItems = [
       (value: 'account', label: i18n.s.settingsTabAccount),
+      (value: 'blacklist', label: i18n.s.settingsTabBlacklist),
       (value: 'appearance', label: i18n.s.settingsTabAppearance),
       (value: 'lan', label: i18n.s.settingsTabLan),
       (value: 'proxy', label: i18n.s.settingsTabProxy),
@@ -635,6 +637,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
               child: switch (_tab) {
+                'blacklist' => _buildBlacklistTab(context, state, i18n, ctrl),
                 'appearance' => _buildAppearanceTab(context, state, i18n, ctrl),
                 'lan' => _buildLanTab(context, state, i18n, ctrl),
                 'proxy' => _buildProxyTab(context, state, i18n, ctrl),
@@ -856,303 +859,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         Padding(
           padding: const EdgeInsets.only(left: 12, bottom: 8),
           child: Text(
-            i18n.s.sectionBlockedTags,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
-          ),
-        ),
-        LiquidSolidCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final opt in [
-                          (scope: BlockRuleScope.all, label: i18n.s.blockedScopeAll),
-                          (scope: BlockRuleScope.tag, label: i18n.s.blockedScopeTag),
-                          (scope: BlockRuleScope.author, label: i18n.s.blockedScopeAuthor),
-                          (scope: BlockRuleScope.title, label: i18n.s.blockedScopeTitle),
-                        ])
-                          GestureDetector(
-                            onTap: () => setState(() => _blockScope = opt.scope),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: _blockScope == opt.scope
-                                    ? LiquidTokens.accentSoft(context)
-                                    : LiquidTokens.elevated(context),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: _blockScope == opt.scope
-                                      ? LiquidTokens.accent(context)
-                                      : LiquidTokens.separator(context),
-                                ),
-                              ),
-                              child: Text(
-                                opt.label,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _blockScope == opt.scope
-                                      ? LiquidTokens.accentStrong(context)
-                                      : LiquidTokens.muted(context),
-                                ),
-                              ),
-                            ),
-                          ),
-                        GestureDetector(
-                          onTap: () => setState(() => _blockExact = !_blockExact),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: _blockExact
-                                  ? LiquidTokens.accentSoft(context)
-                                  : LiquidTokens.elevated(context),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: _blockExact
-                                    ? LiquidTokens.accent(context)
-                                    : LiquidTokens.separator(context),
-                              ),
-                            ),
-                            child: Text(
-                              '=${i18n.s.blockedExact}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: _blockExact
-                                    ? LiquidTokens.accentStrong(context)
-                                    : LiquidTokens.muted(context),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (state.settings.blockedTags.isNotEmpty)
-                    CupertinoButton(
-                      padding: const EdgeInsets.only(left: 8),
-                      minimumSize: const Size(32, 28),
-                      onPressed: () => ctrl.clearBlockedTags(),
-                      child: Text(
-                        i18n.s.blockedClearAll,
-                        style: const TextStyle(fontSize: 12, color: CupertinoColors.destructiveRed),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: CupertinoTextField(
-                      controller: _blockTagCtrl,
-                      placeholder: i18n.s.blockedTagsPlaceholder,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.elevated(context),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      onSubmitted: (val) {
-                        final formatted = formatScopedBlockRule(
-                          val,
-                          scope: _blockScope,
-                          exact: _blockExact,
-                        );
-                        if (formatted.isNotEmpty) {
-                          ctrl.addBlockedTag(formatted);
-                          _blockTagCtrl.clear();
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    color: LiquidTokens.scene(context),
-                    borderRadius: BorderRadius.circular(999),
-                    onPressed: () {
-                      final formatted = formatScopedBlockRule(
-                        _blockTagCtrl.text,
-                        scope: _blockScope,
-                        exact: _blockExact,
-                      );
-                      if (formatted.isEmpty) return;
-                      ctrl.addBlockedTag(formatted);
-                      _blockTagCtrl.clear();
-                    },
-                    child: Text(i18n.s.add, style: const TextStyle(color: CupertinoColors.white, fontSize: 13)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              if (state.settings.blockedTags.isEmpty)
-                Text(
-                  i18n.s.blockedTagsEmpty,
-                  style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                )
-              else
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final tag in state.settings.blockedTags)
-                      GestureDetector(
-                        onTap: () => ctrl.removeBlockedTag(tag),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: LiquidTokens.elevated(context),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: LiquidTokens.separator(context)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(tag, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                              const SizedBox(width: 5),
-                              Icon(CupertinoIcons.xmark, size: 12, color: LiquidTokens.muted(context)),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              const SizedBox(height: 10),
-              Text(
-                i18n.s.blockedSyntaxHint,
-                style: TextStyle(fontSize: 11.5, height: 1.4, color: LiquidTokens.muted(context)),
-              ),
-              const SizedBox(height: 10),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          i18n.s.blockedEnrichLabel,
-                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          i18n.s.blockedEnrichDesc,
-                          style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  CupertinoSwitch(
-                    value: state.settings.enrichBlockedTags,
-                    onChanged: (v) => ctrl.updateSettings(state.settings.copyWith(enrichBlockedTags: v)),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        Padding(
-          padding: const EdgeInsets.only(left: 12, bottom: 8),
-          child: Text(
-            i18n.s.sectionLocalFavoriteTags,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
-          ),
-        ),
-        LiquidSolidCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: CupertinoTextField(
-                      controller: _localFavTagCtrl,
-                      placeholder: i18n.s.localFavoriteTagsPlaceholder,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.elevated(context),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      onSubmitted: (val) {
-                        if (val.trim().isNotEmpty) {
-                          ctrl.addLocalFavoriteTag(val);
-                          _localFavTagCtrl.clear();
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    color: LiquidTokens.scene(context),
-                    borderRadius: BorderRadius.circular(999),
-                    onPressed: () {
-                      final clean = _localFavTagCtrl.text.trim();
-                      if (clean.isEmpty) return;
-                      ctrl.addLocalFavoriteTag(clean);
-                      _localFavTagCtrl.clear();
-                    },
-                    child: Text(i18n.s.add, style: const TextStyle(color: CupertinoColors.white, fontSize: 13)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              if (state.settings.localFavoriteTags.isEmpty)
-                Text(
-                  i18n.s.localFavoriteTagsEmpty,
-                  style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                )
-              else
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final tag in state.settings.localFavoriteTags)
-                      GestureDetector(
-                        onTap: () => ctrl.removeLocalFavoriteTag(tag),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: LiquidTokens.accentSoft(context),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '#${i18n.td(tag)}',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: LiquidTokens.accentStrong(context),
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              Icon(CupertinoIcons.xmark, size: 12, color: LiquidTokens.accentStrong(context)),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        Padding(
-          padding: const EdgeInsets.only(left: 12, bottom: 8),
-          child: Text(
             i18n.s.sectionUpdatesAndAbout,
             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
           ),
@@ -1235,6 +941,732 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ],
                   ),
                 ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _blockedPlaceholderForScope(AppI18n i18n, BlockRuleScope scope) {
+    return switch (scope) {
+      BlockRuleScope.tag => i18n.s.blockedPlaceholderTag,
+      BlockRuleScope.author => i18n.s.blockedPlaceholderAuthor,
+      BlockRuleScope.title => i18n.s.blockedPlaceholderTitle,
+      BlockRuleScope.all => i18n.s.blockedTagsPlaceholder,
+    };
+  }
+
+  ({String label, Color bg, Color fg}) _scopeVisuals(
+    BuildContext context,
+    AppI18n i18n,
+    BlockRuleScope scope,
+  ) {
+    final isDark = LiquidTokens.isDark(context);
+    return switch (scope) {
+      BlockRuleScope.all => (
+        label: i18n.s.blockedScopeAll,
+        bg: isDark ? const Color(0x22E4EFEB) : const Color(0x14202929),
+        fg: LiquidTokens.muted(context),
+      ),
+      BlockRuleScope.tag => (
+        label: i18n.s.blockedScopeTagShort,
+        bg: LiquidTokens.accentSoft(context),
+        fg: LiquidTokens.accentStrong(context),
+      ),
+      BlockRuleScope.author => (
+        label: i18n.s.blockedScopeAuthorShort,
+        bg: isDark ? const Color(0x2660A5FA) : const Color(0x182563EB),
+        fg: isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
+      ),
+      BlockRuleScope.title => (
+        label: i18n.s.blockedScopeTitleShort,
+        bg: isDark ? const Color(0x26F59E0B) : const Color(0x18D97706),
+        fg: isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309),
+      ),
+    };
+  }
+
+  void _submitBlockRule(HybridController ctrl) {
+    final formatted = formatScopedBlockRule(
+      _blockTagCtrl.text,
+      scope: _blockScope,
+      exact: _blockExact,
+    );
+    if (formatted.isEmpty) return;
+    ctrl.addBlockedTag(formatted);
+    _blockTagCtrl.clear();
+  }
+
+  void _submitLocalFavTag(HybridController ctrl) {
+    final clean = _localFavTagCtrl.text.trim();
+    if (clean.isEmpty) return;
+    ctrl.addLocalFavoriteTag(clean);
+    _localFavTagCtrl.clear();
+  }
+
+  Future<void> _confirmClearBlockedTags(
+    BuildContext context,
+    AppI18n i18n,
+    HybridController ctrl,
+    int count,
+  ) async {
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(i18n.s.blockedClearConfirmTitle),
+        content: Text(i18n.fmt(i18n.s.blockedClearConfirmMsgTpl, {'count': count})),
+        actions: [
+          CupertinoDialogAction(
+            child: Text(i18n.s.cancel),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            child: Text(i18n.s.blockedClearAll),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await ctrl.clearBlockedTags();
+      if (mounted) setState(() => _blockFilterScope = null);
+    }
+  }
+
+  Future<void> _showEditBlockRuleSheet(
+    BuildContext context,
+    AppI18n i18n,
+    HybridController ctrl,
+    String rawRule,
+    ParsedBlockRule parsed,
+  ) async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      useRootNavigator: true,
+      builder: (_) => _BlockRuleEditSheet(
+        i18n: i18n,
+        initialRaw: rawRule,
+        parsed: parsed,
+        onUpdateRule: (oldRule, newRule) => ctrl.updateBlockedTag(oldRule, newRule),
+        onDeleteRule: (rule) => ctrl.removeBlockedTag(rule),
+      ),
+    );
+  }
+
+  Widget _buildInlineInputBar({
+    required BuildContext context,
+    required TextEditingController controller,
+    required String placeholder,
+    required IconData leadingIcon,
+    required String buttonLabel,
+    required VoidCallback onSubmit,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            height: 40,
+            decoration: BoxDecoration(
+              color: LiquidTokens.elevated(context),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: LiquidTokens.separator(context)),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(width: 11),
+                Icon(leadingIcon, size: 15, color: LiquidTokens.muted(context)),
+                Expanded(
+                  child: CupertinoTextField.borderless(
+                    controller: controller,
+                    placeholder: placeholder,
+                    placeholderStyle: TextStyle(
+                      fontSize: 12.5,
+                      color: LiquidTokens.muted(context).withValues(alpha: 0.68),
+                    ),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      color: LiquidTokens.ink(context),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => onSubmit(),
+                  ),
+                ),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: controller,
+                  builder: (ctx, val, _) {
+                    if (val.text.isEmpty) return const SizedBox(width: 6);
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => controller.clear(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                        child: Icon(
+                          CupertinoIcons.clear_circled_solid,
+                          size: 16,
+                          color: LiquidTokens.muted(ctx),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (ctx, val, _) {
+            final hasText = val.text.trim().isNotEmpty;
+            return LiquidSpringControl(
+              onTap: hasText ? onSubmit : null,
+              child: Container(
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: hasText ? LiquidTokens.scene(ctx) : LiquidTokens.elevated(ctx),
+                  borderRadius: BorderRadius.circular(14),
+                  border: hasText ? null : Border.all(color: LiquidTokens.separator(ctx)),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  buttonLabel,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: hasText ? CupertinoColors.white : LiquidTokens.muted(ctx),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyTagBanner(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      decoration: BoxDecoration(
+        color: LiquidTokens.elevated(context).withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: LiquidTokens.accentSoft(context),
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: 15, color: LiquidTokens.accentStrong(context)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.ink(context),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.35,
+                    color: LiquidTokens.muted(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBlacklistRuleChip(
+    BuildContext context,
+    AppI18n i18n,
+    HybridController ctrl,
+    String rawRule,
+    ParsedBlockRule? parsed,
+  ) {
+    final isDark = LiquidTokens.isDark(context);
+    final scope = parsed?.scope ?? BlockRuleScope.all;
+    final exact = parsed?.exact ?? false;
+    final term = parsed?.term ?? rawRule;
+    final vis = _scopeVisuals(context, i18n, scope);
+
+    return GestureDetector(
+      onTap: parsed == null ? null : () => _showEditBlockRuleSheet(context, i18n, ctrl, rawRule, parsed),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(7, 5, 6, 5),
+        decoration: BoxDecoration(
+          color: LiquidTokens.elevated(context),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: LiquidTokens.separator(context)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: vis.bg,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Text(
+                vis.label,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: vis.fg,
+                ),
+              ),
+            ),
+            if (exact) ...[
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0x28E56B6F) : const Color(0x16C53D43),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Text(
+                  '=${i18n.s.blockedExact}',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                term,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: LiquidTokens.ink(context),
+                ),
+              ),
+            ),
+            const SizedBox(width: 3),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => ctrl.removeBlockedTag(rawRule),
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Icon(CupertinoIcons.xmark, size: 11.5, color: LiquidTokens.muted(context)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBlacklistTab(
+    BuildContext context,
+    HybridState state,
+    AppI18n i18n,
+    HybridController ctrl,
+  ) {
+    final blockedRules = state.settings.blockedTags;
+    final parsedEntries = [
+      for (final raw in blockedRules) (raw: raw, parsed: parseBlockRule(raw)),
+    ];
+    final scopeCounts = <BlockRuleScope, int>{};
+    for (final entry in parsedEntries) {
+      final scope = entry.parsed?.scope ?? BlockRuleScope.all;
+      scopeCounts[scope] = (scopeCounts[scope] ?? 0) + 1;
+    }
+    final activeFilter = (_blockFilterScope != null && (scopeCounts[_blockFilterScope] ?? 0) > 0)
+        ? _blockFilterScope
+        : null;
+    final visibleEntries = activeFilter == null
+        ? parsedEntries
+        : parsedEntries.where((e) => (e.parsed?.scope ?? BlockRuleScope.all) == activeFilter).toList();
+    final localTags = state.settings.localFavoriteTags;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 12, right: 8, bottom: 8),
+          child: Row(
+            children: [
+              Text(
+                i18n.s.sectionBlockedTags,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+              ),
+              if (blockedRules.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  i18n.fmt(i18n.s.blockedRuleCountTpl, {'count': blockedRules.length}),
+                  style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context).withValues(alpha: 0.78)),
+                ),
+              ],
+              const Spacer(),
+              if (blockedRules.isNotEmpty)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  minimumSize: const Size(24, 22),
+                  onPressed: () => _confirmClearBlockedTags(context, i18n, ctrl, blockedRules.length),
+                  child: Text(
+                    i18n.s.blockedClearAll,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.isDark(context) ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        LiquidSolidCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildInlineInputBar(
+                      context: context,
+                      controller: _blockTagCtrl,
+                      placeholder: _blockedPlaceholderForScope(i18n, _blockScope),
+                      leadingIcon: CupertinoIcons.nosign,
+                      buttonLabel: i18n.s.add,
+                      onSubmit: () => _submitBlockRule(ctrl),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Text(
+                          i18n.s.blockedComposerHint,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: LiquidTokens.muted(context),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            physics: const BouncingScrollPhysics(),
+                            child: Row(
+                              children: [
+                                for (final opt in [
+                                  (scope: BlockRuleScope.all, label: i18n.s.blockedScopeAll),
+                                  (scope: BlockRuleScope.tag, label: i18n.s.blockedScopeTag),
+                                  (scope: BlockRuleScope.author, label: i18n.s.blockedScopeAuthor),
+                                  (scope: BlockRuleScope.title, label: i18n.s.blockedScopeTitle),
+                                ]) ...[
+                                  GestureDetector(
+                                    onTap: () => setState(() => _blockScope = opt.scope),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: _blockScope == opt.scope
+                                            ? LiquidTokens.accentSoft(context)
+                                            : LiquidTokens.elevated(context),
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: _blockScope == opt.scope
+                                              ? LiquidTokens.accent(context)
+                                              : LiquidTokens.separator(context),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        opt.label,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: _blockScope == opt.scope
+                                              ? LiquidTokens.accentStrong(context)
+                                              : LiquidTokens.muted(context),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Container(
+                                  width: 0.8,
+                                  height: 14,
+                                  margin: const EdgeInsets.only(right: 6),
+                                  color: LiquidTokens.separator(context),
+                                ),
+                                GestureDetector(
+                                  onTap: () => setState(() => _blockExact = !_blockExact),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: _blockExact
+                                          ? LiquidTokens.accentSoft(context)
+                                          : LiquidTokens.elevated(context),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: _blockExact
+                                            ? LiquidTokens.accent(context)
+                                            : LiquidTokens.separator(context),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '=${i18n.s.blockedExact}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: _blockExact
+                                            ? LiquidTokens.accentStrong(context)
+                                            : LiquidTokens.muted(context),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (blockedRules.isEmpty)
+                      _buildEmptyTagBanner(
+                        context,
+                        icon: CupertinoIcons.nosign,
+                        title: i18n.s.blockedEmptyTitle,
+                        subtitle: i18n.s.blockedEmptySub,
+                      )
+                    else ...[
+                      if (scopeCounts.length > 1) ...[
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: const BouncingScrollPhysics(),
+                          child: Row(
+                            children: [
+                              for (final filterOpt in <({BlockRuleScope? scope, String label})>[
+                                (scope: null, label: '${i18n.s.blockedScopeAll} (${blockedRules.length})'),
+                                for (final s in BlockRuleScope.values)
+                                  if ((scopeCounts[s] ?? 0) > 0)
+                                    (
+                                      scope: s,
+                                      label: '${_scopeVisuals(context, i18n, s).label} (${scopeCounts[s]})',
+                                    ),
+                              ]) ...[
+                                GestureDetector(
+                                  onTap: () => setState(() => _blockFilterScope = filterOpt.scope),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                                    decoration: BoxDecoration(
+                                      color: activeFilter == filterOpt.scope
+                                          ? LiquidTokens.scene(context)
+                                          : LiquidTokens.elevated(context),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      filterOpt.label,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: activeFilter == filterOpt.scope
+                                            ? CupertinoColors.white
+                                            : LiquidTokens.muted(context),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final entry in visibleEntries)
+                            _buildBlacklistRuleChip(context, i18n, ctrl, entry.raw, entry.parsed),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            i18n.s.blockedEnrichLabel,
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            i18n.s.blockedEnrichDesc,
+                            style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    CupertinoSwitch(
+                      value: state.settings.enrichBlockedTags,
+                      onChanged: (v) => ctrl.updateSettings(state.settings.copyWith(enrichBlockedTags: v)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Text(
+            i18n.s.blockedSyntaxHint,
+            style: TextStyle(fontSize: 11.5, height: 1.45, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Padding(
+          padding: const EdgeInsets.only(left: 12, right: 8, bottom: 8),
+          child: Row(
+            children: [
+              Text(
+                i18n.s.sectionLocalFavoriteTags,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+              ),
+              if (localTags.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  i18n.fmt(i18n.s.localFavCountTpl, {'count': localTags.length}),
+                  style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context).withValues(alpha: 0.78)),
+                ),
+              ],
+            ],
+          ),
+        ),
+        LiquidSolidCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                child: _buildInlineInputBar(
+                  context: context,
+                  controller: _localFavTagCtrl,
+                  placeholder: i18n.s.localFavoriteTagsPlaceholder,
+                  leadingIcon: CupertinoIcons.bookmark,
+                  buttonLabel: i18n.s.add,
+                  onSubmit: () => _submitLocalFavTag(ctrl),
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                child: localTags.isEmpty
+                    ? _buildEmptyTagBanner(
+                        context,
+                        icon: CupertinoIcons.bookmark,
+                        title: i18n.s.localFavEmptyTitle,
+                        subtitle: i18n.s.localFavEmptySub,
+                      )
+                    : Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final tag in localTags)
+                            Container(
+                              padding: const EdgeInsets.fromLTRB(10, 5.5, 6, 5.5),
+                              decoration: BoxDecoration(
+                                color: LiquidTokens.accentSoft(context),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: LiquidTokens.accent(context).withValues(alpha: 0.22),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '#',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: LiquidTokens.accentStrong(context).withValues(alpha: 0.65),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    i18n.td(tag),
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: LiquidTokens.accentStrong(context),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => ctrl.removeLocalFavoriteTag(tag),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(3),
+                                      child: Icon(
+                                        CupertinoIcons.xmark,
+                                        size: 11.5,
+                                        color: LiquidTokens.accentStrong(context),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
               ),
             ],
           ),
@@ -2386,6 +2818,176 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
                   ),
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BlockRuleEditSheet extends StatefulWidget {
+  final AppI18n i18n;
+  final String initialRaw;
+  final ParsedBlockRule parsed;
+  final Future<void> Function(String oldRule, String newRule) onUpdateRule;
+  final Future<void> Function(String rule) onDeleteRule;
+
+  const _BlockRuleEditSheet({
+    required this.i18n,
+    required this.initialRaw,
+    required this.parsed,
+    required this.onUpdateRule,
+    required this.onDeleteRule,
+  });
+
+  @override
+  State<_BlockRuleEditSheet> createState() => _BlockRuleEditSheetState();
+}
+
+class _BlockRuleEditSheetState extends State<_BlockRuleEditSheet> {
+  late String _currentRaw;
+  late BlockRuleScope _scope;
+  late bool _exact;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentRaw = widget.initialRaw;
+    _scope = widget.parsed.scope;
+    _exact = widget.parsed.exact;
+  }
+
+  Future<void> _applyChange({BlockRuleScope? scope, bool? exact}) async {
+    final nextScope = scope ?? _scope;
+    final nextExact = exact ?? _exact;
+    final nextRaw = formatScopedBlockRule(
+      widget.parsed.term,
+      scope: nextScope,
+      exact: nextExact,
+    );
+    if (nextRaw.isEmpty) return;
+    final prevRaw = _currentRaw;
+    setState(() {
+      _scope = nextScope;
+      _exact = nextExact;
+      _currentRaw = nextRaw;
+    });
+    await widget.onUpdateRule(prevRaw, nextRaw);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = widget.i18n;
+    final isDark = LiquidTokens.isDark(context);
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+      child: LiquidGlassSurface(
+        variant: LiquidGlassVariant.tinted,
+        borderRadius: LiquidTokens.radiusSheet,
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.separator(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          i18n.fmt(i18n.s.blockedEditRuleTitleTpl, {'term': widget.parsed.term}),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          i18n.s.blockedEditRuleDesc,
+                          style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(32, 32),
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: Text(i18n.s.done),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              LiquidSolidCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      child: LiquidSegmentedPill<BlockRuleScope>(
+                        value: _scope,
+                        items: [
+                          (value: BlockRuleScope.all, label: i18n.s.blockedScopeAll),
+                          (value: BlockRuleScope.tag, label: i18n.s.blockedScopeTag),
+                          (value: BlockRuleScope.author, label: i18n.s.blockedScopeAuthor),
+                          (value: BlockRuleScope.title, label: i18n.s.blockedScopeTitle),
+                        ],
+                        onChanged: (next) => _applyChange(scope: next),
+                      ),
+                    ),
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    CupertinoListTile(
+                      title: Text(i18n.s.blockedMatchExactLabel, style: const TextStyle(fontSize: 14.5)),
+                      subtitle: Text(
+                        formatScopedBlockRule(widget.parsed.term, scope: _scope, exact: _exact),
+                        style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                      ),
+                      trailing: CupertinoSwitch(
+                        value: _exact,
+                        onChanged: (v) => _applyChange(exact: v),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              LiquidSpringControl(
+                onTap: () async {
+                  final navigator = Navigator.of(context);
+                  await widget.onDeleteRule(_currentRaw);
+                  if (mounted) navigator.pop();
+                },
+                child: Container(
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0x28E56B6F) : const Color(0x14C53D43),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    i18n.s.blockedDeleteRule,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),

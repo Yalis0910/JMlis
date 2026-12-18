@@ -71,15 +71,22 @@ def _copy_photo_sources(target_photo: Any, source_photo: Any) -> None:
         target_photo.scramble_id = source_photo.scramble_id
 
 
+def _resolve_plugin_stop_event(option: Any, mgr: Optional["DownloadManager"], task_id: str) -> Optional[threading.Event]:
+    ev = getattr(option, "_panel_stop_event", None)
+    if ev is not None:
+        return ev
+    if mgr and task_id:
+        return mgr.get_stop_event(task_id)
+    return None
+
+
 class _CancelCheckPlugin(JmOptionPlugin):
     plugin_key = "_panel_cancel_check"
 
     def invoke(self, image=None, downloader=None, **kwargs):
         mgr: Optional[DownloadManager] = getattr(self.option, "_panel_mgr", None)
         task_id: str = getattr(self.option, "_panel_task_id", "")
-        if not mgr or not task_id:
-            return
-        stop_event = mgr.get_stop_event(task_id)
+        stop_event = _resolve_plugin_stop_event(self.option, mgr, task_id)
         if stop_event and stop_event.is_set():
             raise RuntimeError("cancelled")
 
@@ -90,10 +97,9 @@ class _PhotoFallbackPlugin(JmOptionPlugin):
     def invoke(self, photo=None, downloader=None, **kwargs):
         mgr: Optional[DownloadManager] = getattr(self.option, "_panel_mgr", None)
         task_id: str = getattr(self.option, "_panel_task_id", "")
-        if mgr and task_id:
-            stop_event = mgr.get_stop_event(task_id)
-            if stop_event and stop_event.is_set():
-                raise RuntimeError("cancelled")
+        stop_event = _resolve_plugin_stop_event(self.option, mgr, task_id)
+        if stop_event and stop_event.is_set():
+            raise RuntimeError("cancelled")
         if photo is None or len(photo) > 0:
             return
 
@@ -123,7 +129,7 @@ class _ProgressPlugin(JmOptionPlugin):
         if not mgr or not task_id:
             return
 
-        stop_event = mgr.get_stop_event(task_id)
+        stop_event = _resolve_plugin_stop_event(self.option, mgr, task_id)
         if stop_event and stop_event.is_set():
             raise RuntimeError("cancelled")
 
@@ -148,8 +154,10 @@ class DownloadManager:
         self._tasks: Dict[str, Dict[str, Any]] = {}
         self._queue: Deque[str] = deque()
         self._active_workers: int = 0
+        self._active_task_ids: Set[str] = set()
         self._dispatcher_started: bool = False
         self._stop_events: Dict[str, threading.Event] = {}
+        self._thread_local = threading.local()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._subscribers: Set[asyncio.Queue] = set()
         self._last_persist_at: Dict[str, float] = {}
@@ -172,33 +180,47 @@ class DownloadManager:
             with self._cond:
                 while True:
                     max_conc = max(1, int(config_manager.get_settings().max_concurrent_downloads))
-                    while self._queue and self._active_workers < max_conc:
-                        tid = self._queue.popleft()
-                        t = self._tasks.get(tid)
-                        if not t or t.get("status") != "pending":
-                            continue
-                        t["status"] = "running"
-                        t["updated_at"] = time.time()
-                        snap = dict(t)
-                        self._active_workers += 1
-                        task_tuple = (
-                            tid,
-                            str(t["album_id"]),
-                            str(t["download_type"]),
-                            str(t["photo_id"]) if t.get("photo_id") else None,
-                            snap,
-                        )
-                        break
+                    if self._queue and self._active_workers < max_conc:
+                        deferred: List[str] = []
+                        while self._queue:
+                            tid = self._queue.popleft()
+                            t = self._tasks.get(tid)
+                            if not t or t.get("status") != "pending":
+                                continue
+                            if tid in self._active_task_ids:
+                                deferred.append(tid)
+                                continue
+                            t["status"] = "running"
+                            t["updated_at"] = time.time()
+                            snap = dict(t)
+                            self._active_workers += 1
+                            self._active_task_ids.add(tid)
+                            stop_ev = self._stop_events.get(tid)
+                            if stop_ev is None:
+                                stop_ev = threading.Event()
+                                self._stop_events[tid] = stop_ev
+                            task_tuple = (
+                                tid,
+                                str(t["album_id"]),
+                                str(t["download_type"]),
+                                str(t["photo_id"]) if t.get("photo_id") else None,
+                                snap,
+                                stop_ev,
+                            )
+                            break
+                        if deferred:
+                            for d_tid in reversed(deferred):
+                                self._queue.appendleft(d_tid)
                     if task_tuple is not None:
                         break
                     self._cond.wait(timeout=1.0)
 
-            tid, album_id, dl_type, photo_id, snap = task_tuple
+            tid, album_id, dl_type, photo_id, snap, stop_ev = task_tuple
             self._persist_async(snap)
             self._broadcast("task_update", snap)
             worker = threading.Thread(
                 target=self._worker_wrapper,
-                args=(tid, album_id, dl_type, photo_id),
+                args=(tid, album_id, dl_type, photo_id, stop_ev),
                 daemon=True,
                 name=f"dl-{tid}",
             )
@@ -210,11 +232,15 @@ class DownloadManager:
         album_id: str,
         download_type: str,
         photo_id: Optional[str],
+        stop_ev: Optional[threading.Event] = None,
     ) -> None:
+        self._thread_local.stop_event = stop_ev
         try:
             self._worker_run(task_id, album_id, download_type, photo_id)
         finally:
+            self._thread_local.stop_event = None
             with self._cond:
+                self._active_task_ids.discard(task_id)
                 self._active_workers = max(0, self._active_workers - 1)
                 self._cond.notify_all()
 
@@ -312,34 +338,34 @@ class DownloadManager:
                     dup["_deduplicated"] = True
                     return dup
 
-        now = time.time()
-        task_id = uuid.uuid4().hex[:12]
-        task = {
-            "task_id": task_id,
-            "album_id": norm_album,
-            "photo_id": norm_photo,
-            "title": "",
-            "status": "pending",
-            "download_type": download_type,
-            "package_mode": norm_pkg_mode,
-            "progress": 0,
-            "completed_count": 0,
-            "total_count": 0,
-            "current_chapter_index": 0,
-            "total_chapters": 0,
-            "output_path": "",
-            "error": None,
-            "created_at": now,
-            "updated_at": now,
-        }
-        with self._cond:
+            now = time.time()
+            task_id = uuid.uuid4().hex[:12]
+            task = {
+                "task_id": task_id,
+                "album_id": norm_album,
+                "photo_id": norm_photo,
+                "title": "",
+                "status": "pending",
+                "download_type": download_type,
+                "package_mode": norm_pkg_mode,
+                "progress": 0,
+                "completed_count": 0,
+                "total_count": 0,
+                "current_chapter_index": 0,
+                "total_chapters": 0,
+                "output_path": "",
+                "error": None,
+                "created_at": now,
+                "updated_at": now,
+            }
             self._tasks[task_id] = task
             self._stop_events[task_id] = threading.Event()
             self._queue.append(task_id)
+            snap = dict(task)
             self._cond.notify_all()
-        await self.repo.upsert_task(task)
-        self._broadcast("task_update", task)
-        return task
+        await self.repo.upsert_task(snap)
+        self._broadcast("task_update", snap)
+        return snap
 
     async def start_batch_download(
         self,
@@ -577,13 +603,20 @@ class DownloadManager:
         with self._lock:
             task_ref = self._tasks.get(task_id)
             package_mode = str((task_ref or {}).get("package_mode") or "album")
+            stop_ev = getattr(self._thread_local, "stop_event", None) or self._stop_events.get(task_id)
         try:
             for attempt in range(max_retries + 1):
-                stop_ev = self.get_stop_event(task_id)
                 if stop_ev and stop_ev.is_set():
                     return
                 try:
-                    self._execute_download_once(task_id, album_id, download_type, photo_id, package_mode)
+                    self._execute_download_once(
+                        task_id,
+                        album_id,
+                        download_type,
+                        photo_id,
+                        package_mode,
+                        stop_ev=stop_ev,
+                    )
                     return
                 except Exception as exc:
                     if stop_ev and stop_ev.is_set():
@@ -619,12 +652,20 @@ class DownloadManager:
                     return
         finally:
             with self._lock:
-                self._stop_events.pop(task_id, None)
+                if stop_ev is not None and self._stop_events.get(task_id) is stop_ev:
+                    self._stop_events.pop(task_id, None)
                 self._last_persist_at.pop(task_id, None)
 
-    def _attach_panel_plugins(self, option: Any, task_id: str, total_pages: int) -> None:
+    def _attach_panel_plugins(
+        self,
+        option: Any,
+        task_id: str,
+        total_pages: int,
+        stop_ev: Optional[threading.Event] = None,
+    ) -> None:
         option._panel_mgr = self
         option._panel_task_id = task_id
+        option._panel_stop_event = stop_ev
         option._panel_total = max(1, total_pages)
         option._panel_completed = 0
         option._panel_lock = threading.Lock()
@@ -683,8 +724,9 @@ class DownloadManager:
         download_type: str,
         photo_id: Optional[str],
         package_mode: str = "album",
+        stop_ev: Optional[threading.Event] = None,
     ) -> None:
-        stop_ev = self.get_stop_event(task_id)
+        stop_ev = stop_ev or self.get_stop_event(task_id)
         if stop_ev and stop_ev.is_set():
             return
 
@@ -761,7 +803,7 @@ class DownloadManager:
                 self._persist_async(snap)
 
         def _invoke(opt: Any):
-            self._attach_panel_plugins(opt, task_id, total_pages)
+            self._attach_panel_plugins(opt, task_id, total_pages, stop_ev=stop_ev)
             if photo_id:
                 return download_photo(photo_id, opt, check_exception=True)
             return download_album(album_id, opt, check_exception=True)

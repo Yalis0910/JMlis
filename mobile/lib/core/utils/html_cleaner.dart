@@ -26,24 +26,70 @@ String cleanCommentHtml(String? raw) {
   return lines.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
 }
 
+const Map<String, String> _namedHtmlEntities = <String, String>{
+  'nbsp': ' ',
+  'ensp': ' ',
+  'emsp': ' ',
+  'thinsp': ' ',
+  'lt': '<',
+  'gt': '>',
+  'quot': '"',
+  'apos': "'",
+  'hellip': '…',
+  'mdash': '—',
+  'ndash': '–',
+  'ldquo': '“',
+  'rdquo': '”',
+  'lsquo': '‘',
+  'rsquo': '’',
+  'sbquo': '‚',
+  'bdquo': '„',
+  'laquo': '«',
+  'raquo': '»',
+  'middot': '·',
+  'bull': '•',
+  'times': '×',
+  'divide': '÷',
+  'plusmn': '±',
+  'deg': '°',
+  'permil': '‰',
+  'copy': '©',
+  'reg': '®',
+  'trade': '™',
+  'frac12': '½',
+  'frac14': '¼',
+  'frac34': '¾',
+  'larr': '←',
+  'rarr': '→',
+  'uarr': '↑',
+  'darr': '↓',
+  'harr': '↔',
+};
+
+final RegExp _entityPattern = RegExp(r'&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);');
+
+String _decodeHtmlEntitiesOnce(String input) {
+  if (!input.contains('&')) return input;
+  return input.replaceAllMapped(_entityPattern, (m) {
+    final token = m.group(1)!;
+    if (token == 'amp') return '&';
+    if (token.startsWith('#x') || token.startsWith('#X')) {
+      final code = int.tryParse(token.substring(2), radix: 16);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    }
+    if (token.startsWith('#')) {
+      final code = int.tryParse(token.substring(1));
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    }
+    return _namedHtmlEntities[token.toLowerCase()] ?? m.group(0)!;
+  });
+}
+
 String _decodeHtmlEntities(String input) {
-  var out = input
-      .replaceAll('&nbsp;', ' ')
-      .replaceAll('&amp;', '&')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&apos;', "'");
-
-  out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
-    final code = int.tryParse(m.group(1)!, radix: 16);
-    return code != null ? String.fromCharCode(code) : m.group(0)!;
-  });
-  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
-    final code = int.tryParse(m.group(1)!);
-    return code != null ? String.fromCharCode(code) : m.group(0)!;
-  });
-
+  var out = _decodeHtmlEntitiesOnce(input);
+  // 处理双重转义实体（如 &amp;hellip; -> &hellip; -> …）
+  if (out != input && out.contains('&')) {
+    out = _decodeHtmlEntitiesOnce(out);
+  }
   return out;
 }

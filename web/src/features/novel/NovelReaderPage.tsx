@@ -14,6 +14,10 @@ import {
 import { api } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { useI18n } from '../../i18n/useI18n';
+import {
+  convertSimplifiedToTraditional,
+  convertTraditionalToSimplified,
+} from '../../utils/opencc';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { BottomSheet } from '../../components/liquid/LiquidControls';
 import { CommentCard } from '../../components/liquid/CommentCard';
@@ -30,12 +34,12 @@ export function NovelReaderPage() {
   const { id = '', ncid = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t, td } = useI18n();
+  const { t, td, convertRemote } = useI18n();
   const { showToast } = useAppStore();
 
   const [fontSize, setFontSize] = useState(17);
   const [backdrop, setBackdrop] = useState<BackdropTheme>('paper');
-  const [lang, setLang] = useState<'0' | '1'>('0');
+  const [lang, setLang] = useState<'0' | '1'>(() => (convertRemote ? '1' : '0'));
   const [tocOpen, setTocOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
@@ -57,10 +61,17 @@ export function NovelReaderPage() {
   });
 
   const chapterQuery = useQuery({
-    queryKey: ['novelChapter', ncid, lang],
-    queryFn: () => api.getNovelChapter(ncid, lang),
+    queryKey: ['novelChapter', ncid],
+    queryFn: () => api.getNovelChapter(ncid, '0'),
     enabled: Boolean(ncid),
   });
+
+  const formatReaderText = (raw?: string | null) => {
+    if (!raw) return '';
+    return lang === '1'
+      ? convertTraditionalToSimplified(raw)
+      : convertSimplifiedToTraditional(raw);
+  };
 
   const commentsQuery = useQuery({
     queryKey: ['novelComments', id, ncid],
@@ -116,7 +127,11 @@ export function NovelReaderPage() {
 
               <div className="min-w-0 flex-1 text-center">
                 <div className="text-[13.5px] font-semibold truncate" style={{ color: 'var(--liquid-ink)' }}>
-                  {chapter?.title ? td(chapter.title) : detailQuery.data?.name ? td(detailQuery.data.name) : ''}
+                  {chapter?.title
+                    ? formatReaderText(chapter.title)
+                    : detailQuery.data?.name
+                      ? formatReaderText(detailQuery.data.name)
+                      : ''}
                 </div>
               </div>
 
@@ -167,7 +182,7 @@ export function NovelReaderPage() {
           <article className="space-y-6">
             <header className="space-y-2 pb-4 border-b" style={{ borderColor: 'rgba(128,128,128,0.2)' }}>
               <h1 className="text-[24px] sm:text-[28px] font-semibold leading-snug">
-                {chapter?.title ? td(chapter.title) : td(chapter?.name || '')}
+                {chapter?.title ? formatReaderText(chapter.title) : formatReaderText(chapter?.name || '')}
               </h1>
               {chapter?.adddt && (
                 <div className="text-[12px]" style={{ color: palette.muted }}>
@@ -184,7 +199,7 @@ export function NovelReaderPage() {
               <div className="space-y-4 leading-[1.88] tracking-[0.01em]" style={{ fontSize }}>
                 {paragraphs.map((para, idx) => (
                   <p key={idx} className="indent-[2em] break-words">
-                    {td(para)}
+                    {formatReaderText(para)}
                   </p>
                 ))}
               </div>
@@ -281,7 +296,7 @@ export function NovelReaderPage() {
                   color: active ? 'var(--liquid-accent)' : 'var(--liquid-ink)',
                 }}
               >
-                {td(ch.title)}
+                {formatReaderText(ch.title)}
               </button>
             );
           })}

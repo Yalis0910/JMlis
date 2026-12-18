@@ -1608,7 +1608,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         folders: _novelFolders,
                       ),
                       child: LiquidSpringControl(
-                        onTap: () => Navigator.of(context, rootNavigator: false).push(
+                        onTap: () => Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: n.id)),
                         ),
                         child: LiquidSolidCard(
@@ -3186,7 +3186,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   children: [
                     if (isNovel)
                       LiquidSpringControl(
-                        onTap: () => Navigator.of(context, rootNavigator: false).push(
+                        onTap: () => Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
                         ),
                         child: LiquidSolidCard(

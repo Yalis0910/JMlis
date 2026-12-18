@@ -793,13 +793,15 @@ class _LiquidSlidingRailState<T> extends State<LiquidSlidingRail<T>> {
   }
 }
 
-/// Borderless soft-tinted tag chip for secondary rows inside LiquidGlassDock.
+/// Soft-tinted tag chip for secondary rows inside LiquidGlassDock,
+/// or outlined pill chip when [pill] is true (e.g. inside multi-line Wrap).
 class LiquidSoftTag extends StatelessWidget {
   final String label;
   final bool active;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final bool compact;
+  final bool pill;
 
   const LiquidSoftTag({
     super.key,
@@ -808,6 +810,7 @@ class LiquidSoftTag extends StatelessWidget {
     required this.onTap,
     this.onLongPress,
     this.compact = false,
+    this.pill = false,
   });
 
   @override
@@ -820,32 +823,39 @@ class LiquidSoftTag extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
-          alignment: Alignment.center,
           padding: EdgeInsets.symmetric(
             horizontal: compact ? 10 : 12,
             vertical: compact ? 5 : 6,
           ),
           decoration: BoxDecoration(
-            color: active ? LiquidTokens.accentSoft(context) : const Color(0x00000000),
+            color: active
+                ? LiquidTokens.accentSoft(context)
+                : (pill ? LiquidTokens.solid(context) : const Color(0x00000000)),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: active
                   ? (isDark ? LiquidTokens.darkIce : LiquidTokens.lightScene).withValues(alpha: 0.22)
-                  : const Color(0x00000000),
+                  : (pill ? LiquidTokens.separator(context) : const Color(0x00000000)),
               width: 0.8,
             ),
           ),
-          child: Text(
-            label,
-            textHeightBehavior: const TextHeightBehavior(
-              applyHeightToFirstAscent: false,
-              applyHeightToLastDescent: false,
-            ),
-            style: TextStyle(
-              fontSize: compact ? 12 : 12.5,
-              height: 1.15,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-              color: active ? LiquidTokens.accentStrong(context) : LiquidTokens.muted(context),
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              label,
+              textHeightBehavior: const TextHeightBehavior(
+                applyHeightToFirstAscent: false,
+                applyHeightToLastDescent: false,
+              ),
+              style: TextStyle(
+                fontSize: compact ? 12 : 12.5,
+                height: 1.15,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                color: active
+                    ? LiquidTokens.accentStrong(context)
+                    : (pill ? LiquidTokens.ink(context) : LiquidTokens.muted(context)),
+              ),
             ),
           ),
         ),

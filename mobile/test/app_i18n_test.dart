@@ -38,6 +38,14 @@ void main() {
     expect(zhHans.s.settingsTitle, '我的与设置');
     expect(zhHant.s.settingsTitle, '我的與設定');
     expect(en.s.settingsTitle, 'Me & Settings');
+
+    expect(zhHans.s.sectionBlockedTags, '黑名单');
+    expect(zhHant.s.sectionBlockedTags, '黑名單');
+    expect(en.s.sectionBlockedTags, 'BLACKLIST');
+
+    expect(zhHans.s.settingsTabBlacklist, '黑名单与标签');
+    expect(zhHant.s.settingsTabBlacklist, '黑名單與標籤');
+    expect(en.s.settingsTabBlacklist, 'Blacklist & Tags');
   });
 
   test('AppI18n.td respects convertRemote flag cleanly', () {

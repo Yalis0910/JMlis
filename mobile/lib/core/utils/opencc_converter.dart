@@ -1,27 +1,33 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class _TrieNode {
-  final Map<int, _TrieNode> children = <int, _TrieNode>{};
+  Map<int, _TrieNode>? children;
   String? value;
+  bool isSegEntry = false;
 }
 
 class _OpenCcTrie {
   final _TrieNode root = _TrieNode();
 
-  void addWord(String source, String replacement) {
+  void addWord(String source, String replacement, {bool markSeg = false}) {
     if (source.isEmpty) return;
     var node = root;
     for (final cp in source.runes) {
-      node = node.children.putIfAbsent(cp, _TrieNode.new);
+      final map = node.children ??= <int, _TrieNode>{};
+      node = map.putIfAbsent(cp, _TrieNode.new);
     }
     node.value = replacement;
+    if (markSeg) {
+      node.isSegEntry = true;
+    }
   }
 
-  void loadSerializedDict(String serialized) {
+  void loadSerializedDict(String serialized, {bool markSeg = false}) {
     if (serialized.isEmpty) return;
     final entries = serialized.split('|');
     for (final entry in entries) {
@@ -29,29 +35,31 @@ class _OpenCcTrie {
       if (sep <= 0 || sep >= entry.length - 1) continue;
       final source = entry.substring(0, sep);
       final replacement = entry.substring(sep + 1);
-      addWord(source, replacement);
+      addWord(source, replacement, markSeg: markSeg);
     }
   }
 
-  void loadDictGroup(List<String> dicts) {
+  void loadDictGroup(List<String> dicts, {int markSegPrefixCount = 0}) {
     for (var i = dicts.length - 1; i >= 0; i--) {
-      loadSerializedDict(dicts[i]);
+      loadSerializedDict(dicts[i], markSeg: i < markSegPrefixCount);
     }
   }
 
-  ({int end, String value})? _matchPrefix(String s, int start) {
+  ({int end, String value})? _matchPrefix(String s, int start, {bool segOnly = false}) {
     final len = s.length;
     var current = root;
     var matchedEnd = 0;
     String? matchedVal;
     for (var j = start; j < len;) {
+      final map = current.children;
+      if (map == null) break;
       final cp = _codePointAt(s, j);
       j += cp > 0xFFFF ? 2 : 1;
-      final next = current.children[cp];
+      final next = map[cp];
       if (next == null) break;
       current = next;
       final v = current.value;
-      if (v != null) {
+      if (v != null && (!segOnly || current.isSegEntry)) {
         matchedEnd = j;
         matchedVal = v;
       }
@@ -62,12 +70,12 @@ class _OpenCcTrie {
     return null;
   }
 
-  List<String> segment(String s) {
+  List<String> segment(String s, {bool segOnly = false}) {
     final n = s.length;
     final segments = <String>[];
     int? origStart;
     for (var i = 0; i < n;) {
-      final matched = _matchPrefix(s, i);
+      final matched = _matchPrefix(s, i, segOnly: segOnly);
       if (matched != null) {
         if (origStart != null) {
           segments.add(s.substring(origStart, i));
@@ -153,13 +161,15 @@ int _unmatchedLength(String s, int index) {
 /// 纯 Dart 实现的 OpenCC 繁转简引擎（内置 tw2sp 词库与 LRU 缓存）。
 class OpenCcConverter {
   final _OpenCcTrie _normalizer;
-  final _OpenCcTrie _segmenter;
+  final _OpenCcTrie? _segmenter;
+  final bool _segFromStage1;
   final _OpenCcTrie _stage1;
   final _OpenCcTrie _stage2;
 
   OpenCcConverter._(
     this._normalizer,
     this._segmenter,
+    this._segFromStage1,
     this._stage1,
     this._stage2,
   );
@@ -169,17 +179,26 @@ class OpenCcConverter {
     List<String> readGroup(String key) =>
         ((decoded[key] as List?) ?? const []).map((e) => '$e').toList(growable: false);
 
-    final normalizer = _OpenCcTrie()..loadDictGroup(readGroup('norm'));
-    final segmenter = _OpenCcTrie()..loadDictGroup(readGroup('seg'));
-    final stage1 = _OpenCcTrie()..loadDictGroup(readGroup('stage1'));
-    final stage2 = _OpenCcTrie()..loadDictGroup(readGroup('stage2'));
-    return OpenCcConverter._(normalizer, segmenter, stage1, stage2);
+    final normGroup = readGroup('norm');
+    final stage1Group = readGroup('stage1');
+    final stage2Group = readGroup('stage2');
+    final segGroup = readGroup('seg');
+    final rawSegCount = decoded['seg_from_stage1_count'];
+    final segCount = (segGroup.isEmpty && rawSegCount is int && rawSegCount > 0) ? rawSegCount : 0;
+
+    final normalizer = _OpenCcTrie()..loadDictGroup(normGroup);
+    final segmenter = segGroup.isNotEmpty ? (_OpenCcTrie()..loadDictGroup(segGroup)) : null;
+    final stage1 = _OpenCcTrie()..loadDictGroup(stage1Group, markSegPrefixCount: segCount);
+    final stage2 = _OpenCcTrie()..loadDictGroup(stage2Group);
+    return OpenCcConverter._(normalizer, segmenter, segCount > 0, stage1, stage2);
   }
 
   String convert(String input) {
     if (input.isEmpty) return input;
     final normalized = _normalizer.convert(input);
-    final segments = _segmenter.segment(normalized);
+    final segments = _segmenter != null
+        ? _segmenter.segment(normalized)
+        : (_segFromStage1 ? _stage1.segment(normalized, segOnly: true) : <String>[normalized]);
     if (segments.length == 1) {
       return _stage2.convert(_stage1.convert(segments.first));
     }
@@ -191,21 +210,26 @@ class OpenCcConverter {
   }
 }
 
-/// 全局 OpenCC 管理器，负责异步在后台 Isolate 初始化词典并缓存短文本结果。
+/// 全局 OpenCC 管理器，负责异步在后台 Isolate 初始化词典（繁→简 tw2sp + 简→繁 s2twp）并缓存转换结果。
 class OpenCcManager {
   OpenCcManager._();
 
   static final OpenCcManager instance = OpenCcManager._();
 
   static const String assetPath = 'assets/opencc/tw2sp.json';
+  static const String tradAssetPath = 'assets/opencc/s2twp.json.gz';
   static const int _maxCacheEntries = 2000;
 
   OpenCcConverter? _converter;
+  OpenCcConverter? _tradConverter;
   Future<void>? _initFuture;
+  Future<void>? _tradInitFuture;
   final Map<String, String> _cache = <String, String>{};
+  final Map<String, String> _tradCache = <String, String>{};
   final ValueNotifier<int> readyVersion = ValueNotifier<int>(0);
 
   bool get isReady => _converter != null;
+  bool get isTraditionalReady => _tradConverter != null;
 
   @visibleForTesting
   void loadFromJsonStringForTest(String rawJson) {
@@ -214,9 +238,21 @@ class OpenCcManager {
     readyVersion.value += 1;
   }
 
+  @visibleForTesting
+  void loadTraditionalFromJsonStringForTest(String rawJson) {
+    _tradConverter = OpenCcConverter.fromJsonString(rawJson);
+    _tradCache.clear();
+    readyVersion.value += 1;
+  }
+
   Future<void> ensureInitialized() {
     if (_converter != null) return Future<void>.value();
     return _initFuture ??= _loadAsync();
+  }
+
+  Future<void> ensureTraditionalInitialized() {
+    if (_tradConverter != null) return Future<void>.value();
+    return _tradInitFuture ??= _loadTraditionalAsync();
   }
 
   Future<void> _loadAsync() async {
@@ -231,6 +267,22 @@ class OpenCcManager {
     }
   }
 
+  Future<void> _loadTraditionalAsync() async {
+    try {
+      final data = await rootBundle.load(tradAssetPath);
+      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final converter = await Isolate.run(() {
+        final rawJson = utf8.decode(gzip.decode(bytes));
+        return OpenCcConverter.fromJsonString(rawJson);
+      });
+      _tradConverter = converter;
+      _tradCache.clear();
+      readyVersion.value += 1;
+    } catch (_) {
+      _tradInitFuture = null;
+    }
+  }
+
   static bool _isAsciiOnly(String s) {
     for (var i = 0; i < s.length; i++) {
       if (s.codeUnitAt(i) > 0x7F) return false;
@@ -238,23 +290,26 @@ class OpenCcManager {
     return true;
   }
 
-  /// 同步将繁体文本转为简体。词典未加载或纯 ASCII 文本时原样返回。
-  String convert(String text) {
-    if (text.isEmpty || _isAsciiOnly(text)) return text;
-    final conv = _converter;
-    if (conv == null) return text;
+  String _convertWith(OpenCcConverter? conv, Map<String, String> cache, String text) {
+    if (text.isEmpty || _isAsciiOnly(text) || conv == null) return text;
 
-    final cached = _cache.remove(text);
+    final cached = cache.remove(text);
     if (cached != null) {
-      _cache[text] = cached;
+      cache[text] = cached;
       return cached;
     }
 
     final result = conv.convert(text);
-    if (_cache.length >= _maxCacheEntries) {
-      _cache.remove(_cache.keys.first);
+    if (cache.length >= _maxCacheEntries) {
+      cache.remove(cache.keys.first);
     }
-    _cache[text] = result;
+    cache[text] = result;
     return result;
   }
+
+  /// 同步将繁体文本转为简体（tw2sp）。词典未加载或纯 ASCII 文本时原样返回。
+  String convert(String text) => _convertWith(_converter, _cache, text);
+
+  /// 同步将简体文本转为繁体（s2twp）。词典未加载或纯 ASCII 文本时原样返回。
+  String convertToTraditional(String text) => _convertWith(_tradConverter, _tradCache, text);
 }

@@ -47,7 +47,6 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   Map<String, List<SubCategoryOptionItem>> _subCategoriesMap = CategoryMetaResult.fallbackSubCategories;
   List<CategoryBlockItem> _tagBlocks = const [];
   List<String> _hotTags = const [];
-  bool _blocksExpanded = false;
 
   WeekMetaResult _weekMeta = const WeekMetaResult();
   String _weekCatId = '';
@@ -285,6 +284,79 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     unawaited(ref.read(hybridControllerProvider.notifier).enrichAlbumTagsIfNeeded(_items, htmlHint: htmlHint));
   }
 
+  void _openTagsHubSheet() {
+    showExploreTagsHubSheet(
+      context,
+      tagBlocks: _tagBlocks,
+      onRequestLogin: () => showAccountLoginSheet(context, ref),
+      onSelectTag: (tag) {
+        setState(() {
+          _searchType = 'tag';
+          _searchCtrl.text = tag;
+        });
+        _doSearch(tag, bypassDirectJump: true);
+      },
+    );
+  }
+
+  Widget _buildCategoryScrollRowWithHub(
+    BuildContext context, {
+    required int savedTagCount,
+    required List<Widget> children,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: LiquidSoftTagScrollRow(
+            children: children,
+          ),
+        ),
+        Container(
+          width: 0.8,
+          height: 16,
+          margin: const EdgeInsets.only(left: 4, right: 6),
+          color: LiquidTokens.separator(context),
+        ),
+        LiquidSpringControl(
+          onTap: _openTagsHubSheet,
+          child: Container(
+            height: 29,
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            decoration: BoxDecoration(
+              color: LiquidTokens.solid(context),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: LiquidTokens.separator(context),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  CupertinoIcons.slider_horizontal_3,
+                  size: 14,
+                  color: LiquidTokens.accentStrong(context),
+                ),
+                if (savedTagCount > 0) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '$savedTagCount',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: LiquidTokens.accentStrong(context),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
@@ -300,6 +372,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     final account = ref.watch(hybridControllerProvider.select((s) => s.account));
     final cloudFavTags = ref.watch(hybridControllerProvider.select((s) => s.cloudFavoriteTags));
     final localFavTags = ref.watch(hybridControllerProvider.select((s) => s.settings.localFavoriteTags));
+    final savedTagCount = (account.isLoggedIn ? cloudFavTags.length : 0) + localFavTags.length;
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
     ref.watch(hybridControllerProvider.select((s) => s.resolvedTagsVersion));
     final ctrl = ref.read(hybridControllerProvider.notifier);
@@ -647,92 +720,6 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       ),
                       const SizedBox(height: 10),
                     ],
-                    FavoriteTagsPanel(
-                      onRequestLogin: () => showAccountLoginSheet(context, ref),
-                      onSelectTag: (tag) {
-                        setState(() {
-                          _searchType = 'tag';
-                          _searchCtrl.text = tag;
-                        });
-                        _doSearch(tag, bypassDirectJump: true);
-                      },
-                    ),
-                    if (_tagBlocks.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      LiquidGlassSurface(
-                        variant: LiquidGlassVariant.tinted,
-                        borderRadius: 18,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => setState(() => _blocksExpanded = !_blocksExpanded),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    '${i18n.s.tagBlocksTitle} (${_tagBlocks.length})',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: LiquidTokens.ink(context),
-                                    ),
-                                  ),
-                                  Icon(
-                                    _blocksExpanded
-                                        ? CupertinoIcons.chevron_up
-                                        : CupertinoIcons.chevron_down,
-                                    size: 16,
-                                    color: LiquidTokens.accentStrong(context),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (_blocksExpanded) ...[
-                              const SizedBox(height: 10),
-                              for (final block in _tagBlocks) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 4),
-                                  child: Text(
-                                    block.title.isNotEmpty
-                                        ? i18n.td(block.title)
-                                        : i18n.s.tagBlocksDefaultTitle,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: LiquidTokens.muted(context),
-                                    ),
-                                  ),
-                                ),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final tag in block.tags)
-                                      LiquidSoftTag(
-                                        label: '#${i18n.td(tag)}',
-                                        active: false,
-                                        compact: true,
-                                        onTap: () {
-                                          setState(() {
-                                            _searchType = 'tag';
-                                            _searchCtrl.text = tag;
-                                          });
-                                          _doSearch(tag, bypassDirectJump: true);
-                                        },
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                              ],
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
                     LiquidEditorialTabBar<String>(
                       value: _tab,
                       items: tabs,
@@ -759,7 +746,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               _loadActiveTab();
                             },
                           ),
-                          LiquidSoftTagScrollRow(
+                          _buildCategoryScrollRowWithHub(
+                            context,
+                            savedTagCount: savedTagCount,
                             children: [
                               for (int i = 0; i < _categories.length; i++) ...[
                                 if (i > 0) const SizedBox(width: 4),
@@ -794,7 +783,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               _loadActiveTab();
                             },
                           ),
-                          LiquidSoftTagScrollRow(
+                          _buildCategoryScrollRowWithHub(
+                            context,
+                            savedTagCount: savedTagCount,
                             children: [
                               for (final tm in timeRanges) ...[
                                 LiquidSoftTag(

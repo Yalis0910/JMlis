@@ -90,7 +90,7 @@ class _CreatorWorkDetailScreenState extends ConsumerState<CreatorWorkDetailScree
                     ),
                   )
                 : ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
+                    padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.paddingOf(context).bottom + 32),
                     children: [
                       LiquidSolidCard(
                         borderRadius: 20,

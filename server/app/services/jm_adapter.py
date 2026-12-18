@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from datetime import datetime, timedelta, timezone
 import html
 import io
 import json
@@ -2171,12 +2172,17 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                         }
                     )
             signed_count = sum(1 for d in days if d["signed"] is True)
+            today_day = datetime.now(timezone(timedelta(hours=8))).day
+            checked_in_today = bool(
+                raw.get("error") == "finished"
+                or any(d["day"] == today_day and d["signed"] is True for d in days)
+            )
             return {
                 "daily_id": str(raw.get("daily_id") or ""),
                 "event_name": str(raw.get("event_name") or "每日签到"),
                 "progress_text": str(raw.get("currentProgress") or ""),
                 "streak_days": signed_count,
-                "checked_in_today": False,
+                "checked_in_today": checked_in_today,
                 "rewards": {
                     "three_days_coin": str(raw.get("three_days_coin") or ""),
                     "three_days_exp": str(raw.get("three_days_exp") or ""),

@@ -1,5 +1,20 @@
 import '../../core/utils/opencc_converter.dart';
 
+String sanitizePersistCoverUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return trimmed;
+  final path = uri.path;
+  if (!path.startsWith('/api/v2/media/') && !path.startsWith('/api/v2/library/')) {
+    return trimmed;
+  }
+  if (!uri.hasQuery) return path;
+  final filtered = Map<String, String>.from(uri.queryParameters)..remove('token');
+  if (filtered.isEmpty) return path;
+  return Uri(path: path, queryParameters: filtered).toString();
+}
+
 class ComicSummary {
   final String albumId;
   final String title;
@@ -184,7 +199,7 @@ String formatScopedBlockRule(
 }) {
   final parsed = parseBlockRule(rawInput);
   if (parsed == null) return '';
-  final finalScope = scope != BlockRuleScope.all ? scope : parsed.scope;
+  final finalScope = parsed.scope != BlockRuleScope.all ? parsed.scope : scope;
   final finalExact = exact || parsed.exact;
   final prefix = switch (finalScope) {
     BlockRuleScope.all => '',
@@ -858,7 +873,7 @@ class HistoryRecord {
         'source': source,
         'title': title,
         'chapter_title': chapterTitle,
-        'cover_url': coverUrl,
+        'cover_url': sanitizePersistCoverUrl(coverUrl),
         'page_index': pageIndex,
         'total_pages': totalPages,
         'updated_at': updatedAt,
@@ -919,7 +934,7 @@ class BookmarkRecord {
         'source': source,
         'title': title,
         'chapter_title': chapterTitle,
-        'cover_url': coverUrl,
+        'cover_url': sanitizePersistCoverUrl(coverUrl),
         'page_index': pageIndex,
         'note': note,
         'created_at': createdAt,
@@ -1005,7 +1020,7 @@ class LocalShelfItemModel {
         'album_id': albumId,
         'title': title,
         'author': author,
-        'cover_url': coverUrl,
+        'cover_url': sanitizePersistCoverUrl(coverUrl),
         'tags': tags,
         'updated_at': updatedAt,
         'deleted': deleted,
@@ -1686,7 +1701,7 @@ class TrackedComicRecord {
   Map<String, dynamic> toJson() => {
         'album_id': albumId,
         'title': title,
-        'cover_url': coverUrl,
+        'cover_url': sanitizePersistCoverUrl(coverUrl),
         'known_chapter_count': knownChapterCount,
         'latest_photo_id': latestPhotoId,
         'has_update': hasUpdate,

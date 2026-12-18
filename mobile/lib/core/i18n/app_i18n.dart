@@ -488,6 +488,14 @@ class AppStrings {
   final String novelPrevChapter;
   final String novelNextChapter;
   final String novelEmptyContent;
+  final String cloudFavAddedHint;
+  final String cloudFavRemovedHint;
+  final String cloudFavMovedHint;
+  final String novelSwitchedSimp;
+  final String novelSwitchedTrad;
+  final String novelLangSimpShort;
+  final String novelLangTradShort;
+  final String novelCodeTpl;
   final String creatorsTitle;
   final String creatorTabAuthors;
   final String creatorTabWorks;
@@ -744,12 +752,29 @@ class AppStrings {
   final String directDomainsNote;
   final String sectionBlockedTags;
   final String blockedTagsPlaceholder;
+  final String blockedPlaceholderTag;
+  final String blockedPlaceholderAuthor;
+  final String blockedPlaceholderTitle;
   final String blockedTagsEmpty;
   final String blockedScopeAll;
   final String blockedScopeTag;
   final String blockedScopeAuthor;
   final String blockedScopeTitle;
+  final String blockedScopeTagShort;
+  final String blockedScopeAuthorShort;
+  final String blockedScopeTitleShort;
   final String blockedExact;
+  final String blockedMatchExactLabel;
+  final String blockedMatchContainsLabel;
+  final String blockedComposerHint;
+  final String blockedRuleCountTpl;
+  final String blockedEditRuleTitleTpl;
+  final String blockedEditRuleDesc;
+  final String blockedDeleteRule;
+  final String blockedClearConfirmTitle;
+  final String blockedClearConfirmMsgTpl;
+  final String blockedEmptyTitle;
+  final String blockedEmptySub;
   final String blockedClearAll;
   final String blockedEnrichLabel;
   final String blockedEnrichDesc;
@@ -768,6 +793,9 @@ class AppStrings {
   final String sectionLocalFavoriteTags;
   final String localFavoriteTagsPlaceholder;
   final String localFavoriteTagsEmpty;
+  final String localFavCountTpl;
+  final String localFavEmptyTitle;
+  final String localFavEmptySub;
   final String tagsPanelTitle;
   final String tagsCloudSection;
   final String tagsLocalSection;
@@ -796,6 +824,7 @@ class AppStrings {
   final String tagsToastLocalRemoved;
   final String sectionAppearanceAndAbout;
   final String settingsTabAccount;
+  final String settingsTabBlacklist;
   final String settingsTabAppearance;
   final String settingsTabLan;
   final String settingsTabProxy;
@@ -1180,6 +1209,14 @@ class AppStrings {
     required this.novelPrevChapter,
     required this.novelNextChapter,
     required this.novelEmptyContent,
+    required this.cloudFavAddedHint,
+    required this.cloudFavRemovedHint,
+    required this.cloudFavMovedHint,
+    required this.novelSwitchedSimp,
+    required this.novelSwitchedTrad,
+    required this.novelLangSimpShort,
+    required this.novelLangTradShort,
+    required this.novelCodeTpl,
     required this.creatorsTitle,
     required this.creatorTabAuthors,
     required this.creatorTabWorks,
@@ -1432,12 +1469,29 @@ class AppStrings {
     required this.directDomainsNote,
     required this.sectionBlockedTags,
     required this.blockedTagsPlaceholder,
+    required this.blockedPlaceholderTag,
+    required this.blockedPlaceholderAuthor,
+    required this.blockedPlaceholderTitle,
     required this.blockedTagsEmpty,
     required this.blockedScopeAll,
     required this.blockedScopeTag,
     required this.blockedScopeAuthor,
     required this.blockedScopeTitle,
+    required this.blockedScopeTagShort,
+    required this.blockedScopeAuthorShort,
+    required this.blockedScopeTitleShort,
     required this.blockedExact,
+    required this.blockedMatchExactLabel,
+    required this.blockedMatchContainsLabel,
+    required this.blockedComposerHint,
+    required this.blockedRuleCountTpl,
+    required this.blockedEditRuleTitleTpl,
+    required this.blockedEditRuleDesc,
+    required this.blockedDeleteRule,
+    required this.blockedClearConfirmTitle,
+    required this.blockedClearConfirmMsgTpl,
+    required this.blockedEmptyTitle,
+    required this.blockedEmptySub,
     required this.blockedClearAll,
     required this.blockedEnrichLabel,
     required this.blockedEnrichDesc,
@@ -1456,6 +1510,9 @@ class AppStrings {
     required this.sectionLocalFavoriteTags,
     required this.localFavoriteTagsPlaceholder,
     required this.localFavoriteTagsEmpty,
+    required this.localFavCountTpl,
+    required this.localFavEmptyTitle,
+    required this.localFavEmptySub,
     required this.tagsPanelTitle,
     required this.tagsCloudSection,
     required this.tagsLocalSection,
@@ -1484,6 +1541,7 @@ class AppStrings {
     required this.tagsToastLocalRemoved,
     required this.sectionAppearanceAndAbout,
     required this.settingsTabAccount,
+    required this.settingsTabBlacklist,
     required this.settingsTabAppearance,
     required this.settingsTabLan,
     required this.settingsTabProxy,
@@ -1868,6 +1926,14 @@ const AppStrings _zhHans = AppStrings(
   novelPrevChapter: '上一章',
   novelNextChapter: '下一章',
   novelEmptyContent: '本章节暂无正文内容（可能需要登录或购买章节）',
+  cloudFavAddedHint: '已加入云端收藏',
+  cloudFavRemovedHint: '已取消云端收藏',
+  cloudFavMovedHint: '已移至目标云端收藏夹',
+  novelSwitchedSimp: '已切换为简体显示',
+  novelSwitchedTrad: '已切换为繁体显示',
+  novelLangSimpShort: '简',
+  novelLangTradShort: '繁',
+  novelCodeTpl: 'JM-N{id}',
   creatorsTitle: '创作者',
   creatorTabAuthors: '创作者列表',
   creatorTabWorks: '作品浏览',
@@ -2118,14 +2184,31 @@ const AppStrings _zhHans = AppStrings(
   primaryNodeBadge: '当前优先',
   nodeUnreachable: '不可达',
   directDomainsNote: '仅作用于手机直连模式，置顶顺序会保存在本地；若当前优先节点不可用仍会自动回退备选节点。',
-  sectionBlockedTags: '内容屏蔽词 / 标签黑名单',
-  blockedTagsPlaceholder: '输入标签、作者或标题（如 重口、#NTR、author:某人）...',
+  sectionBlockedTags: '黑名单',
+  blockedTagsPlaceholder: '输入关键词，如 重口、#NTR...',
+  blockedPlaceholderTag: '输入标签名，如 重口、NTR...',
+  blockedPlaceholderAuthor: '输入要屏蔽的作者名...',
+  blockedPlaceholderTitle: '输入要屏蔽的标题关键词...',
   blockedTagsEmpty: '当前未设置屏蔽词（连入局域网后将与电脑端按时间戳同步）',
   blockedScopeAll: '全部',
   blockedScopeTag: '仅标签',
   blockedScopeAuthor: '仅作者',
   blockedScopeTitle: '仅标题',
+  blockedScopeTagShort: '标签',
+  blockedScopeAuthorShort: '作者',
+  blockedScopeTitleShort: '标题',
   blockedExact: '精确',
+  blockedMatchExactLabel: '精确匹配',
+  blockedMatchContainsLabel: '包含匹配',
+  blockedComposerHint: '本次添加',
+  blockedRuleCountTpl: '{count} 条规则',
+  blockedEditRuleTitleTpl: '编辑规则「{term}」',
+  blockedEditRuleDesc: '每条黑名单可独立设置匹配范围与精确度',
+  blockedDeleteRule: '移除此规则',
+  blockedClearConfirmTitle: '清空黑名单',
+  blockedClearConfirmMsgTpl: '确定清空全部 {count} 条黑名单规则吗？',
+  blockedEmptyTitle: '暂无黑名单规则',
+  blockedEmptySub: '可按标签、作者、标题或全局单独添加，连入局域网自动同步',
   blockedClearAll: '清空全部',
   blockedEnrichLabel: '自动补全列表标签',
   blockedEnrichDesc: '存在屏蔽词时后台低频补全缺失的列表标签（带持久化缓存与限流熔断，无屏蔽词不请求）',
@@ -2142,8 +2225,11 @@ const AppStrings _zhHans = AppStrings(
   albumQuickBlockAuthors: '作者',
   albumQuickBlockTags: '标签',
   sectionLocalFavoriteTags: '本地收藏标签',
-  localFavoriteTagsPlaceholder: '输入想收藏的常用标签，如 全彩...',
+  localFavoriteTagsPlaceholder: '输入常用标签，如 全彩、单行本...',
   localFavoriteTagsEmpty: '当前未设置本地收藏标签（未登录也可用，并支持局域网跨端同步）',
+  localFavCountTpl: '{count} 个标签',
+  localFavEmptyTitle: '暂无本地收藏标签',
+  localFavEmptySub: '未登录也可保存常用检索标签，连入局域网自动同步',
   tagsPanelTitle: '我的收藏标签',
   tagsCloudSection: '云端收藏标签',
   tagsLocalSection: '本地收藏标签',
@@ -2172,6 +2258,7 @@ const AppStrings _zhHans = AppStrings(
   tagsToastLocalRemoved: '已从本地收藏标签移除',
   sectionAppearanceAndAbout: '语言、外观与关于',
   settingsTabAccount: '我的',
+  settingsTabBlacklist: '黑名单与标签',
   settingsTabAppearance: '外观与阅读',
   settingsTabLan: '局域网',
   settingsTabProxy: '代理',
@@ -2555,6 +2642,14 @@ const AppStrings _zhHant = AppStrings(
   novelPrevChapter: '上一章',
   novelNextChapter: '下一章',
   novelEmptyContent: '本章節暫無正文內容（可能需要登入或購買章節）',
+  cloudFavAddedHint: '已加入雲端收藏',
+  cloudFavRemovedHint: '已取消雲端收藏',
+  cloudFavMovedHint: '已移至目標雲端收藏夾',
+  novelSwitchedSimp: '已切換為簡體顯示',
+  novelSwitchedTrad: '已切換為繁體顯示',
+  novelLangSimpShort: '簡',
+  novelLangTradShort: '繁',
+  novelCodeTpl: 'JM-N{id}',
   creatorsTitle: '創作者',
   creatorTabAuthors: '創作者列表',
   creatorTabWorks: '作品瀏覽',
@@ -2805,14 +2900,31 @@ const AppStrings _zhHant = AppStrings(
   primaryNodeBadge: '目前優先',
   nodeUnreachable: '不可達',
   directDomainsNote: '僅作用於手機直連模式，置頂順序會儲存在本機；若目前優先節點不可用仍會自動回退備選節點。',
-  sectionBlockedTags: '內容屏蔽詞 / 標籤黑名單',
-  blockedTagsPlaceholder: '輸入標籤、作者或標題（如 重口、#NTR、author:某人）...',
+  sectionBlockedTags: '黑名單',
+  blockedTagsPlaceholder: '輸入關鍵詞，如 重口、#NTR...',
+  blockedPlaceholderTag: '輸入標籤名，如 重口、NTR...',
+  blockedPlaceholderAuthor: '輸入要屏蔽的作者名...',
+  blockedPlaceholderTitle: '輸入要屏蔽的標題關鍵詞...',
   blockedTagsEmpty: '目前未設定屏蔽詞（連入區域網路後將與電腦端依時間戳同步）',
   blockedScopeAll: '全部',
   blockedScopeTag: '僅標籤',
   blockedScopeAuthor: '僅作者',
   blockedScopeTitle: '僅標題',
+  blockedScopeTagShort: '標籤',
+  blockedScopeAuthorShort: '作者',
+  blockedScopeTitleShort: '標題',
   blockedExact: '精確',
+  blockedMatchExactLabel: '精確比對',
+  blockedMatchContainsLabel: '包含比對',
+  blockedComposerHint: '本次新增',
+  blockedRuleCountTpl: '{count} 條規則',
+  blockedEditRuleTitleTpl: '編輯規則「{term}」',
+  blockedEditRuleDesc: '每條黑名單可獨立設定比對範圍與精確度',
+  blockedDeleteRule: '移除此規則',
+  blockedClearConfirmTitle: '清空黑名單',
+  blockedClearConfirmMsgTpl: '確定清空全部 {count} 條黑名單規則嗎？',
+  blockedEmptyTitle: '暫無黑名單規則',
+  blockedEmptySub: '可依標籤、作者、標題或全域單獨新增，連入區網自動同步',
   blockedClearAll: '清空全部',
   blockedEnrichLabel: '自動補全列表標籤',
   blockedEnrichDesc: '存在屏蔽詞時背景低頻補全缺失的列表標籤（帶持久化快取與限流熔斷，無屏蔽詞不請求）',
@@ -2829,8 +2941,11 @@ const AppStrings _zhHant = AppStrings(
   albumQuickBlockAuthors: '作者',
   albumQuickBlockTags: '標籤',
   sectionLocalFavoriteTags: '本地收藏標籤',
-  localFavoriteTagsPlaceholder: '輸入想收藏的常用標籤，如 全彩...',
+  localFavoriteTagsPlaceholder: '輸入常用標籤，如 全彩、單行本...',
   localFavoriteTagsEmpty: '目前未設定本地收藏標籤（未登入也可用，並支援區域網路跨端同步）',
+  localFavCountTpl: '{count} 個標籤',
+  localFavEmptyTitle: '暫無本地收藏標籤',
+  localFavEmptySub: '未登入也可儲存常用檢索標籤，連入區網自動同步',
   tagsPanelTitle: '我的收藏標籤',
   tagsCloudSection: '雲端收藏標籤',
   tagsLocalSection: '本地收藏標籤',
@@ -2859,6 +2974,7 @@ const AppStrings _zhHant = AppStrings(
   tagsToastLocalRemoved: '已從本地收藏標籤移除',
   sectionAppearanceAndAbout: '語言、外觀與關於',
   settingsTabAccount: '我的',
+  settingsTabBlacklist: '黑名單與標籤',
   settingsTabAppearance: '外觀與閱讀',
   settingsTabLan: '區域網路',
   settingsTabProxy: '代理',
@@ -3242,6 +3358,14 @@ const AppStrings _en = AppStrings(
   novelPrevChapter: 'Previous',
   novelNextChapter: 'Next',
   novelEmptyContent: 'No text returned for this chapter (login or purchase may be required)',
+  cloudFavAddedHint: 'Added to cloud favorites',
+  cloudFavRemovedHint: 'Removed from cloud favorites',
+  cloudFavMovedHint: 'Moved to target cloud folder',
+  novelSwitchedSimp: 'Switched to Simplified',
+  novelSwitchedTrad: 'Switched to Traditional',
+  novelLangSimpShort: '简',
+  novelLangTradShort: '繁',
+  novelCodeTpl: 'JM-N{id}',
   creatorsTitle: 'Creators',
   creatorTabAuthors: 'Authors',
   creatorTabWorks: 'Works',
@@ -3492,14 +3616,31 @@ const AppStrings _en = AppStrings(
   primaryNodeBadge: 'Primary',
   nodeUnreachable: 'Unreachable',
   directDomainsNote: 'Applies to Mobile Direct mode and persists locally; automatic fallback to backup hosts remains active if primary fails.',
-  sectionBlockedTags: 'BLOCKED KEYWORDS / TAGS',
-  blockedTagsPlaceholder: 'Enter tag, author, or title (e.g. #NTR, author:name)...',
+  sectionBlockedTags: 'BLACKLIST',
+  blockedTagsPlaceholder: 'Keyword, e.g. #NTR...',
+  blockedPlaceholderTag: 'Tag name, e.g. NTR...',
+  blockedPlaceholderAuthor: 'Author name...',
+  blockedPlaceholderTitle: 'Title keyword...',
   blockedTagsEmpty: 'No blocked keywords (syncs automatically with LAN server)',
   blockedScopeAll: 'All',
   blockedScopeTag: 'Tag',
   blockedScopeAuthor: 'Author',
   blockedScopeTitle: 'Title',
+  blockedScopeTagShort: 'Tag',
+  blockedScopeAuthorShort: 'Author',
+  blockedScopeTitleShort: 'Title',
   blockedExact: 'Exact',
+  blockedMatchExactLabel: 'Exact match',
+  blockedMatchContainsLabel: 'Contains',
+  blockedComposerHint: 'New rule',
+  blockedRuleCountTpl: '{count} rules',
+  blockedEditRuleTitleTpl: 'Edit Rule "{term}"',
+  blockedEditRuleDesc: 'Each rule can target a different scope and match mode',
+  blockedDeleteRule: 'Remove rule',
+  blockedClearConfirmTitle: 'Clear Blacklist',
+  blockedClearConfirmMsgTpl: 'Remove all {count} blacklist rules?',
+  blockedEmptyTitle: 'No blacklist rules yet',
+  blockedEmptySub: 'Add independent rules for tags, authors, or titles. Syncs over LAN.',
   blockedClearAll: 'Clear all',
   blockedEnrichLabel: 'Auto-enrich list tags',
   blockedEnrichDesc: 'Quietly enriches missing list tags with persistent cache and rate-limit protection',
@@ -3516,8 +3657,11 @@ const AppStrings _en = AppStrings(
   albumQuickBlockAuthors: 'Authors',
   albumQuickBlockTags: 'Tags',
   sectionLocalFavoriteTags: 'LOCAL FAVORITE TAGS',
-  localFavoriteTagsPlaceholder: 'Enter a favorite tag, e.g. Full Color...',
+  localFavoriteTagsPlaceholder: 'Favorite tag, e.g. Full Color...',
   localFavoriteTagsEmpty: 'No local favorite tags yet (available offline & synced with LAN)',
+  localFavCountTpl: '{count} tags',
+  localFavEmptyTitle: 'No local favorite tags',
+  localFavEmptySub: 'Save quick filter tags offline; syncs automatically over LAN.',
   tagsPanelTitle: 'Favorite Tags',
   tagsCloudSection: 'Cloud Favorite Tags',
   tagsLocalSection: 'Local Favorite Tags',
@@ -3546,6 +3690,7 @@ const AppStrings _en = AppStrings(
   tagsToastLocalRemoved: 'Removed from local favorite tags',
   sectionAppearanceAndAbout: 'LANGUAGE, APPEARANCE & ABOUT',
   settingsTabAccount: 'Account',
+  settingsTabBlacklist: 'Blacklist & Tags',
   settingsTabAppearance: 'Display',
   settingsTabLan: 'LAN',
   settingsTabProxy: 'Proxy',

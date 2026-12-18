@@ -325,7 +325,7 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: LiquidSpringControl(
-                        onTap: () => Navigator.of(context).push(
+                        onTap: () => Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(builder: (_) => CreatorAuthorScreen(creatorId: a.id)),
                         ),
                         child: LiquidSolidCard(
@@ -402,7 +402,9 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
                     ],
                   ),
                 ),
-              ),
+              )
+            else
+              const SliverToBoxAdapter(child: SizedBox(height: 112)),
           ] else ...[
             if (_works.isEmpty)
               SliverFillRemaining(
@@ -425,7 +427,7 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
                     (ctx, idx) {
                       final w = _works[idx];
                       return LiquidSpringControl(
-                        onTap: () => Navigator.of(context).push(
+                        onTap: () => Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(builder: (_) => CreatorWorkDetailScreen(workId: w.id)),
                         ),
                         child: LiquidSolidCard(
@@ -499,7 +501,9 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
                     ],
                   ),
                 ),
-              ),
+              )
+            else
+              const SliverToBoxAdapter(child: SizedBox(height: 112)),
           ],
         ],
       ),
