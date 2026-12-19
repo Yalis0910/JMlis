@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -11,7 +11,7 @@ import {
   Plus,
   Send,
 } from 'lucide-react';
-import { api } from '../../api/client';
+import { api, type HistoryItem } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { useI18n } from '../../i18n/useI18n';
 import {
@@ -44,14 +44,48 @@ export function NovelReaderPage() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
 
+  const activeChapterKeyRef = useRef('');
+  const restoredForKeyRef = useRef('');
+  const scrollRatioRef = useRef(0);
+  const lastSavedKeyRef = useRef('');
+  const pendingHistoryRef = useRef<(Omit<HistoryItem, 'updated_at'> & { updated_at: number }) | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const latestMetaRef = useRef({
+    id: '',
+    ncid: '',
+    pageIndex: 0,
+    totalPages: 0,
+    title: '',
+    chapterTitle: '',
+    coverUrl: '',
+    ready: false,
+  });
+
   useEffect(() => {
     setCommentText('');
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    const chapterKey = `${id}|${ncid}`;
+    if (activeChapterKeyRef.current !== chapterKey) {
+      activeChapterKeyRef.current = chapterKey;
+      restoredForKeyRef.current = '';
+      scrollRatioRef.current = 0;
+      lastSavedKeyRef.current = '';
+      pendingHistoryRef.current = null;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    }
   }, [id, ncid]);
 
   const { data: userStatus } = useQuery({
     queryKey: ['userStatus'],
     queryFn: api.getUserStatus,
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ['history'],
+    queryFn: api.listHistory,
+    enabled: Boolean(id),
   });
 
   const detailQuery = useQuery({
@@ -96,6 +130,189 @@ export function NovelReaderPage() {
   );
   const prevChap = currentIdx > 0 ? chapters[currentIdx - 1] : null;
   const nextChap = currentIdx >= 0 && currentIdx < chapters.length - 1 ? chapters[currentIdx + 1] : null;
+
+  const commitHistorySave = useCallback(
+    (payload: Omit<HistoryItem, 'updated_at'> & { updated_at: number }, keepalive = false) => {
+      const albumId = payload.album_id;
+      const ratioBucket = Math.round((payload.scroll_ratio ?? 0) * 1000);
+      const dedupeKey = `${albumId}|${payload.photo_id}|${payload.page_index}|${payload.total_pages}|${payload.title}|${payload.chapter_title}|${payload.cover_url}|${ratioBucket}`;
+      if (lastSavedKeyRef.current === dedupeKey) return;
+      lastSavedKeyRef.current = dedupeKey;
+
+      queryClient.setQueryData<HistoryItem[]>(['history'], (prev) => {
+        const entry: HistoryItem = { ...payload };
+        if (!prev) return [entry];
+        return [entry, ...prev.filter((h) => String(h.album_id) !== albumId)];
+      });
+
+      api.saveHistory(payload, { keepalive })
+        .then((saved) => {
+          queryClient.setQueryData<HistoryItem[]>(['history'], (prev) => {
+            if (!prev) return [saved];
+            return [saved, ...prev.filter((h) => String(h.album_id) !== albumId)];
+          });
+        })
+        .catch(() => {
+          if (lastSavedKeyRef.current === dedupeKey) {
+            lastSavedKeyRef.current = '';
+          }
+        });
+    },
+    [queryClient]
+  );
+
+  const flushPendingHistory = useCallback(
+    (keepalive = false) => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const pending = pendingHistoryRef.current;
+      if (!pending) return;
+      pendingHistoryRef.current = null;
+      commitHistorySave(pending, keepalive);
+    },
+    [commitHistorySave]
+  );
+
+  // Restore saved intra-chapter scroll position once both chapter text and history are available.
+  useEffect(() => {
+    if (!id || !ncid || !chapterQuery.data) return;
+    if (historyQuery.isLoading) return;
+    const chapterKey = `${id}|${ncid}`;
+    if (restoredForKeyRef.current === chapterKey) return;
+
+    const albumId = `novel:${id}`;
+    const savedRecord = (historyQuery.data || []).find(
+      (h) => String(h.album_id) === albumId && String(h.photo_id) === String(ncid)
+    );
+    const savedRatio = Math.max(0, Math.min(1, Number(savedRecord?.scroll_ratio ?? 0) || 0));
+
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        if (savedRatio > 0.005 && maxScroll > 0) {
+          window.scrollTo({ top: Math.round(savedRatio * maxScroll), behavior: 'auto' });
+          scrollRatioRef.current = savedRatio;
+        } else {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+          scrollRatioRef.current = 0;
+        }
+        restoredForKeyRef.current = chapterKey;
+
+        const meta = latestMetaRef.current;
+        if (meta.ready && meta.id === id && meta.ncid === ncid) {
+          commitHistorySave({
+            album_id: albumId,
+            photo_id: String(ncid),
+            source: 'online',
+            title: meta.title,
+            chapter_title: meta.chapterTitle,
+            cover_url: meta.coverUrl,
+            page_index: meta.pageIndex,
+            total_pages: meta.totalPages,
+            scroll_ratio: scrollRatioRef.current,
+            updated_at: Date.now(),
+          });
+        }
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [id, ncid, chapterQuery.data, historyQuery.isLoading, historyQuery.data, commitHistorySave]);
+
+  useEffect(() => {
+    const chap = chapterQuery.data;
+    const detail = detailQuery.data;
+    const ready = Boolean(id && ncid && chap && !detailQuery.isLoading);
+    const pageIndex = currentIdx >= 0 ? currentIdx : 0;
+    const totalPages = chapters.length;
+    const title = detail?.name || '';
+    const chapterTitle = chap?.title || chap?.name || (currentIdx >= 0 ? chapters[currentIdx]?.title || '' : '');
+    const coverUrl = detail?.cover_url || '';
+    latestMetaRef.current = {
+      id,
+      ncid,
+      pageIndex,
+      totalPages,
+      title,
+      chapterTitle,
+      coverUrl,
+      ready,
+    };
+
+    if (!ready) return;
+    // Wait for scroll restoration so initial scrollY=0 never overwrites saved scroll_ratio.
+    if (restoredForKeyRef.current !== `${id}|${ncid}`) return;
+
+    commitHistorySave({
+      album_id: `novel:${id}`,
+      photo_id: String(ncid),
+      source: 'online',
+      title,
+      chapter_title: chapterTitle,
+      cover_url: coverUrl,
+      page_index: pageIndex,
+      total_pages: totalPages,
+      scroll_ratio: scrollRatioRef.current,
+      updated_at: Date.now(),
+    });
+  }, [id, ncid, chapterQuery.data, detailQuery.isLoading, detailQuery.data, chapters, currentIdx, commitHistorySave]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const meta = latestMetaRef.current;
+      const chapterKey = `${meta.id}|${meta.ncid}`;
+      if (restoredForKeyRef.current !== chapterKey) return;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, window.scrollY / maxScroll)) : 0;
+      const delta = Math.abs(ratio - scrollRatioRef.current);
+      const atEdge = ratio === 0 || ratio === 1;
+      if (!atEdge && delta < 0.002) return;
+      scrollRatioRef.current = ratio;
+      if (!meta.ready) return;
+
+      pendingHistoryRef.current = {
+        album_id: `novel:${meta.id}`,
+        photo_id: String(meta.ncid),
+        source: 'online',
+        title: meta.title,
+        chapter_title: meta.chapterTitle,
+        cover_url: meta.coverUrl,
+        page_index: meta.pageIndex,
+        total_pages: meta.totalPages,
+        scroll_ratio: ratio,
+        updated_at: Date.now(),
+      };
+
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        flushPendingHistory(false);
+      }, 800);
+    };
+
+    const onPageHide = () => flushPendingHistory(true);
+    const onVisibilityChange = () => {
+      if (document.hidden) flushPendingHistory(true);
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushPendingHistory(true);
+    };
+  }, [flushPendingHistory]);
 
   const palette = THEME_STYLES[backdrop];
   const chapter = chapterQuery.data;

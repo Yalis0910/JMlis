@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -67,6 +67,17 @@ export function NovelDetailPage() {
     queryFn: () => api.listAlbumShelves(localShelfKey),
     enabled: Boolean(id),
   });
+
+  const { data: history = [] } = useQuery({
+    queryKey: ['history'],
+    queryFn: api.listHistory,
+    enabled: Boolean(id),
+  });
+
+  const historyRecord = useMemo(
+    () => history.find((h) => String(h.album_id) === localShelfKey),
+    [history, localShelfKey]
+  );
 
   const { data: novelFavFolders } = useQuery({
     queryKey: ['novelFavorites', 1, '', 'mr', userStatus?.username || ''],
@@ -170,6 +181,12 @@ export function NovelDetailPage() {
 
   const orderedChapters = reverseChapters ? [...novel.chapters].reverse() : novel.chapters;
   const firstChapter = novel.chapters[0];
+  const resumeChapterIdx = useMemo(() => {
+    if (!historyRecord?.photo_id) return -1;
+    return novel.chapters.findIndex((c) => String(c.ncid) === String(historyRecord.photo_id));
+  }, [historyRecord?.photo_id, novel.chapters]);
+  const resumeChapter = resumeChapterIdx >= 0 ? novel.chapters[resumeChapterIdx] : null;
+  const primaryChapter = resumeChapter || firstChapter;
   const activeComments = commentsQuery.data
     ? commentsQuery.data.comments
     : commentPage === 1
@@ -250,15 +267,17 @@ export function NovelDetailPage() {
           )}
 
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            {firstChapter && (
+            {primaryChapter && (
               <button
                 type="button"
-                onClick={() => navigate(`/novel/${novel.id}/chapter/${firstChapter.ncid}`)}
+                onClick={() => navigate(`/novel/${novel.id}/chapter/${primaryChapter.ncid}`)}
                 className="min-h-[42px] px-5 py-2 rounded-full inline-flex items-center gap-2 text-[14px] font-semibold text-white cursor-pointer liquid-tactile"
                 style={{ backgroundColor: 'var(--liquid-scene)' }}
               >
                 <BookOpen className="w-4 h-4" />
-                {t('novel.startReading')}
+                {resumeChapter
+                  ? t('novel.continueReadingChapter', { chapter: resumeChapterIdx + 1 })
+                  : t('novel.startReading')}
               </button>
             )}
 
@@ -349,30 +368,53 @@ export function NovelDetailPage() {
         </div>
 
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {orderedChapters.map((ch) => (
-            <button
-              key={ch.ncid}
-              type="button"
-              onClick={() => navigate(`/novel/${novel.id}/chapter/${ch.ncid}`)}
-              className="liquid-solid-card p-3.5 text-left flex items-center justify-between gap-2 cursor-pointer liquid-card-hover"
-            >
-              <span className="text-[13.5px] font-medium truncate">
-                {td(ch.title)}
-              </span>
-              <span className="flex items-center gap-1.5 shrink-0">
-                {ch.is_need_login && (
-                  <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10">
-                    {t('novel.needLoginHint')}
-                  </span>
-                )}
-                {ch.is_need_buy_nc && !ch.purchased && (
-                  <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300">
-                    {t('novel.needCoinHint')}
-                  </span>
-                )}
-              </span>
-            </button>
-          ))}
+          {orderedChapters.map((ch) => {
+            const isCurrent = Boolean(resumeChapter && String(resumeChapter.ncid) === String(ch.ncid));
+            return (
+              <button
+                key={ch.ncid}
+                type="button"
+                onClick={() => navigate(`/novel/${novel.id}/chapter/${ch.ncid}`)}
+                className="liquid-solid-card p-3.5 text-left flex items-center justify-between gap-2 cursor-pointer liquid-card-hover"
+                style={
+                  isCurrent
+                    ? {
+                        backgroundColor: 'var(--liquid-focus-soft)',
+                        borderColor: 'var(--liquid-accent)',
+                      }
+                    : undefined
+                }
+              >
+                <span
+                  className="text-[13.5px] font-medium truncate"
+                  style={isCurrent ? { color: 'var(--liquid-accent)', fontWeight: 600 } : undefined}
+                >
+                  {isCurrent ? '▶ ' : ''}
+                  {td(ch.title)}
+                </span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {isCurrent && (
+                    <span
+                      className="text-[10.5px] px-2 py-0.5 rounded-full font-semibold"
+                      style={{ backgroundColor: 'var(--liquid-accent)', color: '#fff' }}
+                    >
+                      {t('novel.lastRead')}
+                    </span>
+                  )}
+                  {ch.is_need_login && (
+                    <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10">
+                      {t('novel.needLoginHint')}
+                    </span>
+                  )}
+                  {ch.is_need_buy_nc && !ch.purchased && (
+                    <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                      {t('novel.needCoinHint')}
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 

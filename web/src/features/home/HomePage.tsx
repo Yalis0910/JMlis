@@ -13,7 +13,7 @@ import { extractHotTags } from '../../utils/categories';
 import { buildCanonicalVariants, filterBlockedAlbums } from '../../utils/filter';
 import { applyCachedTagsToAlbums, useAlbumTagEnrichment } from '../../hooks/useBlockedTagEnrichment';
 import { lookupComicById } from '../../utils/albumJump';
-import { resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
+import { getNovelIdFromHistory, isNovelHistoryItem, resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
 
 import { cleanSectionTitle } from './SectionListPage';
 
@@ -373,6 +373,10 @@ export function HomePage() {
                       navigate(latestResumeNav.path);
                       return;
                     }
+                    if (latestResumeNav.resumePath) {
+                      navigate(latestResumeNav.resumePath);
+                      return;
+                    }
                     navigate(
                       `/read/${latestResumeNav.resumeSource}/${latestResume.album_id}/${latestResumeNav.resumePhotoId}?page=${latestResume.page_index}`
                     );
@@ -380,7 +384,11 @@ export function HomePage() {
                   className="min-h-[46px] px-5 py-2.5 rounded-full inline-flex items-center gap-2 text-[13.5px] font-semibold text-white cursor-pointer liquid-focus-ring"
                 >
                   <BookOpen className="w-4 h-4 text-[#C7E4E5]" />
-                  <span>{t('home.resumePage', { page: latestResume.page_index + 1 })}</span>
+                  <span>
+                    {isNovelHistoryItem(latestResume)
+                      ? t('home.resumeChapter', { chapter: latestResume.page_index + 1 })
+                      : t('home.resumePage', { page: latestResume.page_index + 1 })}
+                  </span>
                 </button>
               </LiquidGlass>
             )}
@@ -432,6 +440,10 @@ export function HomePage() {
                   navigate(nav.path);
                 }
               };
+              const isNovel = isNovelHistoryItem(item);
+              const fallbackTitle = isNovel
+                ? `${t('novel.localBadge')} #${getNovelIdFromHistory(item)}`
+                : `JM${item.album_id}`;
               return (
                 <div
                   key={item.album_id}
@@ -450,7 +462,7 @@ export function HomePage() {
                     <CoverImage
                       src={coverSrc}
                       alt={item.title}
-                      fallbackTitle={item.title || `JM${item.album_id}`}
+                      fallbackTitle={item.title || fallbackTitle}
                       className="group-hover:scale-[1.04] transition-transform duration-300"
                     />
                     <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/40">
@@ -462,20 +474,29 @@ export function HomePage() {
                   </div>
                   <div className="px-1 pb-0.5 space-y-1">
                     <div className="text-[13px] font-semibold line-clamp-1">
-                      {item.title ? td(item.title) : `JM${item.album_id}`}
+                      {item.title ? td(item.title) : fallbackTitle}
                     </div>
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-[11px] tabular-nums truncate" style={{ color: 'var(--liquid-muted)' }}>
-                        {t('home.historyPageProgress', {
-                          page: item.page_index + 1,
-                          total: item.total_pages || '?',
-                        })}
+                        {isNovel
+                          ? t('home.historyChapterProgress', {
+                              chapter: item.page_index + 1,
+                              total: item.total_pages || '?',
+                            })
+                          : t('home.historyPageProgress', {
+                              page: item.page_index + 1,
+                              total: item.total_pages || '?',
+                            })}
                       </span>
                       {nav.showResumeButton && nav.kind === 'detail' && (
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (nav.resumePath) {
+                              navigate(nav.resumePath);
+                              return;
+                            }
                             navigate(
                               `/read/${nav.resumeSource}/${item.album_id}/${nav.resumePhotoId}?page=${item.page_index}`
                             );

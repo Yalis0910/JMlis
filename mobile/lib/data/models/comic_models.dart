@@ -847,6 +847,7 @@ class HistoryRecord {
   final String coverUrl;
   final int pageIndex;
   final int totalPages;
+  final double scrollRatio;
   final int updatedAt;
   final bool deleted;
   final bool? fromJmlis;
@@ -861,6 +862,7 @@ class HistoryRecord {
     this.coverUrl = '',
     required this.pageIndex,
     required this.totalPages,
+    this.scrollRatio = 0.0,
     required this.updatedAt,
     this.deleted = false,
     this.fromJmlis,
@@ -876,6 +878,7 @@ class HistoryRecord {
         'cover_url': sanitizePersistCoverUrl(coverUrl),
         'page_index': pageIndex,
         'total_pages': totalPages,
+        'scroll_ratio': scrollRatio.isFinite ? scrollRatio.clamp(0.0, 1.0) : 0.0,
         'updated_at': updatedAt,
         'deleted': deleted,
         if (fromJmlis != null) 'from_jmlis': fromJmlis,
@@ -891,6 +894,10 @@ class HistoryRecord {
         coverUrl: '${json['cover_url'] ?? ''}',
         pageIndex: parseJsonInt(json['page_index']),
         totalPages: parseJsonInt(json['total_pages']),
+        scrollRatio: () {
+          final v = parseJsonDouble(json['scroll_ratio']);
+          return v.isFinite ? v.clamp(0.0, 1.0).toDouble() : 0.0;
+        }(),
         updatedAt: parseJsonInt(json['updated_at']),
         deleted: json['deleted'] == true || parseJsonInt(json['deleted']) == 1,
         fromJmlis: json['from_jmlis'] is bool ? json['from_jmlis'] as bool : null,
@@ -1535,17 +1542,25 @@ class HistoryNavDecision {
   final bool openReaderDirectly;
   final bool showResumeButton;
   final bool isPdf;
+  final bool isNovel;
   final String readerSource;
 
   const HistoryNavDecision({
     required this.openReaderDirectly,
     required this.showResumeButton,
     this.isPdf = false,
+    this.isNovel = false,
     required this.readerSource,
   });
 }
 
+bool isNovelHistoryId(String albumId) => albumId.startsWith('novel:');
+
+String novelIdFromHistoryId(String albumId) =>
+    albumId.startsWith('novel:') ? albumId.substring('novel:'.length) : albumId;
+
 /// 判定阅读历史条目的跳转行为：
+/// 轻小说（`novel:<id>`）进入小说详情页并显示「续读」按钮直达上次章节；
 /// 仅在线漫画或 JMLis 下载（已验证 JM 来源）的本地/离线漫画进入详情页并显示「续读」按钮；
 /// 外部导入的非 JM 漫画直接进入阅读器（或 PDF 提示）并隐藏「续读」按钮。
 HistoryNavDecision resolveHistoryNavigation(
@@ -1553,6 +1568,14 @@ HistoryNavDecision resolveHistoryNavigation(
   List<OfflineAlbumGroup> offlineAlbums = const [],
   List<LocalLibraryItem> lanLibrary = const [],
 }) {
+  if (isNovelHistoryId(h.albumId)) {
+    return HistoryNavDecision(
+      openReaderDirectly: false,
+      showResumeButton: h.photoId.isNotEmpty,
+      isNovel: true,
+      readerSource: 'online',
+    );
+  }
   final isNumericId = RegExp(r'^\d+$').hasMatch(h.albumId);
   if (h.source == 'offline') {
     OfflineAlbumGroup? group;

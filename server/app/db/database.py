@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS reading_history (
     cover_url TEXT NOT NULL DEFAULT '',
     page_index INTEGER NOT NULL DEFAULT 0,
     total_pages INTEGER NOT NULL DEFAULT 0,
+    scroll_ratio REAL NOT NULL DEFAULT 0.0,
     updated_at INTEGER NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0
 );
@@ -155,6 +156,10 @@ class Database:
             if "source" not in cols:
                 await db.execute(
                     "ALTER TABLE reading_history ADD COLUMN source TEXT NOT NULL DEFAULT 'online'"
+                )
+            if "scroll_ratio" not in cols:
+                await db.execute(
+                    "ALTER TABLE reading_history ADD COLUMN scroll_ratio REAL NOT NULL DEFAULT 0.0"
                 )
             cur_tr = await db.execute("PRAGMA table_info(tracked_comics)")
             tr_cols = {row[1] for row in await cur_tr.fetchall()}

@@ -710,8 +710,9 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
   List<Widget> _buildChaptersSlivers(
     BuildContext context,
     NovelDetailModel d,
-    List<NovelChapterMetaModel> chapters,
-  ) {
+    List<NovelChapterMetaModel> chapters, {
+    String? resumeChapterId,
+  }) {
     final i18n = ref.watch(appI18nProvider);
     const previewLimit = 20;
     final hasMore = chapters.length > previewLimit;
@@ -801,9 +802,10 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
               final ch = chapters[idx];
               final isFirst = idx == 0;
               final isLast = idx == visibleCount - 1;
+              final isCurrent = resumeChapterId != null && ch.ncid == resumeChapterId;
               return Container(
                 decoration: BoxDecoration(
-                  color: LiquidTokens.solid(ctx),
+                  color: isCurrent ? LiquidTokens.accentSoft(ctx) : LiquidTokens.solid(ctx),
                   borderRadius: BorderRadius.vertical(
                     top: isFirst ? const Radius.circular(LiquidTokens.radiusCard) : Radius.zero,
                     bottom: isLast ? const Radius.circular(LiquidTokens.radiusCard) : Radius.zero,
@@ -821,8 +823,8 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontWeight: FontWeight.w500,
-                      color: LiquidTokens.ink(ctx),
+                      fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w500,
+                      color: isCurrent ? LiquidTokens.accentStrong(ctx) : LiquidTokens.ink(ctx),
                     ),
                   ),
                   subtitle: ch.createdAt.isNotEmpty
@@ -831,7 +833,30 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                           style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
                         )
                       : null,
-                  trailing: const CupertinoListTileChevron(),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isCurrent) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.accentStrong(ctx),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            i18n.s.novelLastRead,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: CupertinoColors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      const CupertinoListTileChevron(),
+                    ],
+                  ),
                   onTap: () => _openReader(d, ch.ncid),
                 ),
               );
@@ -957,7 +982,20 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
     final showCovers = ref.watch(hybridControllerProvider.select((s) => s.settings.showCovers));
+    final history = ref.watch(hybridControllerProvider.select((s) => s.history));
+    HistoryRecord? historyMatch;
+    for (final h in history) {
+      if (h.albumId == _localShelfKey) {
+        historyMatch = h;
+        break;
+      }
+    }
     final d = _detail;
+    final matchedPhotoId = historyMatch?.photoId ?? '';
+    final resumeChapterIdx = (d != null && matchedPhotoId.isNotEmpty)
+        ? d.chapters.indexWhere((c) => c.ncid == matchedPhotoId)
+        : -1;
+    final resumeChapter = (d != null && resumeChapterIdx >= 0) ? d.chapters[resumeChapterIdx] : null;
     final bottomInset = MediaQuery.of(context).padding.bottom;
     final orderedChapters = d == null
         ? const <NovelChapterMetaModel>[]
@@ -1022,7 +1060,12 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                         if (_activeTab == _NovelDetailTab.intro)
                           ..._buildIntroSlivers(context, d)
                         else if (_activeTab == _NovelDetailTab.chapters)
-                          ..._buildChaptersSlivers(context, d, orderedChapters)
+                          ..._buildChaptersSlivers(
+                            context,
+                            d,
+                            orderedChapters,
+                            resumeChapterId: resumeChapter?.ncid,
+                          )
                         else
                           ..._buildCommentsSlivers(context, d),
                         SliverToBoxAdapter(child: SizedBox(height: bottomInset + 108)),
@@ -1042,7 +1085,9 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                           children: [
                             Expanded(
                               child: LiquidSpringControl(
-                                onTap: d.chapters.isEmpty ? null : () => _openReader(d, d.chapters.first.ncid),
+                                onTap: d.chapters.isEmpty
+                                    ? null
+                                    : () => _openReader(d, resumeChapter?.ncid ?? d.chapters.first.ncid),
                                 child: Opacity(
                                   opacity: d.chapters.isEmpty ? 0.5 : 1.0,
                                   child: Container(
@@ -1061,7 +1106,12 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                                         const SizedBox(width: 5),
                                         Flexible(
                                           child: Text(
-                                            i18n.s.startReading,
+                                            resumeChapter != null
+                                                ? i18n.fmt(
+                                                    i18n.s.novelContinueReadingChapterTpl,
+                                                    {'chapter': resumeChapterIdx + 1},
+                                                  )
+                                                : i18n.s.startReading,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
