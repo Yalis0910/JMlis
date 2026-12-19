@@ -380,7 +380,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       CupertinoPageRoute(
                                         builder: (_) => ExploreScreen(
                                           initialQuery: tag,
-                                          initialSearchType: 'tag',
+                                          initialSearchType: 'all',
                                         ),
                                       ),
                                     ),

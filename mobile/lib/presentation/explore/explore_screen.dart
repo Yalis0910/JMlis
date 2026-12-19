@@ -67,7 +67,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadCategoriesMeta();
       if (_query.isNotEmpty) {
-        _doSearch(_query);
+        _doSearch(_query, bypassDirectJump: true);
       } else {
         _loadActiveTab();
       }
@@ -291,7 +291,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       onRequestLogin: () => showAccountLoginSheet(context, ref),
       onSelectTag: (tag) {
         setState(() {
-          _searchType = 'tag';
+          _searchType = 'all';
           _searchCtrl.text = tag;
         });
         _doSearch(tag, bypassDirectJump: true);
@@ -708,7 +708,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               compact: true,
                               onTap: () {
                                 setState(() {
-                                  _searchType = 'tag';
+                                  _searchType = 'all';
                                   _searchCtrl.text = tag;
                                 });
                                 _doSearch(tag, bypassDirectJump: true);

@@ -618,30 +618,73 @@ def _fetch_via_postman_no_redirect(
     raise ValueError("媒体资源重定向次数过多")
 
 
+def _build_asset_candidate_urls(normalized_url: str) -> list:
+    candidates = []
+    parsed = urlsplit(normalized_url)
+    pinned = [
+        str(d).strip().split("/")[0]
+        for d in (config_manager.get_settings().pinned_image_domains or [])
+        if str(d).strip()
+    ]
+    can_rewrite = parsed.scheme and parsed.netloc and (parsed.path or "").startswith("/media/")
+    if can_rewrite:
+        for clean_dom in pinned:
+            alt_url = urlunsplit((parsed.scheme, clean_dom, parsed.path, parsed.query, parsed.fragment))
+            if alt_url not in candidates:
+                candidates.append(alt_url)
+    if normalized_url not in candidates:
+        candidates.append(normalized_url)
+    if can_rewrite:
+        for dom in JmModuleConfig.DOMAIN_IMAGE_LIST or []:
+            clean_dom = str(dom).strip().split("/")[0]
+            if not clean_dom or clean_dom == parsed.netloc:
+                continue
+            alt_url = urlunsplit((parsed.scheme, clean_dom, parsed.path, parsed.query, parsed.fragment))
+            if alt_url not in candidates:
+                candidates.append(alt_url)
+            if len(candidates) >= 3:
+                break
+    return candidates
+
+
 def _fetch_asset_uncached_sync(url: str) -> Tuple[bytes, str]:
     client = jm_adapter.get_client(prefer_auth=False)
     current_url = _normalize_and_validate_asset_url(url)
+    candidates = _build_asset_candidate_urls(current_url)
 
-    if hasattr(client, "postman") and hasattr(client.postman, "get"):
-        content = _fetch_via_postman_no_redirect(
-            client,
-            current_url,
-            headers=JmModuleConfig.new_html_headers(),
-            allow_unresolved_dns=False,
-        )
-        return content, detect_image_mime(content, fallback="image/jpeg")
+    last_exc: Optional[Exception] = None
+    for candidate_url in candidates:
+        try:
+            validated_candidate = _normalize_and_validate_asset_url(candidate_url)
+            if hasattr(client, "postman") and hasattr(client.postman, "get"):
+                content = _fetch_via_postman_no_redirect(
+                    client,
+                    validated_candidate,
+                    headers=JmModuleConfig.new_html_headers(),
+                    allow_unresolved_dns=False,
+                )
+                return content, detect_image_mime(content, fallback="image/jpeg")
 
-    resp = client.get_jm_image(current_url)
-    resp.require_success()
-    content = resp.content or b""
-    if not content:
-        raise ValueError("资源响应数据为空")
-    if len(content) > _MAX_ASSET_BYTES:
-        raise ValueError("媒体资源体积超出限制")
-    content_type = detect_image_mime(content, fallback="")
-    if not content_type:
-        raise ValueError("目标资源不是受支持的图片格式")
-    return content, content_type
+            resp = client.get_jm_image(validated_candidate)
+            resp.require_success()
+            content = resp.content or b""
+            if not content:
+                raise ValueError("资源响应数据为空")
+            if len(content) > _MAX_ASSET_BYTES:
+                raise ValueError("媒体资源体积超出限制")
+            content_type = detect_image_mime(content, fallback="")
+            if not content_type:
+                raise ValueError("目标资源不是受支持的图片格式")
+            return content, content_type
+        except ValueError as exc:
+            msg = str(exc)
+            if any(k in msg for k in ("拒绝访问", "私网", "保留 IP", "本地", "不支持", "重定向")):
+                raise
+            last_exc = exc
+        except Exception as exc:
+            last_exc = exc
+
+    raise last_exc or RuntimeError(f"媒体资源拉取失败: url={url}")
 
 
 async def fetch_asset_async(url: str) -> Tuple[bytes, str, str]:

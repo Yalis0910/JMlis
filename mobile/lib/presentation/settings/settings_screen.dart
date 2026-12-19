@@ -34,6 +34,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _testingProxy = false;
   bool _probingDomains = false;
   bool _checkingIn = false;
+  bool _hasCustomDomainState = false;
   ({List<String> api, List<String> image})? _domainSnapshot;
   ({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})? _domainProbe;
   String _tab = 'account';
@@ -42,8 +43,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   BlockRuleScope? _blockFilterScope;
 
   Future<void> _refreshDirectDomains() async {
-    final snap = await ref.read(hybridControllerProvider.notifier).directSource.getDomainSnapshot();
-    if (mounted) setState(() => _domainSnapshot = snap);
+    final direct = ref.read(hybridControllerProvider.notifier).directSource;
+    final snap = await direct.getDomainSnapshot();
+    final status = await direct.getDomainStatus();
+    if (mounted) {
+      setState(() {
+        _domainSnapshot = snap;
+        _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+            status.pinnedImage.isNotEmpty ||
+            status.demotedApi.isNotEmpty ||
+            status.demotedImage.isNotEmpty;
+      });
+    }
   }
 
   @override
@@ -2376,10 +2387,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           final direct = ctrl.directSource;
                           final res = await direct.probeDomains();
                           final snap = await direct.getDomainSnapshot();
+                          final status = await direct.getDomainStatus();
                           if (mounted) {
                             setState(() {
                               _domainProbe = res;
                               _domainSnapshot = snap;
+                              _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                  status.pinnedImage.isNotEmpty ||
+                                  status.demotedApi.isNotEmpty ||
+                                  status.demotedImage.isNotEmpty;
                             });
                           }
                         } finally {
@@ -2391,17 +2407,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               CupertinoListTile(
                 title: Text(
                   i18n.s.resetDirectDomainsBtn,
-                  style: TextStyle(color: LiquidTokens.muted(context)),
+                  style: TextStyle(
+                    color: _hasCustomDomainState
+                        ? LiquidTokens.accentStrong(context)
+                        : LiquidTokens.muted(context),
+                  ),
                 ),
-                onTap: () async {
-                  final snap = await ctrl.directSource.resetPinnedDomains();
-                  if (mounted) {
-                    setState(() {
-                      _domainSnapshot = snap;
-                      _domainProbe = null;
-                    });
-                  }
-                },
+                onTap: _probingDomains
+                    ? null
+                    : () async {
+                        setState(() => _probingDomains = true);
+                        try {
+                          final direct = ctrl.directSource;
+                          await direct.resetPinnedDomains();
+                          final res = await direct.probeDomains();
+                          final snap = await direct.getDomainSnapshot();
+                          final status = await direct.getDomainStatus();
+                          if (mounted) {
+                            setState(() {
+                              _domainSnapshot = snap;
+                              _domainProbe = res;
+                              _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                  status.pinnedImage.isNotEmpty ||
+                                  status.demotedApi.isNotEmpty ||
+                                  status.demotedImage.isNotEmpty;
+                            });
+                          }
+                        } finally {
+                          if (mounted) setState(() => _probingDomains = false);
+                        }
+                      },
               ),
               if (_domainProbe != null) ...[
                 Container(height: 0.7, color: LiquidTokens.separator(context)),
@@ -2448,7 +2483,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                     kind: group.kind,
                                     order: order,
                                   );
-                                  if (mounted) setState(() => _domainSnapshot = snap);
+                                  final status = await ctrl.directSource.getDomainStatus();
+                                  if (mounted) {
+                                    setState(() {
+                                      _domainSnapshot = snap;
+                                      _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                          status.pinnedImage.isNotEmpty ||
+                                          status.demotedApi.isNotEmpty ||
+                                          status.demotedImage.isNotEmpty;
+                                    });
+                                  }
                                 },
                                 child: Text(
                                   i18n.s.pinFastestNodes,
@@ -2530,7 +2574,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                         kind: group.kind,
                                         domain: r.domain,
                                       );
-                                      if (mounted) setState(() => _domainSnapshot = snap);
+                                      final status = await ctrl.directSource.getDomainStatus();
+                                      if (mounted) {
+                                        setState(() {
+                                          _domainSnapshot = snap;
+                                          _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                              status.pinnedImage.isNotEmpty ||
+                                              status.demotedApi.isNotEmpty ||
+                                              status.demotedImage.isNotEmpty;
+                                        });
+                                      }
                                     },
                                     child: Text(
                                       i18n.s.pinNode,

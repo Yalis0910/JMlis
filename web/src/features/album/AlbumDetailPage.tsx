@@ -476,7 +476,7 @@ export function AlbumDetailPage() {
                     <button
                       key={`author-${a}`}
                       type="button"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(a)}&type=author`)}
+                      onClick={() => navigate(`/search?q=${encodeURIComponent(a)}`)}
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'rgba(199, 228, 229, 0.22)', color: '#E4EFEB' }}
                     >
@@ -487,7 +487,7 @@ export function AlbumDetailPage() {
                     <button
                       key={`work-${w}`}
                       type="button"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(w)}&type=work`)}
+                      onClick={() => navigate(`/search?q=${encodeURIComponent(w)}`)}
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'rgba(147, 197, 253, 0.20)', color: '#E0F2FE' }}
                     >
@@ -498,7 +498,7 @@ export function AlbumDetailPage() {
                     <button
                       key={`actor-${act}`}
                       type="button"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(act)}&type=actor`)}
+                      onClick={() => navigate(`/search?q=${encodeURIComponent(act)}`)}
                       className="min-h-[32px] px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer liquid-tactile"
                       style={{ backgroundColor: 'rgba(244, 162, 166, 0.20)', color: '#FCE7F3' }}
                     >
@@ -514,7 +514,7 @@ export function AlbumDetailPage() {
                         key={`tag-${tag}`}
                         type="button"
                         title={t('tags.detailManageHint')}
-                        onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
+                        onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}`)}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           triggerCollectTag(tag);

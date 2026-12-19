@@ -88,11 +88,11 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
 
   if (!open) return null;
 
-  const go = async (keyword: string, type = 'all') => {
+  const go = async (keyword: string, type = 'all', bypassIdLookup = false) => {
     const clean = keyword.trim();
     if (!clean || lookingUp) return;
     addRecentSearch(clean);
-    if (type === 'all') {
+    if (type === 'all' && !bypassIdLookup) {
       setLookingUp(true);
       try {
         const res = await lookupComicById(clean, queryClient);
@@ -203,7 +203,7 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
                   <button
                     key={tag}
                     type="button"
-                    onClick={() => go(tag, 'tag')}
+                    onClick={() => go(tag, 'all', true)}
                     className="min-h-[32px] px-3 py-1 rounded-full text-[12.5px] font-medium cursor-pointer liquid-tactile"
                     style={{
                       backgroundColor: 'var(--liquid-focus-soft)',
@@ -226,7 +226,7 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
                     <button
                       key={`hot-${tag}`}
                       type="button"
-                      onClick={() => go(tag, 'tag')}
+                      onClick={() => go(tag, 'all', true)}
                       className="min-h-[30px] px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer liquid-tactile"
                       style={{
                         backgroundColor: 'var(--liquid-solid)',
