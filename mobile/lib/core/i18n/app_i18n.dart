@@ -450,6 +450,10 @@ class AppStrings {
   final String recentHistoryCountTpl;
   final String historyLocalPrefix;
   final String historyProgressTpl;
+  final String chapterShortTpl;
+  final String historyChapterProgressTpl;
+  final String novelContinueReadingChapterTpl;
+  final String novelLastRead;
   final String updateCheckDone;
   final String updateCheckFoundTpl;
   final String updateCheckNoneTpl;
@@ -1172,6 +1176,10 @@ class AppStrings {
     required this.recentHistoryCountTpl,
     required this.historyLocalPrefix,
     required this.historyProgressTpl,
+    required this.chapterShortTpl,
+    required this.historyChapterProgressTpl,
+    required this.novelContinueReadingChapterTpl,
+    required this.novelLastRead,
     required this.updateCheckDone,
     required this.updateCheckFoundTpl,
     required this.updateCheckNoneTpl,
@@ -1890,6 +1898,10 @@ const AppStrings _zhHans = AppStrings(
   recentHistoryCountTpl: '最近阅读 {count} 条',
   historyLocalPrefix: '本地 · ',
   historyProgressTpl: '{prefix}读至第 {page} / {total} 页',
+  chapterShortTpl: '第 {chapter} 章',
+  historyChapterProgressTpl: '读至第 {chapter} / {total} 章',
+  novelContinueReadingChapterTpl: '继续阅读 (第{chapter}章)',
+  novelLastRead: '上次读到',
   updateCheckDone: '更新检查完成',
   updateCheckFoundTpl: '已检查 {checked} 部漫画，发现 {updates} 部有新章节！',
   updateCheckNoneTpl: '已检查 {checked} 部漫画，暂无新章节。',
@@ -2607,6 +2619,10 @@ const AppStrings _zhHant = AppStrings(
   recentHistoryCountTpl: '最近閱讀 {count} 條',
   historyLocalPrefix: '本機 · ',
   historyProgressTpl: '{prefix}讀至第 {page} / {total} 頁',
+  chapterShortTpl: '第 {chapter} 章',
+  historyChapterProgressTpl: '讀至第 {chapter} / {total} 章',
+  novelContinueReadingChapterTpl: '繼續閱讀 (第{chapter}章)',
+  novelLastRead: '上次讀到',
   updateCheckDone: '更新檢查完成',
   updateCheckFoundTpl: '已檢查 {checked} 部漫畫，發現 {updates} 部有新章節！',
   updateCheckNoneTpl: '已檢查 {checked} 部漫畫，暫無新章節。',
@@ -3324,6 +3340,10 @@ const AppStrings _en = AppStrings(
   recentHistoryCountTpl: '{count} recent entries',
   historyLocalPrefix: 'Local · ',
   historyProgressTpl: '{prefix}Page {page} / {total}',
+  chapterShortTpl: 'Ch.{chapter}',
+  historyChapterProgressTpl: 'Ch.{chapter} / {total}',
+  novelContinueReadingChapterTpl: 'Resume (Ch.{chapter})',
+  novelLastRead: 'Last read',
   updateCheckDone: 'Update Check Complete',
   updateCheckFoundTpl: 'Checked {checked} titles: {updates} have new chapters!',
   updateCheckNoneTpl: 'Checked {checked} titles: no new chapters.',

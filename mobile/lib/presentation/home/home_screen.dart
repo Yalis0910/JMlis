@@ -9,6 +9,8 @@ import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../explore/explore_screen.dart';
+import '../novel/novel_detail_screen.dart';
+import '../novel/novel_reader_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
@@ -447,13 +449,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               ? ((h.pageIndex + 1) / h.totalPages).clamp(0.0, 1.0)
                               : 0.0;
                           final nav = resolveHistoryNavigation(h, offlineAlbums: offlineAlbums);
+                          final isNovel = nav.isNovel;
+                          final novelId = isNovel ? novelIdFromHistoryId(h.albumId) : '';
+                          final fallbackTitle = isNovel
+                              ? '${i18n.s.novelLocalBadge} #$novelId'
+                              : 'JM${h.albumId}';
                           return LiquidSpringControl(
                             onTap: () {
-                              if (nav.isPdf) {
+                              if (isNovel) {
+                                Navigator.of(context, rootNavigator: true).push(
+                                  CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
+                                );
+                              } else if (nav.isPdf) {
                                 showCupertinoDialog<void>(
                                   context: context,
                                   builder: (dCtx) => CupertinoAlertDialog(
-                                    title: Text(h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title)),
+                                    title: Text(h.title.isEmpty ? fallbackTitle : i18n.td(h.title)),
                                     content: Text(i18n.s.localPdfAlertMsg),
                                     actions: [
                                       CupertinoDialogAction(
@@ -516,7 +527,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     ),
                                     const SizedBox(height: 7),
                                     Text(
-                                      h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title),
+                                      h.title.isEmpty ? fallbackTitle : i18n.td(h.title),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
@@ -526,7 +537,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            i18n.fmt(i18n.s.pageShortTpl, {'page': h.pageIndex + 1}),
+                                            isNovel
+                                                ? i18n.fmt(i18n.s.chapterShortTpl, {'chapter': h.pageIndex + 1})
+                                                : i18n.fmt(i18n.s.pageShortTpl, {'page': h.pageIndex + 1}),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
@@ -535,15 +548,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         if (nav.showResumeButton)
                                           GestureDetector(
                                             behavior: HitTestBehavior.opaque,
-                                            onTap: () => openReaderScreen(
-                                              context,
-                                              albumId: h.albumId,
-                                              photoId: h.photoId,
-                                              title: h.title,
-                                              source: nav.readerSource,
-                                              coverUrl: h.coverUrl,
-                                              initialPage: h.pageIndex,
-                                            ),
+                                            onTap: () {
+                                              if (isNovel) {
+                                                Navigator.of(context, rootNavigator: true).push(
+                                                  CupertinoPageRoute(
+                                                    builder: (_) => NovelReaderScreen(
+                                                      novelId: novelId,
+                                                      chapterId: h.photoId,
+                                                      novelTitle: h.title,
+                                                      coverUrl: h.coverUrl,
+                                                    ),
+                                                  ),
+                                                );
+                                              } else {
+                                                openReaderScreen(
+                                                  context,
+                                                  albumId: h.albumId,
+                                                  photoId: h.photoId,
+                                                  title: h.title,
+                                                  source: nav.readerSource,
+                                                  coverUrl: h.coverUrl,
+                                                  initialPage: h.pageIndex,
+                                                );
+                                              }
+                                            },
                                             child: Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                               decoration: BoxDecoration(

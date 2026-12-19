@@ -26,9 +26,21 @@ def sanitize_sync_cover_url(raw_url: Any) -> str:
     return f"{path}?{query}" if query else path
 
 
+def _clamp_scroll_ratio(raw: Any) -> float:
+    try:
+        val = float(raw or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if val != val:  # NaN guard
+        return 0.0
+    return max(0.0, min(1.0, val))
+
+
 def _sanitize_row_cover(row_dict: Dict[str, Any]) -> Dict[str, Any]:
     if "cover_url" in row_dict:
         row_dict["cover_url"] = sanitize_sync_cover_url(row_dict.get("cover_url"))
+    if "scroll_ratio" in row_dict:
+        row_dict["scroll_ratio"] = _clamp_scroll_ratio(row_dict.get("scroll_ratio"))
     return row_dict
 
 
@@ -55,7 +67,7 @@ class HistoryRepository:
             cursor = await conn.execute(
                 """
                 SELECT h.album_id, h.photo_id, h.source, h.title, h.chapter_title, h.cover_url,
-                       h.page_index, h.total_pages, h.updated_at, h.deleted,
+                       h.page_index, h.total_pages, h.scroll_ratio, h.updated_at, h.deleted,
                        l.from_jmlis AS lib_from_jmlis, l.format AS lib_format
                 FROM reading_history h
                 LEFT JOIN local_library l ON h.album_id = l.album_id
@@ -74,7 +86,7 @@ class HistoryRepository:
             cursor = await conn.execute(
                 """
                 SELECT h.album_id, h.photo_id, h.source, h.title, h.chapter_title, h.cover_url,
-                       h.page_index, h.total_pages, h.updated_at, h.deleted,
+                       h.page_index, h.total_pages, h.scroll_ratio, h.updated_at, h.deleted,
                        l.from_jmlis AS lib_from_jmlis, l.format AS lib_format
                 FROM reading_history h
                 LEFT JOIN local_library l ON h.album_id = l.album_id
@@ -112,8 +124,8 @@ class HistoryRepository:
                 """
                 INSERT INTO reading_history (
                     album_id, photo_id, source, title, chapter_title, cover_url,
-                    page_index, total_pages, updated_at, deleted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    page_index, total_pages, scroll_ratio, updated_at, deleted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(album_id) DO UPDATE SET
                     photo_id = excluded.photo_id,
                     source = excluded.source,
@@ -122,6 +134,7 @@ class HistoryRepository:
                     cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE reading_history.cover_url END,
                     page_index = excluded.page_index,
                     total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE reading_history.total_pages END,
+                    scroll_ratio = excluded.scroll_ratio,
                     updated_at = excluded.updated_at,
                     deleted = excluded.deleted
                 """,
@@ -134,6 +147,7 @@ class HistoryRepository:
                     sanitize_sync_cover_url(item.get("cover_url")),
                     int(item.get("page_index") or 0),
                     int(item.get("total_pages") or 0),
+                    _clamp_scroll_ratio(item.get("scroll_ratio")),
                     now_ms,
                     1 if item.get("deleted") else 0,
                 ),

@@ -62,6 +62,12 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   bool _loading = true;
   String? _error;
   int _reqSeq = 0;
+  bool _metaLoaded = false;
+  String _lastSavedHistoryKey = '';
+  double _scrollRatio = 0.0;
+  double? _pendingRestoreRatio;
+  bool _suppressScrollSave = false;
+  Timer? _scrollSaveTimer;
 
   bool _hudVisible = true;
   bool _hudMounted = true;
@@ -82,7 +88,18 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     _author = widget.author;
     _tags = widget.tags;
     _isFavorite = widget.initialIsFavorite;
+    _metaLoaded = widget.chapters.isNotEmpty;
     _useSimplified = ref.read(hybridControllerProvider).settings.convertRemoteToSimplified;
+
+    final albumKey = 'novel:${widget.novelId}';
+    for (final h in ref.read(hybridControllerProvider).history) {
+      if (h.albumId == albumKey && h.photoId == _chapterId && h.scrollRatio > 0.005) {
+        _pendingRestoreRatio = h.scrollRatio.clamp(0.0, 1.0).toDouble();
+        _scrollRatio = _pendingRestoreRatio!;
+        break;
+      }
+    }
+    _scrollCtrl.addListener(_onScrollChanged);
 
     // 按当前所需简/繁方向惰性加载对应词库，避免未切换到繁体时占用额外内存
     if (_useSimplified) {
@@ -100,8 +117,100 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     });
   }
 
+  void _onScrollChanged() {
+    if (_loading || _suppressScrollSave || _pendingRestoreRatio != null) return;
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final ratio = pos.maxScrollExtent > 0
+        ? (pos.pixels / pos.maxScrollExtent).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    final atEdge = ratio == 0.0 || ratio == 1.0;
+    if (!atEdge && (ratio - _scrollRatio).abs() < 0.002) return;
+    _scrollRatio = ratio;
+    _scrollSaveTimer?.cancel();
+    _scrollSaveTimer = Timer(const Duration(milliseconds: 800), () {
+      if (mounted) _saveReadingProgress();
+    });
+  }
+
+  void _scheduleScrollRestore({int attempt = 0}) {
+    final targetRatio = _pendingRestoreRatio;
+    if (targetRatio == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pendingRestoreRatio == null) return;
+      if (!_scrollCtrl.hasClients) {
+        if (attempt < 3) _scheduleScrollRestore(attempt: attempt + 1);
+        return;
+      }
+      final maxScroll = _scrollCtrl.position.maxScrollExtent;
+      if (maxScroll <= 0) {
+        if (attempt < 2) {
+          _scheduleScrollRestore(attempt: attempt + 1);
+          return;
+        }
+        _pendingRestoreRatio = null;
+        _scrollRatio = 0.0;
+        _saveReadingProgress();
+        return;
+      }
+      final targetOffset = (targetRatio * maxScroll).clamp(0.0, maxScroll).toDouble();
+      _suppressScrollSave = true;
+      _scrollCtrl.jumpTo(targetOffset);
+      _suppressScrollSave = false;
+      _scrollRatio = targetRatio;
+      _pendingRestoreRatio = null;
+      _saveReadingProgress();
+    });
+  }
+
+  void _saveReadingProgress({bool deferred = false}) {
+    final chap = _chapter;
+    if (chap == null || _chapterId.isEmpty) return;
+    // Wait for chapter list resolution so pageIndex/totalPages aren't overwritten with 0.
+    if (!_metaLoaded) return;
+    // Wait until saved intra-chapter scroll ratio has been restored before persisting.
+    if (_pendingRestoreRatio != null) return;
+    final currentIdx = _chapters.indexWhere((c) => c.ncid == _chapterId);
+    final pageIndex = currentIdx >= 0 ? currentIdx : 0;
+    final totalPages = _chapters.length;
+    final chapterTitle = chap.title.isNotEmpty
+        ? chap.title
+        : (chap.name.isNotEmpty
+            ? chap.name
+            : (currentIdx >= 0 ? _chapters[currentIdx].title : ''));
+    final coverUrl = sanitizeNovelShelfCoverUrl(_coverUrl);
+    final safeRatio = _scrollRatio.isFinite ? _scrollRatio.clamp(0.0, 1.0).toDouble() : 0.0;
+    final ratioBucket = (safeRatio * 1000).round();
+    final albumId = 'novel:${widget.novelId}';
+    final dedupeKey = '$albumId|$_chapterId|$pageIndex|$totalPages|$_novelTitle|$chapterTitle|$coverUrl|$ratioBucket';
+    if (dedupeKey == _lastSavedHistoryKey) return;
+    _lastSavedHistoryKey = dedupeKey;
+
+    final rec = HistoryRecord(
+      albumId: albumId,
+      photoId: _chapterId,
+      source: 'online',
+      title: _novelTitle,
+      chapterTitle: chapterTitle,
+      coverUrl: coverUrl,
+      pageIndex: pageIndex,
+      totalPages: totalPages,
+      scrollRatio: safeRatio,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    if (deferred) {
+      Future.microtask(() => ctrl.recordReading(rec));
+    } else {
+      ctrl.recordReading(rec);
+    }
+  }
+
   @override
   void dispose() {
+    _scrollSaveTimer?.cancel();
+    _scrollCtrl.removeListener(_onScrollChanged);
+    _saveReadingProgress(deferred: true);
     _hudUnmountTimer?.cancel();
     _bannerTimer?.cancel();
     _scrollCtrl.dispose();
@@ -156,8 +265,17 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
           _tags = detail.tags;
         }
         _isFavorite ??= detail.isFavorite;
+        _metaLoaded = true;
       });
-    } catch (_) {}
+      if (_chapter != null) {
+        _saveReadingProgress();
+      }
+    } catch (_) {
+      _metaLoaded = true;
+      if (mounted && _chapter != null) {
+        _saveReadingProgress();
+      }
+    }
   }
 
   Future<void> _loadLocalShelfStatus() async {
@@ -248,6 +366,11 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
         _loading = false;
         _error = null;
       });
+      if (_pendingRestoreRatio != null) {
+        _scheduleScrollRestore();
+      } else {
+        _saveReadingProgress();
+      }
       return;
     }
 
@@ -267,6 +390,11 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
           _chapter = res;
           _loading = false;
         });
+        if (_pendingRestoreRatio != null) {
+          _scheduleScrollRestore();
+        } else {
+          _saveReadingProgress();
+        }
       }
     } catch (e) {
       if (mounted && seq == _reqSeq) {
@@ -280,6 +408,10 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
 
   void _switchChapter(NovelChapterMetaModel target) {
     if (target.ncid == _chapterId) return;
+    _scrollSaveTimer?.cancel();
+    _pendingRestoreRatio = null;
+    _scrollRatio = 0.0;
+    _lastSavedHistoryKey = '';
     setState(() => _chapterId = target.ncid);
     _load(resetScroll: true);
   }

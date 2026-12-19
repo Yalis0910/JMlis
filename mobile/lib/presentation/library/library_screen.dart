@@ -13,6 +13,7 @@ import '../../data/repositories/hybrid_controller.dart';
 import '../../data/repositories/offline_archive_helper.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../novel/novel_detail_screen.dart';
+import '../novel/novel_reader_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
@@ -1767,15 +1768,24 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 offlineAlbums: offlineAlbums,
                 lanLibrary: _lanLibrary,
               );
+              final isNovel = nav.isNovel;
+              final novelId = isNovel ? novelIdFromHistoryId(h.albumId) : '';
+              final fallbackTitle = isNovel
+                  ? '${i18n.s.novelLocalBadge} #$novelId'
+                  : 'JM${h.albumId}';
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: LiquidSpringControl(
                   onTap: () {
-                    if (nav.isPdf) {
+                    if (isNovel) {
+                      Navigator.of(context, rootNavigator: true).push(
+                        CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
+                      );
+                    } else if (nav.isPdf) {
                       showCupertinoDialog<void>(
                         context: context,
                         builder: (dCtx) => CupertinoAlertDialog(
-                          title: Text(h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title)),
+                          title: Text(h.title.isEmpty ? fallbackTitle : i18n.td(h.title)),
                           content: Text(i18n.s.localPdfAlertMsg),
                           actions: [
                             CupertinoDialogAction(
@@ -1811,18 +1821,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                h.title.isEmpty ? 'JM${h.albumId}' : i18n.td(h.title),
+                                h.title.isEmpty ? fallbackTitle : i18n.td(h.title),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                i18n.fmt(i18n.s.historyProgressTpl, {
-                                  'prefix': (h.source == 'local' || h.source == 'offline') ? i18n.s.historyLocalPrefix : '',
-                                  'page': h.pageIndex + 1,
-                                  'total': h.totalPages,
-                                }),
+                                isNovel
+                                    ? i18n.fmt(i18n.s.historyChapterProgressTpl, {
+                                        'chapter': h.pageIndex + 1,
+                                        'total': h.totalPages > 0 ? h.totalPages : '?',
+                                      })
+                                    : i18n.fmt(i18n.s.historyProgressTpl, {
+                                        'prefix': (h.source == 'local' || h.source == 'offline') ? i18n.s.historyLocalPrefix : '',
+                                        'page': h.pageIndex + 1,
+                                        'total': h.totalPages,
+                                      }),
                                 style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
                               ),
                               const SizedBox(height: 7),
@@ -1845,15 +1860,30 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           const SizedBox(width: 8),
                           GestureDetector(
                             behavior: HitTestBehavior.opaque,
-                            onTap: () => openReaderScreen(
-                              context,
-                              albumId: h.albumId,
-                              photoId: h.photoId,
-                              title: h.title,
-                              source: nav.readerSource,
-                              coverUrl: h.coverUrl,
-                              initialPage: h.pageIndex,
-                            ),
+                            onTap: () {
+                              if (isNovel) {
+                                Navigator.of(context, rootNavigator: true).push(
+                                  CupertinoPageRoute(
+                                    builder: (_) => NovelReaderScreen(
+                                      novelId: novelId,
+                                      chapterId: h.photoId,
+                                      novelTitle: h.title,
+                                      coverUrl: h.coverUrl,
+                                    ),
+                                  ),
+                                );
+                              } else {
+                                openReaderScreen(
+                                  context,
+                                  albumId: h.albumId,
+                                  photoId: h.photoId,
+                                  title: h.title,
+                                  source: nav.readerSource,
+                                  coverUrl: h.coverUrl,
+                                  initialPage: h.pageIndex,
+                                );
+                              }
+                            },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                               decoration: BoxDecoration(

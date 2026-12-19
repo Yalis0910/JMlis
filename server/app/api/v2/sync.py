@@ -32,6 +32,7 @@ class HistoryItemBody(BaseModel):
     cover_url: str = ""
     page_index: int = 0
     total_pages: int = 0
+    scroll_ratio: float = 0.0
     updated_at: Optional[int] = None
     deleted: bool = False
 

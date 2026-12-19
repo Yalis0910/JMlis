@@ -153,6 +153,7 @@ export interface HistoryItem {
   cover_url: string;
   page_index: number;
   total_pages: number;
+  scroll_ratio?: number;
   updated_at: number;
   deleted?: number | boolean;
   from_jmlis?: boolean | null;
@@ -612,9 +613,16 @@ export const api = {
     }),
 
   listHistory: () => request<HistoryItem[]>('/sync/history'),
-  saveHistory: (item: Omit<HistoryItem, 'updated_at'> & { updated_at?: number }) =>
-    request<HistoryItem>('/sync/history', { method: 'PUT', body: JSON.stringify(item) }),
-  deleteHistory: (albumId: string) => request(`/sync/history/${albumId}`, { method: 'DELETE' }),
+  saveHistory: (
+    item: Omit<HistoryItem, 'updated_at'> & { updated_at?: number },
+    init?: { keepalive?: boolean }
+  ) =>
+    request<HistoryItem>('/sync/history', {
+      method: 'PUT',
+      body: JSON.stringify(item),
+      keepalive: init?.keepalive,
+    }),
+  deleteHistory: (albumId: string) => request(`/sync/history/${encodeURIComponent(albumId)}`, { method: 'DELETE' }),
   clearHistory: () => request('/sync/history', { method: 'DELETE' }),
 
   listBookmarks: (albumId?: string) =>

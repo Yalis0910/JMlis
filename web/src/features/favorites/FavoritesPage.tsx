@@ -24,7 +24,7 @@ import {
   SoftTagRow,
 } from '../../components/liquid/LiquidControls';
 import { useComicGrid } from '../../utils/grid';
-import { resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
+import { getNovelIdFromHistory, isNovelHistoryItem, resolveHistoryCoverUrl, resolveHistoryNavigation } from '../../utils/historyRoute';
 import { useI18n } from '../../i18n/useI18n';
 
 export function FavoritesPage() {
@@ -1684,6 +1684,10 @@ export function FavoritesPage() {
                     navigate(nav.path);
                   }
                 };
+                const isNovel = isNovelHistoryItem(h);
+                const fallbackTitle = isNovel
+                  ? `${t('novel.localBadge')} #${getNovelIdFromHistory(h)}`
+                  : `JM${h.album_id}`;
                 return (
                   <div
                     key={h.album_id}
@@ -1701,13 +1705,21 @@ export function FavoritesPage() {
                     }`}
                   >
                     <div className="w-12 aspect-[3/4] rounded-[10px] overflow-hidden shrink-0">
-                      <CoverImage src={coverSrc} alt={td(h.title)} allowPreview={false} />
+                      <CoverImage src={coverSrc} alt={td(h.title || fallbackTitle)} allowPreview={false} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center gap-2">
                         <span className="text-[14.5px] font-semibold truncate">
-                          {h.title ? td(h.title) : `JM${h.album_id}`}
+                          {h.title ? td(h.title) : fallbackTitle}
                         </span>
+                        {isNovel && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0"
+                            style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
+                          >
+                            {t('novel.localBadge')}
+                          </span>
+                        )}
                         {(h.source === 'local' || h.source === 'offline') && (
                           <span
                             className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0"
@@ -1718,7 +1730,10 @@ export function FavoritesPage() {
                         )}
                       </div>
                       <div className="text-[12px] tabular-nums" style={{ color: 'var(--liquid-muted)' }}>
-                        {t('common.pageOf', { page: h.page_index + 1, total: h.total_pages || '?' })} ({pct}%) · {new Date(h.updated_at).toLocaleString()}
+                        {isNovel
+                          ? t('home.historyChapterProgress', { chapter: h.page_index + 1, total: h.total_pages || '?' })
+                          : t('common.pageOf', { page: h.page_index + 1, total: h.total_pages || '?' })}{' '}
+                        ({pct}%) · {new Date(h.updated_at).toLocaleString()}
                       </div>
                       <div className="h-1.5 w-full max-w-xs rounded-full overflow-hidden" style={{ backgroundColor: 'var(--liquid-fill-soft)' }}>
                         <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: 'var(--liquid-focus)' }} />
@@ -1729,6 +1744,10 @@ export function FavoritesPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (nav.resumePath) {
+                            navigate(nav.resumePath);
+                            return;
+                          }
                           navigate(`/read/${nav.resumeSource}/${h.album_id}/${nav.resumePhotoId}?page=${h.page_index}`);
                         }}
                         className="min-h-[34px] px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
