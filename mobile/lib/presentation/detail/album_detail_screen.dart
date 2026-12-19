@@ -1003,7 +1003,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       CupertinoPageRoute(
                                         builder: (_) => ExploreScreen(
                                           initialQuery: a,
-                                          initialSearchType: 'author',
+                                          initialSearchType: 'all',
                                         ),
                                       ),
                                     ),
@@ -1029,7 +1029,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       CupertinoPageRoute(
                                         builder: (_) => ExploreScreen(
                                           initialQuery: w,
-                                          initialSearchType: 'work',
+                                          initialSearchType: 'all',
                                         ),
                                       ),
                                     ),
@@ -1055,7 +1055,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       CupertinoPageRoute(
                                         builder: (_) => ExploreScreen(
                                           initialQuery: act,
-                                          initialSearchType: 'actor',
+                                          initialSearchType: 'all',
                                         ),
                                       ),
                                     ),
@@ -1102,7 +1102,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         CupertinoPageRoute(
           builder: (_) => ExploreScreen(
             initialQuery: tag,
-            initialSearchType: 'tag',
+            initialSearchType: 'all',
           ),
         ),
       );

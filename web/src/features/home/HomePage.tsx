@@ -345,7 +345,7 @@ export function HomePage() {
                 <button
                   key={tag}
                   type="button"
-                  onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
+                  onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}`)}
                   className="shrink-0 min-h-[36px] px-3.5 py-1.5 rounded-full text-[12.5px] font-medium text-white/95 cursor-pointer liquid-tactile liquid-focus-ring backdrop-blur-md"
                   style={{
                     backgroundColor: 'rgba(255, 255, 255, 0.12)',

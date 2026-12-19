@@ -171,11 +171,11 @@ export function SearchPage() {
     setParams(next);
   };
 
-  const submitSearch = async (q: string, nextType = searchType) => {
+  const submitSearch = async (q: string, nextType = searchType, bypassIdLookup = false) => {
     const clean = q.trim();
     if (!clean || lookingUpId) return;
     addRecentSearch(clean);
-    if (nextType === 'all') {
+    if (nextType === 'all' && !bypassIdLookup) {
       setLookingUpId(true);
       try {
         const res = await lookupComicById(clean, queryClient);
@@ -366,7 +366,7 @@ export function SearchPage() {
 
       {!queryText && (
         <div className="space-y-5">
-          <FavoriteTagsPanel onSelectTag={(tag) => submitSearch(tag, 'tag')} />
+          <FavoriteTagsPanel onSelectTag={(tag) => submitSearch(tag, 'all', true)} />
 
           <div className="grid gap-5 md:grid-cols-2">
             {recentSearches.length > 0 && (
@@ -418,7 +418,7 @@ export function SearchPage() {
                   <button
                     key={tag}
                     type="button"
-                    onClick={() => submitSearch(tag, 'tag')}
+                    onClick={() => submitSearch(tag, 'all', true)}
                     className="min-h-[34px] px-3.5 py-1 rounded-full text-[12.5px] font-medium cursor-pointer liquid-tactile"
                     style={{ backgroundColor: 'var(--liquid-focus-soft)', color: 'var(--liquid-accent)' }}
                   >

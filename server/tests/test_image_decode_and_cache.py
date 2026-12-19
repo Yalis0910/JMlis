@@ -231,3 +231,52 @@ def test_gif_and_animated_webp_skip_descrambling(monkeypatch):
     assert raw == gif_bytes
     assert num == 0
     assert mime == "image/gif"
+
+
+def test_fetch_asset_uncached_sync_cdn_fallback(monkeypatch):
+    import socket
+    from jmcomic.jm_option import JmModuleConfig
+    from app.services import image_proxy
+    from app.services.jm_adapter import jm_adapter
+
+    buf = BytesIO()
+    Image.new("RGB", (24, 32), color=(30, 90, 150)).save(buf, format="JPEG")
+    jpeg_bytes = buf.getvalue()
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, _port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 0))],
+    )
+
+    seen_urls = []
+
+    class FakeResp:
+        def __init__(self, data: bytes, status_code: int = 200):
+            self.content = data
+            self.status_code = status_code
+            self.headers = {}
+
+    class FakePostman:
+        def get(self, url: str, **_kwargs):
+            seen_urls.append(url)
+            if "bad-novel-cdn.example" in url:
+                return FakeResp(b"<html>WAF</html>", 200)
+            return FakeResp(jpeg_bytes, 200)
+
+    class FakeClient:
+        postman = FakePostman()
+
+    monkeypatch.setattr(jm_adapter, "get_client", lambda *args, **kwargs: FakeClient())
+    monkeypatch.setattr(
+        JmModuleConfig,
+        "DOMAIN_IMAGE_LIST",
+        ["bad-novel-cdn.example", "good-novel-cdn.example"],
+    )
+
+    data, mime = image_proxy._fetch_asset_uncached_sync("/media/novels/13_tmb.jpg")
+    assert data == jpeg_bytes
+    assert mime == "image/jpeg"
+    assert len(seen_urls) == 2
+    assert "bad-novel-cdn.example" in seen_urls[0]
+    assert "good-novel-cdn.example" in seen_urls[1]

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -28,7 +29,265 @@ class DirectDomainProbeResult {
   });
 }
 
+class _DomainHealthEntry {
+  int failCount = 0;
+  DateTime? demotedUntil;
+  int? latencyMs;
+  DateTime? lastSuccessAt;
+  int consecutiveSlowCount = 0;
+}
+
+/// 节点健康追踪与动态调度器：
+/// - 失败采用指数退避冷却 (60s -> 180s -> 600s)
+/// - 成功采用 EWMA 平滑延迟并清零冷却
+/// - 健康非置顶节点按延迟择优，并使用滞回阈值防止微小波动抖动切换
+/// - 置顶节点健康时优先，冷却期临时让位给健康节点，恢复后自动回归
+class DomainHealthTracker {
+  static const List<Duration> defaultBackoff = [
+    Duration(seconds: 60),
+    Duration(seconds: 180),
+    Duration(seconds: 600),
+  ];
+  static const double hysteresisRatio = 0.80;
+  static const int hysteresisMinDeltaMs = 100;
+  static const int slowLatencyThresholdMs = 1500;
+  static const int consecutiveSlowToReprobe = 2;
+
+  final DateTime Function() _clock;
+  final List<Duration> _backoff;
+  final Map<String, _DomainHealthEntry> _entries = {};
+  String? _currentLeader;
+
+  DomainHealthTracker({
+    DateTime Function()? clock,
+    List<Duration>? backoff,
+  })  : _clock = clock ?? DateTime.now,
+        _backoff = (backoff != null && backoff.isNotEmpty) ? backoff : defaultBackoff;
+
+  DateTime get _now => _clock();
+
+  static String _normalizeHost(String raw) {
+    return raw.trim().replaceFirst(RegExp(r'^https?://'), '').split('/').first;
+  }
+
+  _DomainHealthEntry _entryFor(String host) {
+    return _entries.putIfAbsent(host, _DomainHealthEntry.new);
+  }
+
+  bool isDemoted(String host) {
+    final clean = _normalizeHost(host);
+    final entry = _entries[clean];
+    final until = entry?.demotedUntil;
+    if (until == null) return false;
+    if (!_now.isBefore(until)) {
+      entry!.demotedUntil = null;
+      return false;
+    }
+    return true;
+  }
+
+  int? latencyOf(String host) => _entries[_normalizeHost(host)]?.latencyMs;
+
+  List<String> demotedHosts(Iterable<String> hosts) {
+    final out = <String>[];
+    for (final h in hosts) {
+      final clean = _normalizeHost(h);
+      if (clean.isNotEmpty && isDemoted(clean)) {
+        out.add(clean);
+      }
+    }
+    return out;
+  }
+
+  Map<String, int> latencyMap(Iterable<String> hosts) {
+    final out = <String, int>{};
+    for (final h in hosts) {
+      final clean = _normalizeHost(h);
+      final lat = _entries[clean]?.latencyMs;
+      if (clean.isNotEmpty && lat != null) {
+        out[clean] = lat;
+      }
+    }
+    return out;
+  }
+
+  void recordSuccess(
+    String host, {
+    int? latencyMs,
+    bool resetEwma = false,
+  }) {
+    final clean = _normalizeHost(host);
+    if (clean.isEmpty) return;
+    final entry = _entryFor(clean);
+    entry.failCount = 0;
+    entry.demotedUntil = null;
+    entry.lastSuccessAt = _now;
+    if (latencyMs != null && latencyMs >= 0) {
+      if (resetEwma || entry.latencyMs == null) {
+        entry.latencyMs = latencyMs;
+      } else {
+        entry.latencyMs = (entry.latencyMs! * 0.7 + latencyMs * 0.3).round();
+      }
+      if (latencyMs >= slowLatencyThresholdMs) {
+        entry.consecutiveSlowCount += 1;
+      } else {
+        entry.consecutiveSlowCount = 0;
+      }
+    }
+  }
+
+  void recordFailure(String host) {
+    final clean = _normalizeHost(host);
+    if (clean.isEmpty) return;
+    final entry = _entryFor(clean);
+    entry.failCount += 1;
+    entry.consecutiveSlowCount = 0;
+    final idx = min(entry.failCount - 1, _backoff.length - 1);
+    entry.demotedUntil = _now.add(_backoff[idx]);
+    if (_currentLeader == clean) {
+      _currentLeader = null;
+    }
+  }
+
+  void clearHostCooldown(String host) {
+    final clean = _normalizeHost(host);
+    final entry = _entries[clean];
+    if (entry == null) return;
+    entry.failCount = 0;
+    entry.demotedUntil = null;
+    entry.consecutiveSlowCount = 0;
+  }
+
+  void setPreferredLeader(String? host) {
+    _currentLeader = (host == null || host.trim().isEmpty) ? null : _normalizeHost(host);
+  }
+
+  bool shouldReprobeLeader(String host) {
+    final clean = _normalizeHost(host);
+    final entry = _entries[clean];
+    if (entry == null) return false;
+    return entry.consecutiveSlowCount >= consecutiveSlowToReprobe;
+  }
+
+  void clear() {
+    _entries.clear();
+    _currentLeader = null;
+  }
+
+  List<String> order(
+    List<String> baseDomains, {
+    List<String> pinned = const [],
+    bool sortUnpinnedByLatency = true,
+  }) {
+    final seen = <String>{};
+    final pinnedClean = <String>[];
+    for (final raw in pinned) {
+      final clean = _normalizeHost(raw);
+      if (clean.isNotEmpty && seen.add(clean)) {
+        pinnedClean.add(clean);
+      }
+    }
+    final unpinnedClean = <String>[];
+    for (final raw in baseDomains) {
+      final clean = _normalizeHost(raw);
+      if (clean.isNotEmpty && seen.add(clean)) {
+        unpinnedClean.add(clean);
+      }
+    }
+
+    final healthyPinned = <String>[];
+    final healthyUnpinned = <String>[];
+    final demoted = <String>[];
+
+    for (final h in pinnedClean) {
+      if (isDemoted(h)) {
+        demoted.add(h);
+      } else {
+        healthyPinned.add(h);
+      }
+    }
+    for (final h in unpinnedClean) {
+      if (isDemoted(h)) {
+        demoted.add(h);
+      } else {
+        healthyUnpinned.add(h);
+      }
+    }
+
+    if (sortUnpinnedByLatency && healthyUnpinned.length > 1) {
+      final indexMap = <String, int>{
+        for (var i = 0; i < healthyUnpinned.length; i++) healthyUnpinned[i]: i,
+      };
+      healthyUnpinned.sort((a, b) {
+        final la = _entries[a]?.latencyMs;
+        final lb = _entries[b]?.latencyMs;
+        if (la != null && lb != null) {
+          final cmp = la.compareTo(lb);
+          return cmp != 0 ? cmp : indexMap[a]!.compareTo(indexMap[b]!);
+        }
+        if (la != null) return -1;
+        if (lb != null) return 1;
+        return indexMap[a]!.compareTo(indexMap[b]!);
+      });
+
+      final fastest = healthyUnpinned.first;
+      final fastestLat = _entries[fastest]?.latencyMs;
+      final cur = _currentLeader;
+      if (cur != null &&
+          cur != fastest &&
+          healthyUnpinned.contains(cur) &&
+          _entries[cur]?.latencyMs != null &&
+          fastestLat != null) {
+        final curLat = _entries[cur]!.latencyMs!;
+        final significantlyFaster =
+            fastestLat <= curLat * hysteresisRatio && (curLat - fastestLat) >= hysteresisMinDeltaMs;
+        if (!significantlyFaster) {
+          healthyUnpinned.remove(cur);
+          healthyUnpinned.insert(0, cur);
+        }
+      }
+    }
+
+    if (healthyPinned.isNotEmpty) {
+      _currentLeader = healthyPinned.first;
+    } else if (healthyUnpinned.isNotEmpty) {
+      _currentLeader = healthyUnpinned.first;
+    } else {
+      _currentLeader = null;
+    }
+
+    // 所有冷却节点按过期时间升序兜底，保证即使全部失败仍可完整重试
+    demoted.sort((a, b) {
+      final ua = _entries[a]?.demotedUntil ?? _now;
+      final ub = _entries[b]?.demotedUntil ?? _now;
+      return ua.compareTo(ub);
+    });
+
+    return [...healthyPinned, ...healthyUnpinned, ...demoted];
+  }
+}
+
 class DirectJmSource implements ComicDataSource {
+  DirectJmSource({
+    Dio? dio,
+    DateTime Function()? clock,
+    bool enableBackgroundProbe = true,
+  })  : _clock = clock ?? DateTime.now,
+        _enableBackgroundProbe = enableBackgroundProbe,
+        _apiHealth = DomainHealthTracker(clock: clock),
+        _imageHealth = DomainHealthTracker(clock: clock),
+        _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 7),
+                receiveTimeout: const Duration(seconds: 20),
+                headers: {
+                  'Accept-Encoding': 'gzip, deflate',
+                  'user-agent':
+                      'Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36',
+                },
+              ),
+            );
   static const List<String> defaultApiDomains = [
     'www.cdnbtd.cc',
     'www.cdnutc.cc',
@@ -60,28 +319,27 @@ class DirectJmSource implements ComicDataSource {
   static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
   static const _kAlbumTagsCache = 'direct_album_tags_cache_v1';
 
+  static const _autoProbeInterval = Duration(minutes: 10);
+  static const _minReprobeGap = Duration(minutes: 2);
+
   final Map<String, List<String>> _albumTagsMemCache = <String, List<String>>{};
   Future<void>? _albumTagsLoadFuture;
   DateTime _tagEnrichBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
   static const _kPinnedImageDomains = 'direct_jm_pinned_image_domains';
 
-  final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 7),
-      receiveTimeout: const Duration(seconds: 20),
-      headers: {
-        'Accept-Encoding': 'gzip, deflate',
-        'user-agent':
-            'Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36',
-      },
-    ),
-  );
+  final DateTime Function() _clock;
+  final bool _enableBackgroundProbe;
+  final DomainHealthTracker _apiHealth;
+  final DomainHealthTracker _imageHealth;
+  final Dio _dio;
 
   List<String> _apiDomains = List.of(defaultApiDomains);
   List<String> _imageDomains = List.of(defaultImageDomains);
   List<String> _pinnedApiDomains = const [];
   List<String> _pinnedImageDomains = const [];
-  final Map<String, DateTime> _demotedImageHosts = {};
+  DateTime? _lastApiProbeAt;
+  DateTime? _lastBackgroundProbeAttempt;
+  bool _apiProbeInFlight = false;
   bool _domainsInitialized = false;
   DateTime? _lastInitAttempt;
   Future<void>? _readyFuture;
@@ -90,32 +348,47 @@ class DirectJmSource implements ComicDataSource {
   final Map<String, ({DateTime fetchedAt, PagedComicsResult result})> _pagedCache = {};
   UserAccountStatus _account = UserAccountStatus.empty;
 
-  bool _isHostDemoted(String host) {
-    final until = _demotedImageHosts[host];
-    if (until == null) return false;
-    if (DateTime.now().isAfter(until)) {
-      _demotedImageHosts.remove(host);
-      return false;
-    }
-    return true;
+  bool _isHostDemoted(String host) => _imageHealth.isDemoted(host);
+
+  List<String> get _orderedApiDomains {
+    final ordered = _apiHealth.order(
+      _apiDomains,
+      pinned: _pinnedApiDomains,
+      sortUnpinnedByLatency: true,
+    );
+    return ordered.isNotEmpty ? ordered : List.of(defaultApiDomains);
   }
 
   List<String> get _orderedImageDomains {
-    final healthy = <String>[];
-    final demoted = <String>[];
-    for (final d in _imageDomains) {
-      if (_isHostDemoted(d)) {
-        demoted.add(d);
-      } else {
-        healthy.add(d);
-      }
-    }
-    return [...healthy, ...demoted];
+    final ordered = _imageHealth.order(
+      _imageDomains,
+      pinned: _pinnedImageDomains,
+      sortUnpinnedByLatency: true,
+    );
+    return ordered.isNotEmpty ? ordered : List.of(defaultImageDomains);
   }
 
-  void _demoteImageHost(String host) {
-    if (host.isEmpty) return;
-    _demotedImageHosts[host] = DateTime.now().add(const Duration(minutes: 2));
+  void _demoteImageHost(String host) => _imageHealth.recordFailure(host);
+
+  void _maybeTriggerBackgroundApiProbe() {
+    if (!_enableBackgroundProbe || _pinnedApiDomains.isNotEmpty || _apiProbeInFlight) return;
+    final now = _clock();
+    final lastAttempt = _lastBackgroundProbeAttempt;
+    if (lastAttempt != null && now.difference(lastAttempt) < _minReprobeGap) {
+      return;
+    }
+    final lastProbe = _lastApiProbeAt;
+    final stale = lastProbe == null || now.difference(lastProbe) >= _autoProbeInterval;
+    final leaderSlow = _apiHealth.shouldReprobeLeader(_orderedApiDomains.first);
+    if (!stale && !leaderSlow) return;
+
+    _lastBackgroundProbeAttempt = now;
+    _apiProbeInFlight = true;
+    unawaited(
+      _probeApiDomainsOnly().whenComplete(() {
+        _apiProbeInFlight = false;
+      }),
+    );
   }
 
   /// 代理开关或地址变更后重建连接池，使新路由立即生效。
@@ -262,9 +535,10 @@ class DirectJmSource implements ComicDataSource {
       try {
         gotSetting = await _reqSetting();
       } catch (_) {}
-      _lastInitAttempt = DateTime.now();
+      _lastInitAttempt = _clock();
       if (gotDomains || gotSetting) {
         _domainsInitialized = true;
+        _maybeTriggerBackgroundApiProbe();
       }
     }();
 
@@ -276,14 +550,16 @@ class DirectJmSource implements ComicDataSource {
   }
 
   Future<bool> _reqSetting() async {
-    final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final ts = _clock().millisecondsSinceEpoch ~/ 1000;
     final auth = JmCrypto.buildHeadersAuth(ts);
-    for (final domain in _apiDomains) {
+    for (final domain in _orderedApiDomains) {
+      final sw = Stopwatch()..start();
       try {
         final resp = await _dio.get<String>(
           'https://$domain/setting',
           options: Options(headers: {'token': auth.token, 'tokenparam': auth.tokenparam}),
         );
+        sw.stop();
         _absorbSetCookies(resp.headers['set-cookie']);
         final bodyStr = resp.data ?? '';
         if (bodyStr.isNotEmpty) {
@@ -292,13 +568,14 @@ class DirectJmSource implements ComicDataSource {
           if (encoded.isNotEmpty) {
             final data = jsonDecode(JmCrypto.decodeRespData(encoded, '$ts'));
             if (data is Map) {
+              _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
               final imgHost = '${data['img_host'] ?? ''}'.replaceFirst(RegExp(r'^https?://'), '').replaceAll('/', '');
               if (imgHost.isNotEmpty) {
-                _imageDomains = _mergePinnedFirst(
-                  _pinnedImageDomains,
-                  [imgHost, ..._imageDomains.where((d) => d != imgHost)],
-                );
-                _demotedImageHosts.remove(imgHost);
+                // 不无条件清空冷却状态，避免已失效的远程 img_host 反复“复活”占领队首
+                final nextBase = [imgHost, ..._imageDomains.where((d) => d != imgHost)];
+                _imageDomains = _pinnedImageDomains.isNotEmpty
+                    ? _mergePinnedFirst(_pinnedImageDomains, nextBase)
+                    : _mergePinnedFirst(const [], nextBase);
               }
               final jm3Ver = '${data['jm3_version'] ?? ''}'.trim();
               if (jm3Ver.isNotEmpty) {
@@ -307,9 +584,14 @@ class DirectJmSource implements ComicDataSource {
               return true;
             }
           }
+          _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+          return true;
         }
-        return true;
-      } catch (_) {}
+        _apiHealth.recordFailure(domain);
+      } catch (_) {
+        sw.stop();
+        _apiHealth.recordFailure(domain);
+      }
     }
     return false;
   }
@@ -324,11 +606,13 @@ class DirectJmSource implements ComicDataSource {
     bool Function(dynamic decoded)? validate,
   }) async {
     await _ensureReady();
-    final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _maybeTriggerBackgroundApiProbe();
+    final ts = _clock().millisecondsSinceEpoch ~/ 1000;
     final auth = JmCrypto.buildHeadersAuth(ts, secret: secret);
 
     Object? lastErr;
-    for (final domain in _apiDomains) {
+    for (final domain in _orderedApiDomains) {
+      final sw = Stopwatch()..start();
       try {
         final headers = <String, String>{
           'token': auth.token,
@@ -353,9 +637,16 @@ class DirectJmSource implements ComicDataSource {
             ),
           );
         }
+        sw.stop();
         _absorbSetCookies(resp.headers['set-cookie']);
         final bodyStr = resp.data ?? '';
-        if (!decodeData) return bodyStr;
+        if (bodyStr.isEmpty) {
+          throw const FormatException('empty response body');
+        }
+        if (!decodeData) {
+          _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+          return bodyStr;
+        }
         final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
         final code = jsonMap['code'];
         if (code != null && code != 200 && code != 0) {
@@ -366,6 +657,7 @@ class DirectJmSource implements ComicDataSource {
           if (validate != null && !validate(const {})) {
             throw const FormatException('empty api payload');
           }
+          _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
           return {};
         }
         final decoded = JmCrypto.decodeRespData(encoded, '$ts');
@@ -374,21 +666,33 @@ class DirectJmSource implements ComicDataSource {
           parsed = jsonDecode(decoded);
         } on FormatException {
           if (validate != null) rethrow;
+          _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
           return decoded;
         }
         if (validate != null && !validate(parsed)) {
           throw const FormatException('invalid or incomplete api payload');
         }
+        _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
         return parsed;
       } on DioException catch (e) {
-        lastErr = e;
+        sw.stop();
+        if (CancelToken.isCancel(e)) rethrow;
         final sc = e.response?.statusCode;
-        if (sc == 401 || sc == 403) {
+        // 401 代表会话/账号未授权，交给 _runAuthed 静默重登，不误降级健康节点
+        if (sc == 401) {
           rethrow;
         }
+        // 403 多为单节点 WAF/Cloudflare/地区封禁，记入冷却并继续回退备用节点
+        _apiHealth.recordFailure(domain);
+        lastErr = e;
       } catch (e) {
+        sw.stop();
+        _apiHealth.recordFailure(domain);
         lastErr = e;
       }
+    }
+    if (lastErr is DioException && lastErr.response?.statusCode == 403) {
+      throw lastErr;
     }
     throw Exception('直连禁漫 API 失败: $lastErr');
   }
@@ -403,17 +707,54 @@ class DirectJmSource implements ComicDataSource {
   Future<({List<String> api, List<String> image})> getDomainSnapshot() async {
     await _ensureSessionLoaded();
     return (
-      api: List<String>.unmodifiable(_apiDomains),
-      image: List<String>.unmodifiable(_imageDomains),
+      api: List<String>.unmodifiable(_orderedApiDomains),
+      image: List<String>.unmodifiable(_orderedImageDomains),
     );
   }
 
-  Future<({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})> probeDomains() async {
+  Future<
+      ({
+        List<String> pinnedApi,
+        List<String> pinnedImage,
+        List<String> demotedApi,
+        List<String> demotedImage,
+        Map<String, int> apiLatencies,
+        Map<String, int> imageLatencies,
+      })> getDomainStatus() async {
     await _ensureSessionLoaded();
-    final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final auth = JmCrypto.buildHeadersAuth(ts);
+    return (
+      pinnedApi: List<String>.unmodifiable(_pinnedApiDomains),
+      pinnedImage: List<String>.unmodifiable(_pinnedImageDomains),
+      demotedApi: List<String>.unmodifiable(_apiHealth.demotedHosts(_apiDomains)),
+      demotedImage: List<String>.unmodifiable(_imageHealth.demotedHosts(_imageDomains)),
+      apiLatencies: Map<String, int>.unmodifiable(_apiHealth.latencyMap(_apiDomains)),
+      imageLatencies: Map<String, int>.unmodifiable(_imageHealth.latencyMap(_imageDomains)),
+    );
+  }
 
-    Future<DirectDomainProbeResult> probeApi(String dom) async {
+  static int _compareProbeResults(DirectDomainProbeResult a, DirectDomainProbeResult b) {
+    if (a.reachable != b.reachable) return a.reachable ? -1 : 1;
+    return (a.latencyMs ?? 999999).compareTo(b.latencyMs ?? 999999);
+  }
+
+  void _applyProbeResults(
+    DomainHealthTracker tracker,
+    List<DirectDomainProbeResult> results,
+  ) {
+    for (final r in results) {
+      if (r.reachable) {
+        tracker.recordSuccess(r.domain, latencyMs: r.latencyMs, resetEwma: true);
+      } else {
+        tracker.recordFailure(r.domain);
+      }
+    }
+  }
+
+  Future<List<DirectDomainProbeResult>> _probeApiDomainsOnly() async {
+    await _ensureSessionLoaded();
+    final ts = _clock().millisecondsSinceEpoch ~/ 1000;
+    final auth = JmCrypto.buildHeadersAuth(ts);
+    final raw = await Future.wait(_apiDomains.map((dom) async {
       final clean = dom.trim().split('/').first;
       final sw = Stopwatch()..start();
       try {
@@ -432,13 +773,27 @@ class DirectJmSource implements ComicDataSource {
             .timeout(const Duration(seconds: 6));
         sw.stop();
         final status = resp.statusCode ?? 0;
-        final ok = status >= 200 && status < 400 && (resp.data?.isNotEmpty ?? false);
+        final body = (resp.data ?? '').trim();
+        var ok = status >= 200 && status < 400 && body.isNotEmpty;
+        var error = ok ? '' : 'HTTP $status';
+        if (ok) {
+          try {
+            final parsed = jsonDecode(body);
+            if (parsed is! Map) {
+              ok = false;
+              error = 'Invalid JSON';
+            }
+          } catch (_) {
+            ok = false;
+            error = 'Invalid JSON';
+          }
+        }
         return DirectDomainProbeResult(
           domain: clean,
           reachable: ok,
           latencyMs: ok ? sw.elapsedMilliseconds : null,
           statusCode: status,
-          error: ok ? '' : 'HTTP $status',
+          error: error,
         );
       } catch (e) {
         sw.stop();
@@ -448,7 +803,15 @@ class DirectJmSource implements ComicDataSource {
           error: e is DioException ? (e.message ?? 'Timeout') : '$e',
         );
       }
-    }
+    }));
+    final sorted = List<DirectDomainProbeResult>.of(raw)..sort(_compareProbeResults);
+    _applyProbeResults(_apiHealth, sorted);
+    _lastApiProbeAt = _clock();
+    return sorted;
+  }
+
+  Future<({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})> probeDomains() async {
+    await _ensureSessionLoaded();
 
     Future<DirectDomainProbeResult> probeImage(String dom) async {
       final clean = dom.trim().split('/').first;
@@ -462,7 +825,7 @@ class DirectJmSource implements ComicDataSource {
                 receiveTimeout: const Duration(seconds: 5),
                 headers: {
                   'X-Requested-With': 'com.JMComic3.app',
-                  'Referer': 'https://${_apiDomains.first}',
+                  'Referer': 'https://${_orderedApiDomains.first}',
                 },
               ),
             )
@@ -487,17 +850,13 @@ class DirectJmSource implements ComicDataSource {
       }
     }
 
-    int compareProbe(DirectDomainProbeResult a, DirectDomainProbeResult b) {
-      if (a.reachable != b.reachable) return a.reachable ? -1 : 1;
-      return (a.latencyMs ?? 999999).compareTo(b.latencyMs ?? 999999);
-    }
-
     final results = await Future.wait([
-      Future.wait(_apiDomains.map(probeApi)),
+      _probeApiDomainsOnly(),
       Future.wait(_imageDomains.map(probeImage)),
     ]);
-    final apiRes = List<DirectDomainProbeResult>.of(results[0])..sort(compareProbe);
-    final imgRes = List<DirectDomainProbeResult>.of(results[1])..sort(compareProbe);
+    final apiRes = results[0];
+    final imgRes = List<DirectDomainProbeResult>.of(results[1])..sort(_compareProbeResults);
+    _applyProbeResults(_imageHealth, imgRes);
     return (api: apiRes, image: imgRes);
   }
 
@@ -517,6 +876,11 @@ class DirectJmSource implements ComicDataSource {
       if (merged.isNotEmpty) {
         _pinnedApiDomains = merged;
         _apiDomains = merged;
+        // 显式置顶的目标节点立即清除旧冷却状态，允许立刻试探
+        for (final h in targetInput) {
+          _apiHealth.clearHostCooldown(h);
+        }
+        _apiHealth.setPreferredLeader(merged.first);
         _domainsInitialized = true;
         await prefs.setStringList(_kPinnedApiDomains, merged);
       }
@@ -525,7 +889,10 @@ class DirectJmSource implements ComicDataSource {
       if (merged.isNotEmpty) {
         _pinnedImageDomains = merged;
         _imageDomains = merged;
-        _demotedImageHosts.clear();
+        for (final h in targetInput) {
+          _imageHealth.clearHostCooldown(h);
+        }
+        _imageHealth.setPreferredLeader(merged.first);
         await prefs.setStringList(_kPinnedImageDomains, merged);
       }
     }
@@ -538,7 +905,10 @@ class DirectJmSource implements ComicDataSource {
     _pinnedImageDomains = const [];
     _apiDomains = List.of(defaultApiDomains);
     _imageDomains = List.of(defaultImageDomains);
-    _demotedImageHosts.clear();
+    _apiHealth.clear();
+    _imageHealth.clear();
+    _lastApiProbeAt = null;
+    _lastBackgroundProbeAttempt = null;
     _domainsInitialized = false;
     _lastInitAttempt = null;
     await prefs.remove(_kPinnedApiDomains);
@@ -1245,6 +1615,7 @@ class DirectJmSource implements ComicDataSource {
         throw DioException.requestCancelled(requestOptions: RequestOptions(path: targetUrl), reason: 'cancelled');
       }
       final host = Uri.tryParse(targetUrl)?.host ?? '';
+      final sw = Stopwatch()..start();
       try {
         final resp = await _dio.get<List<int>>(
           targetUrl,
@@ -1255,23 +1626,26 @@ class DirectJmSource implements ComicDataSource {
             receiveTimeout: const Duration(seconds: 12),
             headers: {
               'X-Requested-With': 'com.JMComic3.app',
-              'Referer': 'https://${_apiDomains.first}',
+              'Referer': 'https://${_orderedApiDomains.first}',
             },
           ),
         );
+        sw.stop();
         final raw = Uint8List.fromList(resp.data ?? const []);
         if (raw.isEmpty) {
           _demoteImageHost(host);
           continue;
         }
-        _demotedImageHosts.remove(host);
+        _imageHealth.recordSuccess(host, latencyMs: sw.elapsedMilliseconds);
         final num = JmImageDecoder.getNumByUrl(item.scrambleId, targetUrl);
         return await JmImageDecoder.decodeStrips(raw, num, fastBmp: fastDecode);
       } on DioException catch (e) {
+        sw.stop();
         if (CancelToken.isCancel(e)) rethrow;
         _demoteImageHost(host);
         lastErr = e;
       } catch (e) {
+        sw.stop();
         _demoteImageHost(host);
         lastErr = e;
       }
@@ -1730,22 +2104,88 @@ class DirectJmSource implements ComicDataSource {
     });
   }
 
-  String _resolveAssetUrl(String raw) {
+  Map<String, String> get _imageHeaders => {
+        'X-Requested-With': 'com.JMComic3.app',
+        'Referer': 'https://${_orderedApiDomains.first}',
+      };
+
+  List<String> _resolveAssetUrls(String raw) {
     final s = raw.trim();
-    if (s.isEmpty) return '';
-    if (s.startsWith('http://') || s.startsWith('https://')) return s;
-    if (s.startsWith('//')) return 'https:$s';
-    final dom = _orderedImageDomains.isNotEmpty ? _orderedImageDomains.first : defaultImageDomains.first;
-    return 'https://$dom/${s.replaceFirst(RegExp(r'^/+'), '')}';
+    if (s.isEmpty) return const [];
+    final ordered = _orderedImageDomains;
+    if (!s.startsWith('http://') && !s.startsWith('https://') && !s.startsWith('//')) {
+      final cleanPath = s.replaceFirst(RegExp(r'^/+'), '');
+      return ordered.take(3).map((host) => 'https://$host/$cleanPath').toList();
+    }
+    final normalized = s.startsWith('//') ? 'https:$s' : s;
+    final uri = Uri.tryParse(normalized);
+    if (uri == null || uri.host.isEmpty || uri.path.isEmpty) {
+      return [normalized];
+    }
+    final primaryHost = uri.host.trim();
+    final canRewriteHost = uri.path.startsWith('/media/') || _imageDomains.contains(primaryHost);
+    if (!canRewriteHost) {
+      return [normalized];
+    }
+
+    final out = <String>[];
+    final seen = <String>{};
+    void addCandidate(String url) {
+      if (url.isNotEmpty && seen.add(url)) {
+        out.add(url);
+      }
+    }
+
+    final pinnedSet = _pinnedImageDomains.map((h) => h.trim()).where((h) => h.isNotEmpty).toSet();
+    final primaryDemoted = _isHostDemoted(primaryHost);
+    final preferPinnedFirst = pinnedSet.isNotEmpty &&
+        !pinnedSet.contains(primaryHost) &&
+        pinnedSet.any((h) => !_isHostDemoted(h));
+
+    if (preferPinnedFirst) {
+      for (final host in ordered) {
+        if (pinnedSet.contains(host) && !_isHostDemoted(host)) {
+          addCandidate(uri.replace(host: host).toString());
+          break;
+        }
+      }
+      if (!primaryDemoted && out.length < 3) {
+        addCandidate(normalized);
+      }
+    } else if (!primaryDemoted) {
+      addCandidate(normalized);
+    }
+    for (final host in ordered) {
+      if (out.length >= 3) break;
+      if (!_isHostDemoted(host)) {
+        addCandidate(uri.replace(host: host).toString());
+      }
+    }
+    if (out.isEmpty || (primaryDemoted && out.length < 3)) {
+      addCandidate(normalized);
+    }
+    for (final host in ordered) {
+      if (out.length >= 3) break;
+      addCandidate(uri.replace(host: host).toString());
+    }
+    return out;
+  }
+
+  String _resolveAssetUrl(String raw) {
+    final urls = _resolveAssetUrls(raw);
+    return urls.isNotEmpty ? urls.first : '';
   }
 
   NovelSummaryModel _parseDirectNovelSummary(Map<String, dynamic> m) {
     final rawImg = '${m['image'] ?? m['pic_s'] ?? m['images'] ?? ''}';
+    final covers = _resolveAssetUrls(rawImg);
     return NovelSummaryModel(
       id: '${m['id'] ?? m['nid'] ?? ''}'.trim(),
       name: cleanCommentHtml('${m['name'] ?? m['title'] ?? ''}'),
       author: cleanCommentHtml('${m['author'] ?? ''}'),
-      coverUrl: _resolveAssetUrl(rawImg),
+      coverUrl: covers.isNotEmpty ? covers.first : '',
+      coverFallbacks: covers.length > 1 ? covers.skip(1).toList() : const [],
+      coverHeaders: covers.isNotEmpty ? _imageHeaders : const {},
       liked: m['liked'] == true,
       isFavorite: m['is_favorite'] is bool ? m['is_favorite'] as bool : null,
       updateAt: '${m['update_at'] ?? m['chapter_update_at'] ?? ''}'.trim(),
@@ -1815,10 +2255,13 @@ class DirectJmSource implements ComicDataSource {
         .whereType<Map>()
         .map((e) => _parseRawComment(Map<String, dynamic>.from(e)))
         .toList();
+    final covers = _resolveAssetUrls('${d['images'] ?? d['image'] ?? ''}');
     return NovelDetailModel(
       id: '${d['id'] ?? novelId}',
       name: cleanCommentHtml('${d['name'] ?? ''}'),
-      coverUrl: _resolveAssetUrl('${d['images'] ?? d['image'] ?? ''}'),
+      coverUrl: covers.isNotEmpty ? covers.first : '',
+      coverFallbacks: covers.length > 1 ? covers.skip(1).toList() : const [],
+      coverHeaders: covers.isNotEmpty ? _imageHeaders : const {},
       description: cleanCommentHtml('${d['description'] ?? ''}'),
       totalViews: '${d['total_views'] ?? '0'}',
       likes: '${d['likes'] ?? '0'}',

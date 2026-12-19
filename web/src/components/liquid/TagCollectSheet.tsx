@@ -169,7 +169,7 @@ export function TagCollectSheet({
           type="button"
           onClick={() => {
             onClose();
-            navigate(`/search?q=${encodeURIComponent(cleanTag)}&type=tag`);
+            navigate(`/search?q=${encodeURIComponent(cleanTag)}`);
           }}
           className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-full text-[13.5px] font-semibold cursor-pointer liquid-tactile"
           style={{

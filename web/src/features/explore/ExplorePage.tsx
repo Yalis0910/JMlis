@@ -248,7 +248,7 @@ export function ExplorePage() {
                       <button
                         key={`${idx}-${tag}`}
                         type="button"
-                        onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`)}
+                        onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}`)}
                         className="min-h-[28px] px-2.5 py-0.5 rounded-full text-[12px] font-medium cursor-pointer liquid-tactile"
                         style={{
                           backgroundColor: 'var(--liquid-fill-soft)',

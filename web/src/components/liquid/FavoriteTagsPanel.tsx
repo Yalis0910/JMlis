@@ -102,7 +102,7 @@ export function FavoriteTagsPanel({
     if (onSelectTag) {
       onSelectTag(tag);
     } else {
-      navigate(`/search?q=${encodeURIComponent(tag)}&type=tag`);
+      navigate(`/search?q=${encodeURIComponent(tag)}`);
     }
   };
 
