@@ -175,56 +175,92 @@ class DownloadManager:
             t.start()
 
     def _dispatcher_loop(self) -> None:
-        while True:
-            task_tuple = None
-            with self._cond:
-                while True:
-                    max_conc = max(1, int(config_manager.get_settings().max_concurrent_downloads))
-                    if self._queue and self._active_workers < max_conc:
-                        deferred: List[str] = []
-                        while self._queue:
-                            tid = self._queue.popleft()
-                            t = self._tasks.get(tid)
-                            if not t or t.get("status") != "pending":
-                                continue
-                            if tid in self._active_task_ids:
-                                deferred.append(tid)
-                                continue
-                            t["status"] = "running"
-                            t["updated_at"] = time.time()
-                            snap = dict(t)
-                            self._active_workers += 1
-                            self._active_task_ids.add(tid)
-                            stop_ev = self._stop_events.get(tid)
-                            if stop_ev is None:
-                                stop_ev = threading.Event()
-                                self._stop_events[tid] = stop_ev
-                            task_tuple = (
-                                tid,
-                                str(t["album_id"]),
-                                str(t["download_type"]),
-                                str(t["photo_id"]) if t.get("photo_id") else None,
-                                snap,
-                                stop_ev,
-                            )
-                            break
-                        if deferred:
-                            for d_tid in reversed(deferred):
-                                self._queue.appendleft(d_tid)
-                    if task_tuple is not None:
-                        break
-                    self._cond.wait(timeout=1.0)
+        try:
+            while True:
+                task_tuple = None
+                try:
+                    with self._cond:
+                        while True:
+                            max_conc = max(1, int(config_manager.get_settings().max_concurrent_downloads))
+                            if self._queue and self._active_workers < max_conc:
+                                deferred: List[str] = []
+                                while self._queue:
+                                    tid = self._queue.popleft()
+                                    t = self._tasks.get(tid)
+                                    if not t or t.get("status") != "pending":
+                                        continue
+                                    if tid in self._active_task_ids:
+                                        deferred.append(tid)
+                                        continue
+                                    t["status"] = "running"
+                                    t["updated_at"] = time.time()
+                                    snap = dict(t)
+                                    self._active_workers += 1
+                                    self._active_task_ids.add(tid)
+                                    stop_ev = self._stop_events.get(tid)
+                                    if stop_ev is None:
+                                        stop_ev = threading.Event()
+                                        self._stop_events[tid] = stop_ev
+                                    task_tuple = (
+                                        tid,
+                                        str(t["album_id"]),
+                                        str(t["download_type"]),
+                                        str(t["photo_id"]) if t.get("photo_id") else None,
+                                        snap,
+                                        stop_ev,
+                                    )
+                                    break
+                                if deferred:
+                                    for d_tid in reversed(deferred):
+                                        self._queue.appendleft(d_tid)
+                            if task_tuple is not None:
+                                break
+                            self._cond.wait(timeout=1.0)
+                except Exception as exc:
+                    logger.exception("下载分发器等待/取任务异常: %s", exc)
+                    time.sleep(1.0)
+                    continue
 
-            tid, album_id, dl_type, photo_id, snap, stop_ev = task_tuple
-            self._persist_async(snap)
-            self._broadcast("task_update", snap)
-            worker = threading.Thread(
-                target=self._worker_wrapper,
-                args=(tid, album_id, dl_type, photo_id, stop_ev),
-                daemon=True,
-                name=f"dl-{tid}",
-            )
-            worker.start()
+                tid, album_id, dl_type, photo_id, snap, stop_ev = task_tuple
+                try:
+                    self._persist_async(snap)
+                except Exception as exc:
+                    logger.warning("下载任务状态异步持久化失败 (%s): %s", tid, exc)
+                try:
+                    self._broadcast("task_update", snap)
+                except Exception as exc:
+                    logger.warning("下载任务广播失败 (%s): %s", tid, exc)
+                try:
+                    worker = threading.Thread(
+                        target=self._worker_wrapper,
+                        args=(tid, album_id, dl_type, photo_id, stop_ev),
+                        daemon=True,
+                        name=f"dl-{tid}",
+                    )
+                    worker.start()
+                except Exception as exc:
+                    logger.exception("启动下载工作线程失败 (%s): %s", tid, exc)
+                    with self._cond:
+                        self._active_task_ids.discard(tid)
+                        self._active_workers = max(0, self._active_workers - 1)
+                        t = self._tasks.get(tid)
+                        if t:
+                            t["status"] = "failed"
+                            t["error"] = f"启动下载线程失败: {exc}"
+                            t["updated_at"] = time.time()
+                            fail_snap = dict(t)
+                        else:
+                            fail_snap = None
+                        self._cond.notify_all()
+                    if fail_snap:
+                        try:
+                            self._persist_async(fail_snap)
+                            self._broadcast("task_update", fail_snap)
+                        except Exception:
+                            pass
+        finally:
+            with self._lock:
+                self._dispatcher_started = False
 
     def _worker_wrapper(
         self,
@@ -244,7 +280,7 @@ class DownloadManager:
                 self._active_workers = max(0, self._active_workers - 1)
                 self._cond.notify_all()
 
-    async def startup(self) -> None:
+    async def startup(self, start_dispatcher: bool = True) -> None:
         self._loop = asyncio.get_running_loop()
         await self.repo.mark_interrupted_on_boot()
         rows = await self.repo.list_tasks()
@@ -258,6 +294,10 @@ class DownloadManager:
                 if tid not in self._queue:
                     self._queue.append(tid)
                     self._stop_events[tid] = threading.Event()
+        if start_dispatcher:
+            self.start_dispatcher()
+
+    def start_dispatcher(self) -> None:
         self._ensure_dispatcher()
 
     def subscribe(self) -> asyncio.Queue:
@@ -360,10 +400,13 @@ class DownloadManager:
             }
             self._tasks[task_id] = task
             self._stop_events[task_id] = threading.Event()
-            self._queue.append(task_id)
             snap = dict(task)
-            self._cond.notify_all()
         await self.repo.upsert_task(snap)
+        with self._cond:
+            cur = self._tasks.get(task_id)
+            if cur and cur.get("status") == "pending" and task_id not in self._queue:
+                self._queue.append(task_id)
+                self._cond.notify_all()
         self._broadcast("task_update", snap)
         return snap
 
@@ -405,10 +448,13 @@ class DownloadManager:
             task["error"] = None
             task["updated_at"] = time.time()
             self._stop_events[task_id] = threading.Event()
-            self._queue.append(task_id)
             snap = dict(task)
-            self._cond.notify_all()
         await self.repo.upsert_task(snap)
+        with self._cond:
+            cur = self._tasks.get(task_id)
+            if cur and cur.get("status") == "pending" and task_id not in self._queue:
+                self._queue.append(task_id)
+                self._cond.notify_all()
         self._broadcast("task_update", snap)
         return snap
 
@@ -419,9 +465,13 @@ class DownloadManager:
                 ev.set()
             task = self._tasks.get(task_id)
             if task and task["status"] in ("running", "pending"):
+                was_pending = task["status"] == "pending"
                 task["status"] = "cancelled"
                 task["updated_at"] = time.time()
                 snap = dict(task)
+                if was_pending and task_id not in self._active_task_ids:
+                    self._stop_events.pop(task_id, None)
+                    self._last_persist_at.pop(task_id, None)
             else:
                 snap = None
             self._cond.notify_all()
@@ -434,6 +484,7 @@ class DownloadManager:
         with self._lock:
             self._tasks.pop(task_id, None)
             self._stop_events.pop(task_id, None)
+            self._last_persist_at.pop(task_id, None)
         await self.repo.delete_task(task_id)
         self._broadcast("task_deleted", {"task_id": task_id})
 
@@ -445,6 +496,9 @@ class DownloadManager:
             ]
             for tid in to_del:
                 self._tasks.pop(tid, None)
+                if tid not in self._active_task_ids:
+                    self._stop_events.pop(tid, None)
+                    self._last_persist_at.pop(tid, None)
         await self.repo.clear_finished()
         self._broadcast("tasks_cleared", {})
 

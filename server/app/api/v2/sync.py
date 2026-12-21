@@ -2,10 +2,14 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+_MAX_SAFE_INT = 2_147_483_647
+_MAX_SAFE_TS = 9_007_199_254_740_991
 
 from app.api.v2.common import ok
 from app.core.executor import run_blocking
+from app.db.database import db as default_db
 from app.db.repositories import (
     BookmarkRepository,
     HistoryRepository,
@@ -30,16 +34,16 @@ class HistoryItemBody(BaseModel):
     title: str = ""
     chapter_title: str = ""
     cover_url: str = ""
-    page_index: int = 0
-    total_pages: int = 0
-    scroll_ratio: float = 0.0
-    updated_at: Optional[int] = None
+    page_index: int = Field(default=0, ge=0, le=_MAX_SAFE_INT)
+    total_pages: int = Field(default=0, ge=0, le=_MAX_SAFE_INT)
+    scroll_ratio: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
     deleted: bool = False
 
 
 class MergeHistoryBody(BaseModel):
     items: List[HistoryItemBody]
-    since_ms: int = 0
+    since_ms: int = Field(default=0, ge=0, le=_MAX_SAFE_TS)
 
 
 class BookmarkItemBody(BaseModel):
@@ -50,16 +54,16 @@ class BookmarkItemBody(BaseModel):
     title: str = ""
     chapter_title: str = ""
     cover_url: str = ""
-    page_index: int = 0
+    page_index: int = Field(default=0, ge=0, le=_MAX_SAFE_INT)
     note: str = ""
-    created_at: Optional[int] = None
-    updated_at: Optional[int] = None
+    created_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
     deleted: bool = False
 
 
 class MergeBookmarksBody(BaseModel):
     items: List[BookmarkItemBody]
-    since_ms: int = 0
+    since_ms: int = Field(default=0, ge=0, le=_MAX_SAFE_TS)
 
 
 class ShelfBody(BaseModel):
@@ -235,11 +239,11 @@ class TrackComicBody(BaseModel):
     album_id: str
     title: str = ""
     cover_url: str = ""
-    known_chapter_count: int = 1
+    known_chapter_count: int = Field(default=1, ge=0, le=_MAX_SAFE_INT)
     latest_photo_id: str = ""
     has_update: bool = False
-    last_checked_at: Optional[int] = None
-    updated_at: Optional[int] = None
+    last_checked_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
     deleted: bool = False
 
 
@@ -322,15 +326,15 @@ async def check_tracked_updates(album_id: Optional[str] = Query(default=None)):
 
 class MergeTrackedBody(BaseModel):
     items: List[TrackComicBody] = []
-    since_ms: int = 0
+    since_ms: int = Field(default=0, ge=0, le=_MAX_SAFE_TS)
 
 
 class PreferencesBody(BaseModel):
     blocked_tags: Optional[List[str]] = None
-    updated_at: Optional[int] = None
-    blocked_tags_updated_at: Optional[int] = None
+    updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    blocked_tags_updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
     local_favorite_tags: Optional[List[str]] = None
-    local_favorite_tags_updated_at: Optional[int] = None
+    local_favorite_tags_updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
     merge: bool = False
 
 
@@ -441,26 +445,46 @@ async def update_preferences(body: PreferencesBody):
 # ---------- 数据备份与恢复 (Backup / Restore) ----------
 
 
+class BackupShelfItemBody(BaseModel):
+    shelf_id: Optional[str] = None
+    album_id: str
+    title: str = ""
+    author: str = ""
+    cover_url: str = ""
+    tags: List[str] = []
+    added_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    deleted: bool = False
+
+
+class BackupShelfBody(BaseModel):
+    shelf_id: Optional[str] = None
+    name: str = ""
+    description: str = ""
+    created_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
+    deleted: bool = False
+    items: List[BackupShelfItemBody] = []
+
+
 class BackupRestoreBody(BaseModel):
-    version: int = 1
-    history: List[Dict[str, Any]] = []
-    bookmarks: List[Dict[str, Any]] = []
-    shelves: List[Dict[str, Any]] = []
-    tracked: List[Dict[str, Any]] = []
+    version: int = Field(default=1, ge=1, le=_MAX_SAFE_INT)
+    history: List[HistoryItemBody] = []
+    bookmarks: List[BookmarkItemBody] = []
+    shelves: List[BackupShelfBody] = []
+    tracked: List[TrackComicBody] = []
     blocked_tags: List[str] = []
+    blocked_tags_updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
     local_favorite_tags: List[str] = []
+    local_favorite_tags_updated_at: Optional[int] = Field(default=None, ge=0, le=_MAX_SAFE_TS)
 
 
 @router.get("/backup")
 async def export_backup():
-    history = await history_repo.list_history(limit=10000)
-    bookmarks = await bookmark_repo.list_bookmarks(limit=10000)
-    shelves = await shelf_repo.list_shelves()
-    shelves_full = []
-    for s in shelves:
-        items = await shelf_repo.list_shelf_items(s["shelf_id"])
-        shelves_full.append({**s, "items": items})
-    tracked = await tracked_repo.list_tracked()
+    history = await history_repo.list_all_for_backup()
+    bookmarks = await bookmark_repo.list_all_for_backup()
+    shelves_full = await shelf_repo.list_all_shelves_for_backup()
+    tracked = await tracked_repo.list_tracked(include_deleted=True)
     prefs = await pref_repo.get_all_preferences()
     return ok(
         {
@@ -471,7 +495,9 @@ async def export_backup():
             "shelves": shelves_full,
             "tracked": tracked,
             "blocked_tags": prefs["blocked_tags"],
+            "blocked_tags_updated_at": prefs["blocked_tags_updated_at"],
             "local_favorite_tags": prefs["local_favorite_tags"],
+            "local_favorite_tags_updated_at": prefs["local_favorite_tags_updated_at"],
         }
     )
 
@@ -483,41 +509,78 @@ async def restore_backup(body: BackupRestoreBody):
     s_count = 0
     t_count = 0
 
-    for h in body.history:
-        if h.get("album_id"):
-            await history_repo.upsert(h)
-            h_count += 1
-
-    for b in body.bookmarks:
-        if b.get("album_id") and b.get("photo_id"):
-            await bookmark_repo.upsert(b)
-            b_count += 1
-
+    shelf_records: List[Dict[str, Any]] = []
+    shelf_item_records: List[Dict[str, Any]] = []
     for s in body.shelves:
-        name = str(s.get("name") or "").strip()
-        if not name:
+        name = str(s.name or "").strip()
+        sid = str(s.shelf_id or "").strip()
+        if not name and not sid:
             continue
-        saved_shelf = await shelf_repo.upsert_shelf(
-            s.get("shelf_id"),
-            name,
-            str(s.get("description") or ""),
+        if not sid:
+            import uuid
+            sid = f"shelf_{uuid.uuid4().hex[:10]}"
+        shelf_records.append(
+            {
+                "shelf_id": sid,
+                "name": name or "未命名书单",
+                "description": str(s.description or ""),
+                "created_at": s.created_at,
+                "updated_at": s.updated_at,
+                "deleted": s.deleted,
+            }
         )
-        sid = saved_shelf["shelf_id"]
         s_count += 1
-        for it in s.get("items") or []:
-            if it.get("album_id"):
-                await shelf_repo.add_item(sid, it)
+        for it in s.items:
+            aid = str(it.album_id or "").strip()
+            if aid:
+                shelf_item_records.append(
+                    {
+                        **it.model_dump(),
+                        "shelf_id": it.shelf_id or sid,
+                    }
+                )
 
-    for tr in body.tracked:
-        if tr.get("album_id"):
-            await tracked_repo.upsert_tracked(tr)
-            t_count += 1
+    async with default_db.connect() as conn:
+        await conn.execute("BEGIN IMMEDIATE")
+        for h in body.history:
+            if str(h.album_id or "").strip():
+                await history_repo.upsert(h.model_dump(), conn=conn)
+                h_count += 1
 
-    if body.blocked_tags:
-        await pref_repo.set_blocked_tags(body.blocked_tags, merge=True)
+        for b in body.bookmarks:
+            if str(b.album_id or "").strip() and str(b.photo_id or "").strip():
+                await bookmark_repo.upsert(b.model_dump(), conn=conn)
+                b_count += 1
 
-    if body.local_favorite_tags:
-        await pref_repo.set_local_favorite_tags(body.local_favorite_tags, merge=True)
+        if shelf_records or shelf_item_records:
+            await shelf_repo.merge_shelves(shelf_records, shelf_item_records, conn=conn)
+
+        for tr in body.tracked:
+            if str(tr.album_id or "").strip():
+                await tracked_repo.upsert_tracked(tr.model_dump(), lww=True, conn=conn)
+                t_count += 1
+
+        if body.blocked_tags_updated_at is not None:
+            await pref_repo.set_blocked_tags(
+                body.blocked_tags,
+                updated_at=body.blocked_tags_updated_at,
+                merge=False,
+                conn=conn,
+            )
+        elif body.blocked_tags:
+            await pref_repo.set_blocked_tags(body.blocked_tags, merge=True, conn=conn)
+
+        if body.local_favorite_tags_updated_at is not None:
+            await pref_repo.set_local_favorite_tags(
+                body.local_favorite_tags,
+                updated_at=body.local_favorite_tags_updated_at,
+                merge=False,
+                conn=conn,
+            )
+        elif body.local_favorite_tags:
+            await pref_repo.set_local_favorite_tags(body.local_favorite_tags, merge=True, conn=conn)
+
+        await conn.commit()
 
     return ok(
         {

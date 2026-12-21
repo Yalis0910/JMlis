@@ -498,7 +498,7 @@ export function HomePage() {
                               return;
                             }
                             navigate(
-                              `/read/${nav.resumeSource}/${item.album_id}/${nav.resumePhotoId}?page=${item.page_index}`
+                              `/read/${encodeURIComponent(nav.resumeSource)}/${encodeURIComponent(item.album_id)}/${encodeURIComponent(nav.resumePhotoId)}?page=${item.page_index}`
                             );
                           }}
                           className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"

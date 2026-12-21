@@ -12,7 +12,7 @@ import {
   Send,
 } from 'lucide-react';
 import { api, type HistoryItem } from '../../api/client';
-import { useAppStore } from '../../stores/useAppStore';
+import { useAppStore, type ReaderBackdropMode } from '../../stores/useAppStore';
 import { useI18n } from '../../i18n/useI18n';
 import {
   convertSimplifiedToTraditional,
@@ -22,7 +22,7 @@ import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { BottomSheet } from '../../components/liquid/LiquidControls';
 import { CommentCard } from '../../components/liquid/CommentCard';
 
-type BackdropTheme = 'paper' | 'obsidian' | 'black';
+type BackdropTheme = ReaderBackdropMode;
 
 const THEME_STYLES: Record<BackdropTheme, { bg: string; fg: string; muted: string }> = {
   paper: { bg: '#F3F2ED', fg: '#202929', muted: '#5D6C6B' },
@@ -35,10 +35,10 @@ export function NovelReaderPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, td, convertRemote } = useI18n();
-  const { showToast } = useAppStore();
+  const { showToast, novelReaderBg, setNovelReaderBg } = useAppStore();
+  const backdrop: BackdropTheme = novelReaderBg in THEME_STYLES ? novelReaderBg : 'paper';
 
   const [fontSize, setFontSize] = useState(17);
-  const [backdrop, setBackdrop] = useState<BackdropTheme>('paper');
   const [lang, setLang] = useState<'0' | '1'>(() => (convertRemote ? '1' : '0'));
   const [tocOpen, setTocOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -60,22 +60,6 @@ export function NovelReaderPage() {
     coverUrl: '',
     ready: false,
   });
-
-  useEffect(() => {
-    setCommentText('');
-    const chapterKey = `${id}|${ncid}`;
-    if (activeChapterKeyRef.current !== chapterKey) {
-      activeChapterKeyRef.current = chapterKey;
-      restoredForKeyRef.current = '';
-      scrollRatioRef.current = 0;
-      lastSavedKeyRef.current = '';
-      pendingHistoryRef.current = null;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-    }
-  }, [id, ncid]);
 
   const { data: userStatus } = useQuery({
     queryKey: ['userStatus'],
@@ -140,8 +124,8 @@ export function NovelReaderPage() {
       lastSavedKeyRef.current = dedupeKey;
 
       queryClient.setQueryData<HistoryItem[]>(['history'], (prev) => {
+        if (!prev) return prev;
         const entry: HistoryItem = { ...payload };
-        if (!prev) return [entry];
         return [entry, ...prev.filter((h) => String(h.album_id) !== albumId)];
       });
 
@@ -175,10 +159,29 @@ export function NovelReaderPage() {
     [commitHistorySave]
   );
 
+  useEffect(() => {
+    setCommentText('');
+    const chapterKey = `${id}|${ncid}`;
+    if (activeChapterKeyRef.current !== chapterKey) {
+      if (activeChapterKeyRef.current) {
+        flushPendingHistory(true);
+      }
+      activeChapterKeyRef.current = chapterKey;
+      restoredForKeyRef.current = '';
+      scrollRatioRef.current = 0;
+      lastSavedKeyRef.current = '';
+      pendingHistoryRef.current = null;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    }
+  }, [id, ncid, flushPendingHistory]);
+
   // Restore saved intra-chapter scroll position once both chapter text and history are available.
   useEffect(() => {
     if (!id || !ncid || !chapterQuery.data) return;
-    if (historyQuery.isLoading) return;
+    if (historyQuery.data === undefined && (historyQuery.isPending || historyQuery.isFetching)) return;
     const chapterKey = `${id}|${ncid}`;
     if (restoredForKeyRef.current === chapterKey) return;
 
@@ -196,9 +199,12 @@ export function NovelReaderPage() {
         if (savedRatio > 0.005 && maxScroll > 0) {
           window.scrollTo({ top: Math.round(savedRatio * maxScroll), behavior: 'auto' });
           scrollRatioRef.current = savedRatio;
-        } else {
+        } else if (maxScroll > 0) {
           window.scrollTo({ top: 0, behavior: 'auto' });
           scrollRatioRef.current = 0;
+        } else {
+          // 内容不足一屏或尚未展开时保留已有 scrollRatio，避免把其他端记录覆写成 0
+          scrollRatioRef.current = savedRatio;
         }
         restoredForKeyRef.current = chapterKey;
 
@@ -224,12 +230,20 @@ export function NovelReaderPage() {
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [id, ncid, chapterQuery.data, historyQuery.isLoading, historyQuery.data, commitHistorySave]);
+  }, [
+    id,
+    ncid,
+    chapterQuery.data,
+    historyQuery.isPending,
+    historyQuery.isFetching,
+    historyQuery.data,
+    commitHistorySave,
+  ]);
 
   useEffect(() => {
     const chap = chapterQuery.data;
     const detail = detailQuery.data;
-    const ready = Boolean(id && ncid && chap && !detailQuery.isLoading);
+    const ready = Boolean(id && ncid && chap && detail && chapters.length > 0 && currentIdx >= 0);
     const pageIndex = currentIdx >= 0 ? currentIdx : 0;
     const totalPages = chapters.length;
     const title = detail?.name || '';
@@ -480,7 +494,7 @@ export function NovelReaderPage() {
                   <button
                     key={themeKey}
                     type="button"
-                    onClick={() => setBackdrop(themeKey)}
+                    onClick={() => setNovelReaderBg(themeKey)}
                     className="w-7 h-7 rounded-full border-2 cursor-pointer"
                     style={{
                       backgroundColor: THEME_STYLES[themeKey].bg,

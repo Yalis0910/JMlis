@@ -23,8 +23,9 @@ async def lifespan(_app: FastAPI):
     config_manager.ensure_option_file()
     config_manager.apply_pinned_api_domains()
     await db.init()
-    await download_manager.startup()
+    await download_manager.startup(start_dispatcher=False)
     await library_service.scan()
+    download_manager.start_dispatcher()
     yield
 
 

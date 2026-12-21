@@ -147,4 +147,8 @@ async def require_panel_access(
         candidate = authorization[7:].strip()
 
     if not candidate or not verify_panel_token(candidate):
-        raise HTTPException(status_code=401, detail="需要局域网访问解锁（PIN Token 无效或已过期）")
+        raise HTTPException(
+            status_code=401,
+            detail="需要局域网访问解锁（PIN Token 无效或已过期）",
+            headers={"X-Pin-Required": "1"},
+        )

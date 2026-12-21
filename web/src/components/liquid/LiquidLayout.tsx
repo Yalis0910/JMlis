@@ -75,8 +75,15 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
     staleTime: 10 * 60 * 1000,
   });
 
+  const lookupSeqRef = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lookupSeqRef.current += 1;
+      return;
+    }
     setQ('');
     setLookingUp(false);
     const onEsc = (e: KeyboardEvent) => {
@@ -92,10 +99,12 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
     const clean = keyword.trim();
     if (!clean || lookingUp) return;
     addRecentSearch(clean);
+    const seq = ++lookupSeqRef.current;
     if (type === 'all' && !bypassIdLookup) {
       setLookingUp(true);
       try {
         const res = await lookupComicById(clean, queryClient);
+        if (!openRef.current || lookupSeqRef.current !== seq) return;
         if (res.matched) {
           onClose();
           if (res.found) {
@@ -108,9 +117,12 @@ function QuickSearchModal({ open, onClose }: { open: boolean; onClose: () => voi
           }
         }
       } finally {
-        setLookingUp(false);
+        if (lookupSeqRef.current === seq) {
+          setLookingUp(false);
+        }
       }
     }
+    if (!openRef.current || lookupSeqRef.current !== seq) return;
     onClose();
     navigate(`/search?q=${encodeURIComponent(clean)}&type=${type}`);
   };

@@ -53,6 +53,8 @@ async def get_photo(photo_id: str):
     try:
         data = await run_blocking(jm_adapter.get_photo_detail, photo_id)
         return ok(data)
+    except MissingAlbumPhotoException:
+        raise HTTPException(status_code=404, detail=f"未找到章节 JM{photo_id} 对应的内容")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

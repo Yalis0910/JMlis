@@ -44,7 +44,10 @@ export function resolveHistoryCoverUrl(item: HistoryItem, localItem?: LocalComic
     return raw;
   }
   if (localItem) {
-    return localItem.format === 'pdf' ? '' : `/api/v2/library/${item.album_id}/cover`;
+    return localItem.format === 'pdf' ? '' : `/api/v2/library/${encodeURIComponent(item.album_id)}/cover`;
+  }
+  if (item.source === 'offline' || item.source === 'local' || item.local_format === 'pdf') {
+    return '';
   }
   if (/^\d+$/.test(item.album_id)) {
     return `/api/v2/media/cover/${item.album_id}`;
@@ -62,12 +65,14 @@ export function resolveHistoryNavigation(item: HistoryItem, localItem?: LocalCom
   if (isNovelHistoryItem(item)) {
     const novelId = getNovelIdFromHistory(item);
     const hasChapter = Boolean(item.photo_id);
+    const encNovelId = encodeURIComponent(novelId);
+    const encPhotoId = encodeURIComponent(item.photo_id);
     return {
       kind: 'detail',
-      path: `/novel/${novelId}`,
+      path: `/novel/${encNovelId}`,
       resumeSource: 'online',
       resumePhotoId: item.photo_id,
-      resumePath: hasChapter ? `/novel/${novelId}/chapter/${item.photo_id}` : `/novel/${novelId}`,
+      resumePath: hasChapter ? `/novel/${encNovelId}/chapter/${encPhotoId}` : `/novel/${encNovelId}`,
       isNovel: true,
       showResumeButton: hasChapter,
     };
@@ -115,7 +120,7 @@ export function resolveHistoryNavigation(item: HistoryItem, localItem?: LocalCom
 
     return {
       kind: 'reader',
-      path: `/read/local/${item.album_id}/${localPhotoId}?page=${item.page_index}`,
+      path: `/read/local/${encodeURIComponent(item.album_id)}/${encodeURIComponent(localPhotoId)}?page=${item.page_index}`,
       showResumeButton: false,
     };
   }

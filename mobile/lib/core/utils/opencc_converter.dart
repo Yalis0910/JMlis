@@ -293,6 +293,11 @@ class OpenCcManager {
   String _convertWith(OpenCcConverter? conv, Map<String, String> cache, String text) {
     if (text.isEmpty || _isAsciiOnly(text) || conv == null) return text;
 
+    // 跳过超长整章文本缓存，避免长时间阅读小说导致内存膨胀
+    if (text.length > 4096) {
+      return conv.convert(text);
+    }
+
     final cached = cache.remove(text);
     if (cached != null) {
       cache[text] = cached;

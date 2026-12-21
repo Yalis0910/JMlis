@@ -185,6 +185,12 @@ export function CreatorAuthorPage() {
                 role="button"
                 tabIndex={0}
                 onClick={() => navigate(`/creator-work/${w.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(`/creator-work/${w.id}`);
+                  }
+                }}
                 className="liquid-solid-card liquid-card-hover p-2.5 flex flex-col gap-2 cursor-pointer"
               >
                 <div className="relative aspect-[3/4] rounded-[15px] overflow-hidden">

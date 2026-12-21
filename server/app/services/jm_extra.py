@@ -279,7 +279,9 @@ class JMNovelCreatorMixin:
             detail_data = getattr(detail_resp, "res_data", None)
             if isinstance(detail_data, dict) and isinstance(detail_data.get("is_favorite"), bool):
                 was_fav = detail_data["is_favorite"]
-        except Exception:
+        except Exception as exc:
+            if self._is_auth_exc(exc):
+                raise
             was_fav = None
 
         if was_fav is True:

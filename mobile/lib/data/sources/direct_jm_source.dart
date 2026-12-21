@@ -313,7 +313,7 @@ class DirectJmSource implements ComicDataSource {
   ];
 
   static const _kUsername = 'direct_jm_username';
-  static const _kPassword = 'direct_jm_password';
+  static const _kLegacyPassword = 'direct_jm_password';
   static const _kAvs = 'direct_jm_avs';
   static const _kProfile = 'direct_jm_profile';
   static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
@@ -343,7 +343,7 @@ class DirectJmSource implements ComicDataSource {
   bool _domainsInitialized = false;
   DateTime? _lastInitAttempt;
   Future<void>? _readyFuture;
-  bool _sessionLoaded = false;
+  Future<void>? _sessionLoadFuture;
   final Map<String, String> _cookies = {};
   final Map<String, ({DateTime fetchedAt, PagedComicsResult result})> _pagedCache = {};
   UserAccountStatus _account = UserAccountStatus.empty;
@@ -460,33 +460,44 @@ class DirectJmSource implements ComicDataSource {
     }
   }
 
-  Future<void> _ensureSessionLoaded() async {
-    if (_sessionLoaded) return;
-    _sessionLoaded = true;
-    final prefs = await SharedPreferences.getInstance();
-    final avs = prefs.getString(_kAvs) ?? '';
-    final rawProfile = prefs.getString(_kProfile);
-    _pinnedApiDomains = prefs.getStringList(_kPinnedApiDomains) ?? const [];
-    _pinnedImageDomains = prefs.getStringList(_kPinnedImageDomains) ?? const [];
-    _applyPinnedDomains();
-    if (avs.isNotEmpty) {
-      _cookies['AVS'] = avs;
-    }
-    if (rawProfile != null && rawProfile.isNotEmpty) {
+  Future<void> _ensureSessionLoaded() {
+    final existing = _sessionLoadFuture;
+    if (existing != null) return existing;
+    final future = () async {
       try {
-        _account = UserAccountStatus.fromJson(
-          Map<String, dynamic>.from(jsonDecode(rawProfile) as Map),
-        );
-      } catch (_) {}
-    }
+        final prefs = await SharedPreferences.getInstance();
+        // 清理旧版本遗留的明文密码
+        if (prefs.containsKey(_kLegacyPassword)) {
+          await prefs.remove(_kLegacyPassword);
+        }
+        final avs = prefs.getString(_kAvs) ?? '';
+        final rawProfile = prefs.getString(_kProfile);
+        _pinnedApiDomains = prefs.getStringList(_kPinnedApiDomains) ?? const [];
+        _pinnedImageDomains = prefs.getStringList(_kPinnedImageDomains) ?? const [];
+        _applyPinnedDomains();
+        if (avs.isNotEmpty) {
+          _cookies['AVS'] = avs;
+        }
+        if (rawProfile != null && rawProfile.isNotEmpty) {
+          try {
+            _account = UserAccountStatus.fromJson(
+              Map<String, dynamic>.from(jsonDecode(rawProfile) as Map),
+            );
+          } catch (_) {}
+        }
+      } catch (_) {
+        _sessionLoadFuture = null;
+        rethrow;
+      }
+    }();
+    _sessionLoadFuture = future;
+    return future;
   }
 
-  Future<void> _persistSession(UserAccountStatus account, {String? password}) async {
+  Future<void> _persistSession(UserAccountStatus account) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kUsername, account.username);
-    if (password != null) {
-      await prefs.setString(_kPassword, password);
-    }
+    await prefs.remove(_kLegacyPassword);
     final avs = _cookies['AVS'] ?? '';
     await prefs.setString(_kAvs, avs);
     await prefs.setString(_kProfile, jsonEncode(account.toJson()));
@@ -650,7 +661,7 @@ class DirectJmSource implements ComicDataSource {
         final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
         final code = jsonMap['code'];
         if (code != null && code != 200 && code != 0) {
-          throw Exception(jsonMap['errorMsg'] ?? jsonMap['msg'] ?? 'API code=$code');
+          throw _JmApiBusinessException('${jsonMap['errorMsg'] ?? jsonMap['msg'] ?? 'API code=$code'}');
         }
         final encoded = '${jsonMap['data'] ?? ''}';
         if (encoded.isEmpty) {
@@ -674,6 +685,10 @@ class DirectJmSource implements ComicDataSource {
         }
         _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
         return parsed;
+      } on _JmApiBusinessException {
+        sw.stop();
+        // 业务错误不代表节点不可用，避免误冷却全部 API 节点
+        rethrow;
       } on DioException catch (e) {
         sw.stop();
         if (CancelToken.isCancel(e)) rethrow;
@@ -1639,6 +1654,10 @@ class DirectJmSource implements ComicDataSource {
         _imageHealth.recordSuccess(host, latencyMs: sw.elapsedMilliseconds);
         final num = JmImageDecoder.getNumByUrl(item.scrambleId, targetUrl);
         return await JmImageDecoder.decodeStrips(raw, num, fastBmp: fastDecode);
+      } on _JmApiBusinessException {
+        sw.stop();
+        // 业务错误不代表节点不可用，避免误冷却全部 API 节点
+        rethrow;
       } on DioException catch (e) {
         sw.stop();
         if (CancelToken.isCancel(e)) rethrow;
@@ -1683,7 +1702,7 @@ class DirectJmSource implements ComicDataSource {
       favoritesMax: parseJsonInt(data['album_favorites_max']),
     );
     _account = status;
-    await _persistSession(status, password: password);
+    await _persistSession(status);
     return status;
   }
 
@@ -1694,7 +1713,7 @@ class DirectJmSource implements ComicDataSource {
     _account = UserAccountStatus.empty;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kUsername);
-    await prefs.remove(_kPassword);
+    await prefs.remove(_kLegacyPassword);
     await prefs.remove(_kAvs);
     await prefs.remove(_kProfile);
   }
@@ -1706,16 +1725,8 @@ class DirectJmSource implements ComicDataSource {
   }
 
   Future<bool> _trySilentRelogin() async {
-    final prefs = await SharedPreferences.getInstance();
-    final u = prefs.getString(_kUsername) ?? '';
-    final p = prefs.getString(_kPassword) ?? '';
-    if (u.isEmpty || p.isEmpty) return false;
-    try {
-      await login(u, p);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    // 为避免明文持久化账号密码，不再支持无密码静默重登；会话失效时提示重新登录
+    return false;
   }
 
   bool _isAuthError(Object error) {
@@ -2605,4 +2616,12 @@ class DirectJmSource implements ComicDataSource {
   Future<void> postComment(String albumId, String comment, {String? commentId, bool spoiler = false}) {
     throw UnsupportedError('直连模式下仅支持浏览评论，发表评论请切换至局域网服务端模式');
   }
+}
+
+class _JmApiBusinessException implements Exception {
+  final String message;
+  const _JmApiBusinessException(this.message);
+
+  @override
+  String toString() => message;
 }

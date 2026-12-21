@@ -37,6 +37,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   final Map<String, FavoritePageResult> _favCache = {};
   int _favRequestSeq = 0;
+  int _novelFavRequestSeq = 0;
+  int _novelFavPageSize = 0;
 
   List<NovelSummaryModel> _novelFavs = const [];
   List<FavoriteFolder> _novelFolders = const [];
@@ -152,6 +154,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     if (!mounted) return;
     final hybrid = ref.read(hybridControllerProvider);
     if (!hybrid.account.isLoggedIn) return;
+    final reqId = ++_novelFavRequestSeq;
     setState(() {
       _novelFavLoading = true;
       _novelFavError = null;
@@ -161,7 +164,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           .read(hybridControllerProvider.notifier)
           .activeSource
           .getNovelFavorites(page: _novelPage, folderId: _novelFolderId, order: _novelOrder);
-      if (mounted) {
+      if (mounted && reqId == _novelFavRequestSeq) {
+        if (_novelPage == 1 && res.novels.isNotEmpty) {
+          _novelFavPageSize = res.novels.length;
+        }
         setState(() {
           _novelFavs = res.novels;
           _novelFavTotal = res.total;
@@ -172,7 +178,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && reqId == _novelFavRequestSeq) {
         setState(() {
           _novelFavError = '$e'.replaceFirst('Exception: ', '');
           _novelFavLoading = false;
@@ -311,6 +317,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           setState(() {
             _novelFolderId = '';
             _novelPage = 1;
+            _novelFavPageSize = 0;
           });
         }
       } else {
@@ -1127,6 +1134,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _favError = null;
           _novelFolderId = '';
           _novelPage = 1;
+          _novelFavPageSize = 0;
           _novelFavError = null;
         });
         if (next.favContentType == 'novel') {
@@ -1150,6 +1158,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _novelFavTotal = 0;
           _novelFolderId = '';
           _novelPage = 1;
+          _novelFavPageSize = 0;
           _novelFavError = null;
           _cloudTracked = const [];
           _cloudTrackedTotal = 0;
@@ -1162,6 +1171,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             _page = 1;
             _novelFolderId = '';
             _novelPage = 1;
+            _novelFavPageSize = 0;
           });
           if (next.favContentType == 'novel') {
             _loadNovelFavorites();
@@ -1383,6 +1393,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   setState(() {
                                     _novelFolderId = '';
                                     _novelPage = 1;
+                                    _novelFavPageSize = 0;
                                   });
                                   _loadNovelFavorites();
                                 },
@@ -1398,6 +1409,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                     setState(() {
                                       _novelFolderId = f.folderId;
                                       _novelPage = 1;
+                                      _novelFavPageSize = 0;
                                     });
                                     _loadNovelFavorites();
                                   },
@@ -1457,6 +1469,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               setState(() {
                                 _novelOrder = v;
                                 _novelPage = 1;
+                                _novelFavPageSize = 0;
                               });
                               _loadNovelFavorites();
                             },
@@ -1654,8 +1667,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               ),
             ),
           if (_novelPage > 1 ||
-              _novelFavs.length >= 16 ||
-              (_novelFavs.isNotEmpty && _novelFavTotal > _novelPage * _novelFavs.length))
+              (_novelFavTotal > 0 && _novelFavPageSize > 0
+                  ? (_novelPage - 1) * _novelFavPageSize + _novelFavs.length < _novelFavTotal
+                  : _novelFavs.isNotEmpty && _novelFavPageSize > 0 && _novelFavs.length >= _novelFavPageSize))
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -1673,8 +1687,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                     Text('$_novelPage', style: const TextStyle(fontWeight: FontWeight.w600)),
                     CupertinoButton(
-                      onPressed: (_novelFavs.length >= 16 ||
-                              (_novelFavs.isNotEmpty && _novelFavTotal > _novelPage * _novelFavs.length))
+                      onPressed: (_novelFavTotal > 0 && _novelFavPageSize > 0
+                              ? (_novelPage - 1) * _novelFavPageSize + _novelFavs.length < _novelFavTotal
+                              : _novelFavs.isNotEmpty && _novelFavPageSize > 0 && _novelFavs.length >= _novelFavPageSize)
                           ? () {
                               setState(() => _novelPage++);
                               _loadNovelFavorites();

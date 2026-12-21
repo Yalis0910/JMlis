@@ -145,7 +145,8 @@ export function ReaderPage() {
     showToast,
   } = useAppStore();
 
-  const startPage = Math.max(0, Number(searchParams.get('page') || 0));
+  const rawStartPage = Number(searchParams.get('page') || 0);
+  const startPage = Number.isFinite(rawStartPage) && rawStartPage >= 0 ? Math.floor(rawStartPage) : 0;
   const [currentIndex, setCurrentIndex] = useState(startPage);
   const [hudVisible, setHudVisible] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -445,6 +446,16 @@ export function ReaderPage() {
     }
   }, [albumId, currentIndex, nextEp, pages.length, queryClient, source]);
 
+  // 确保页码始终落在当前章节有效范围内（防止 ?page=abc 或同页数切章越界）
+  useEffect(() => {
+    if (pages.length === 0) return;
+    setCurrentIndex((prev) => {
+      const safe = Number.isFinite(prev) ? Math.floor(prev) : 0;
+      const clamped = Math.max(0, Math.min(pages.length - 1, safe));
+      return clamped === prev ? prev : clamped;
+    });
+  }, [pages.length, photoId, startPage]);
+
   // 条漫模式共享单一 IntersectionObserver 追踪当前页码
   useEffect(() => {
     if (readerMode !== 'vertical' || pages.length === 0) return;
@@ -499,7 +510,7 @@ export function ReaderPage() {
       const pending = pendingHistoryRef.current;
       if (!pending) return;
       pendingHistoryRef.current = null;
-      api.saveHistory(pending).catch(() => {});
+      api.saveHistory(pending, { keepalive: true }).catch(() => {});
     };
     window.addEventListener('pagehide', flushPendingHistory);
     return () => {
@@ -575,18 +586,27 @@ export function ReaderPage() {
   }, [photoId]);
 
   useEffect(() => {
-    const switchedToVertical = prevModeRef.current !== 'vertical' && readerMode === 'vertical';
-    prevModeRef.current = readerMode;
-    if (readerMode !== 'vertical' || pages.length === 0) return;
-
-    const targetIndex = switchedToVertical ? currentIndex : startPage;
-    if (!switchedToVertical) {
-      if (startPage <= 0 || initialScrolledPhotoRef.current === `${photoId}:${startPage}`) return;
-      initialScrolledPhotoRef.current = `${photoId}:${startPage}`;
+    if (readerMode !== 'vertical') {
+      prevModeRef.current = readerMode;
+      return;
     }
-    const clamped = Math.max(0, Math.min(pages.length - 1, targetIndex));
+    if (pages.length === 0) return;
+    const switchedToVertical = prevModeRef.current !== 'vertical';
+    prevModeRef.current = readerMode;
+
+    const clampedStart = Math.max(0, Math.min(pages.length - 1, startPage));
+    const targetIndex = switchedToVertical
+      ? Math.max(0, Math.min(pages.length - 1, currentIndex))
+      : clampedStart;
+    const initKey = `${photoId}:${clampedStart}`;
+    if (switchedToVertical) {
+      initialScrolledPhotoRef.current = initKey;
+    } else {
+      if (clampedStart <= 0 || initialScrolledPhotoRef.current === initKey) return;
+      initialScrolledPhotoRef.current = initKey;
+    }
     requestAnimationFrame(() => {
-      verticalRefs.current[clamped]?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      verticalRefs.current[targetIndex]?.scrollIntoView({ behavior: 'auto', block: 'start' });
     });
   }, [currentIndex, pages.length, photoId, readerMode, startPage]);
 

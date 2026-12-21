@@ -384,12 +384,41 @@ export function withPanelToken(url: string): string {
   return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
+import { useAppStore } from '../stores/useAppStore';
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
     super(message);
     this.status = status;
   }
+}
+
+function formatApiErrorDetail(detail: unknown, status: number): string {
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const obj = item as { loc?: unknown[]; msg?: string };
+          const loc = Array.isArray(obj.loc) ? obj.loc.filter((x) => x !== 'body').join('.') : '';
+          const msg = obj.msg || JSON.stringify(item);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    if (msgs.length > 0) return msgs.slice(0, 3).join('；');
+  }
+  if (detail && typeof detail === 'object') {
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return `HTTP ${status}`;
+    }
+  }
+  return `HTTP ${status}`;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -403,7 +432,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/v2${path}`, { ...init, headers });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(body?.detail || `HTTP ${res.status}`, res.status);
+    if (
+      res.status === 401 &&
+      path !== '/system/unlock' &&
+      res.headers.get('X-Pin-Required') === '1'
+    ) {
+      try {
+        localStorage.removeItem('jm_panel_token');
+      } catch {
+        // ignore storage errors
+      }
+      useAppStore.getState().setPinRequired(true);
+    }
+    throw new ApiError(formatApiErrorDetail(body?.detail, res.status), res.status);
   }
   if (!body || body.code !== 0) {
     throw new ApiError(body?.message || '请求失败', res.status);

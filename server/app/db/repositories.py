@@ -26,6 +26,36 @@ def sanitize_sync_cover_url(raw_url: Any) -> str:
     return f"{path}?{query}" if query else path
 
 
+_MAX_CLIENT_SKEW_MS = 5 * 60 * 1000  # 允许客户端时钟最多超前服务端 5 分钟
+
+
+def _clamp_client_ts(raw: Any, now_ms: Optional[int] = None, *, allow_zero: bool = False) -> int:
+    server_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    if raw is None or isinstance(raw, bool):
+        return server_now
+    try:
+        ts = int(raw)
+    except (TypeError, ValueError):
+        return server_now
+    if ts == 0 and allow_zero:
+        return 0
+    if ts <= 0 or ts > server_now + _MAX_CLIENT_SKEW_MS:
+        return server_now
+    return ts
+
+
+def _safe_json_list(raw: Any) -> List[Any]:
+    if isinstance(raw, list):
+        return raw
+    if not raw or not isinstance(raw, (str, bytes)):
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
 def _clamp_scroll_ratio(raw: Any) -> float:
     try:
         val = float(raw or 0.0)
@@ -80,6 +110,22 @@ class HistoryRepository:
             rows = await cursor.fetchall()
             return [self._normalize_row(r) for r in rows]
 
+    async def list_all_for_backup(self) -> List[Dict[str, Any]]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cursor = await conn.execute(
+                """
+                SELECT h.album_id, h.photo_id, h.source, h.title, h.chapter_title, h.cover_url,
+                       h.page_index, h.total_pages, h.scroll_ratio, h.updated_at, h.deleted,
+                       l.from_jmlis AS lib_from_jmlis, l.format AS lib_format
+                FROM reading_history h
+                LEFT JOIN local_library l ON h.album_id = l.album_id
+                ORDER BY h.updated_at DESC
+                """
+            )
+            rows = await cursor.fetchall()
+            return [self._normalize_row(r) for r in rows]
+
     async def list_all_including_deleted(self, since_ms: int = 0) -> List[Dict[str, Any]]:
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
@@ -90,7 +136,7 @@ class HistoryRepository:
                        l.from_jmlis AS lib_from_jmlis, l.format AS lib_format
                 FROM reading_history h
                 LEFT JOIN local_library l ON h.album_id = l.album_id
-                WHERE h.updated_at > ?
+                WHERE h.updated_at >= ?
                 ORDER BY h.updated_at DESC
                 """,
                 (since_ms,),
@@ -98,29 +144,24 @@ class HistoryRepository:
             rows = await cursor.fetchall()
             return [self._normalize_row(r) for r in rows]
 
-    async def upsert(self, item: Dict[str, Any]) -> Dict[str, Any]:
-        now_ms = int(item.get("updated_at") or time.time() * 1000)
+    async def upsert(
+        self,
+        item: Dict[str, Any],
+        *,
+        conn: Optional[aiosqlite.Connection] = None,
+    ) -> Dict[str, Any]:
+        server_now = int(time.time() * 1000)
+        now_ms = _clamp_client_ts(item.get("updated_at"), server_now)
         album_id = str(item["album_id"])
         source = str(item.get("source") or "online")
         if source not in ("online", "local", "offline"):
             source = "online"
-        async with self.db.connect() as conn:
-            conn.row_factory = aiosqlite.Row
-            cur = await conn.execute(
-                "SELECT updated_at FROM reading_history WHERE album_id = ?",
-                (album_id,),
-            )
-            existing = await cur.fetchone()
-            if existing and existing["updated_at"] > now_ms:
-                # LWW: 本地已有更新的记录，保留较新版本
-                cur2 = await conn.execute(
-                    "SELECT * FROM reading_history WHERE album_id = ?",
-                    (album_id,),
-                )
-                row = await cur2.fetchone()
-                return _sanitize_row_cover(dict(row))
+        has_scroll = item.get("scroll_ratio") is not None
+        scroll_val = _clamp_scroll_ratio(item.get("scroll_ratio")) if has_scroll else 0.0
 
-            await conn.execute(
+        async def _exec(c: aiosqlite.Connection) -> Dict[str, Any]:
+            c.row_factory = aiosqlite.Row
+            await c.execute(
                 """
                 INSERT INTO reading_history (
                     album_id, photo_id, source, title, chapter_title, cover_url,
@@ -134,9 +175,10 @@ class HistoryRepository:
                     cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE reading_history.cover_url END,
                     page_index = excluded.page_index,
                     total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE reading_history.total_pages END,
-                    scroll_ratio = excluded.scroll_ratio,
+                    scroll_ratio = CASE WHEN ? THEN excluded.scroll_ratio ELSE reading_history.scroll_ratio END,
                     updated_at = excluded.updated_at,
                     deleted = excluded.deleted
+                WHERE excluded.updated_at >= reading_history.updated_at
                 """,
                 (
                     album_id,
@@ -147,18 +189,25 @@ class HistoryRepository:
                     sanitize_sync_cover_url(item.get("cover_url")),
                     int(item.get("page_index") or 0),
                     int(item.get("total_pages") or 0),
-                    _clamp_scroll_ratio(item.get("scroll_ratio")),
+                    scroll_val,
                     now_ms,
                     1 if item.get("deleted") else 0,
+                    1 if has_scroll else 0,
                 ),
             )
-            await conn.commit()
-            cur2 = await conn.execute(
+            cur2 = await c.execute(
                 "SELECT * FROM reading_history WHERE album_id = ?",
                 (album_id,),
             )
             row = await cur2.fetchone()
             return _sanitize_row_cover(dict(row))
+
+        if conn is not None:
+            return await _exec(conn)
+        async with self.db.connect() as own_conn:
+            res = await _exec(own_conn)
+            await own_conn.commit()
+            return res
 
     async def soft_delete(self, album_id: str) -> None:
         now_ms = int(time.time() * 1000)
@@ -222,6 +271,12 @@ class DownloadRepository:
                     output_path = excluded.output_path,
                     error = excluded.error,
                     updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= download_tasks.updated_at
+                  AND (
+                      excluded.status = download_tasks.status
+                      OR excluded.updated_at > download_tasks.updated_at
+                      OR download_tasks.status NOT IN ('cancelled', 'completed', 'failed')
+                  )
                 """,
                 (
                     task["task_id"],
@@ -325,7 +380,7 @@ class LibraryRepository:
             out = []
             for r in await cur.fetchall():
                 d = dict(r)
-                d["tags"] = json.loads(d.pop("tags_json", "[]"))
+                d["tags"] = _safe_json_list(d.pop("tags_json", "[]"))
                 d["from_jmlis"] = bool(d.get("from_jmlis"))
                 out.append(d)
             return out
@@ -338,7 +393,7 @@ class LibraryRepository:
             if not row:
                 return None
             d = dict(row)
-            d["tags"] = json.loads(d.pop("tags_json", "[]"))
+            d["tags"] = _safe_json_list(d.pop("tags_json", "[]"))
             d["from_jmlis"] = bool(d.get("from_jmlis"))
             return d
 
@@ -381,7 +436,7 @@ class LibraryRepository:
             if not row:
                 return None
             d = dict(row)
-            d["tags"] = json.loads(d.pop("tags_json", "[]"))
+            d["tags"] = _safe_json_list(d.pop("tags_json", "[]"))
             d["from_jmlis"] = bool(d.get("from_jmlis"))
             return d
 
@@ -415,17 +470,29 @@ class BookmarkRepository:
                 )
             return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
 
+    async def list_all_for_backup(self) -> List[Dict[str, Any]]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute("SELECT * FROM bookmarks ORDER BY updated_at DESC")
+            return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
+
     async def list_all_including_deleted(self, since_ms: int = 0) -> List[Dict[str, Any]]:
         async with self.db.connect() as conn:
             conn.row_factory = aiosqlite.Row
             cur = await conn.execute(
-                "SELECT * FROM bookmarks WHERE updated_at > ? ORDER BY updated_at DESC",
+                "SELECT * FROM bookmarks WHERE updated_at >= ? ORDER BY updated_at DESC",
                 (since_ms,),
             )
             return [_sanitize_row_cover(dict(r)) for r in await cur.fetchall()]
 
-    async def upsert(self, item: Dict[str, Any]) -> Dict[str, Any]:
-        now_ms = int(item.get("updated_at") or time.time() * 1000)
+    async def upsert(
+        self,
+        item: Dict[str, Any],
+        *,
+        conn: Optional[aiosqlite.Connection] = None,
+    ) -> Dict[str, Any]:
+        server_now = int(time.time() * 1000)
+        now_ms = _clamp_client_ts(item.get("updated_at"), server_now)
         album_id = str(item["album_id"])
         photo_id = str(item["photo_id"])
         page_index = int(item.get("page_index") or 0)
@@ -433,23 +500,11 @@ class BookmarkRepository:
         if source not in ("online", "local", "offline"):
             source = "online"
         bookmark_id = str(item.get("bookmark_id") or f"{source}:{album_id}:{photo_id}:{page_index}")
-        created_at = int(item.get("created_at") or now_ms)
+        created_at = _clamp_client_ts(item.get("created_at"), now_ms)
 
-        async with self.db.connect() as conn:
-            conn.row_factory = aiosqlite.Row
-            cur = await conn.execute(
-                "SELECT updated_at FROM bookmarks WHERE bookmark_id = ?",
-                (bookmark_id,),
-            )
-            existing = await cur.fetchone()
-            if existing and existing["updated_at"] > now_ms:
-                cur2 = await conn.execute(
-                    "SELECT * FROM bookmarks WHERE bookmark_id = ?",
-                    (bookmark_id,),
-                )
-                return _sanitize_row_cover(dict(await cur2.fetchone()))
-
-            await conn.execute(
+        async def _exec(c: aiosqlite.Connection) -> Dict[str, Any]:
+            c.row_factory = aiosqlite.Row
+            await c.execute(
                 """
                 INSERT INTO bookmarks (
                     bookmark_id, album_id, photo_id, source, title, chapter_title,
@@ -462,6 +517,7 @@ class BookmarkRepository:
                     note = excluded.note,
                     updated_at = excluded.updated_at,
                     deleted = excluded.deleted
+                WHERE excluded.updated_at >= bookmarks.updated_at
                 """,
                 (
                     bookmark_id,
@@ -478,12 +534,18 @@ class BookmarkRepository:
                     1 if item.get("deleted") else 0,
                 ),
             )
-            await conn.commit()
-            cur2 = await conn.execute(
+            cur2 = await c.execute(
                 "SELECT * FROM bookmarks WHERE bookmark_id = ?",
                 (bookmark_id,),
             )
             return _sanitize_row_cover(dict(await cur2.fetchone()))
+
+        if conn is not None:
+            return await _exec(conn)
+        async with self.db.connect() as own_conn:
+            res = await _exec(own_conn)
+            await own_conn.commit()
+            return res
 
     async def soft_delete(self, bookmark_id: str) -> None:
         now_ms = int(time.time() * 1000)
@@ -574,7 +636,7 @@ class ShelfRepository:
             out = []
             for r in await cur.fetchall():
                 d = _sanitize_row_cover(dict(r))
-                d["tags"] = json.loads(d.pop("tags_json", "[]"))
+                d["tags"] = _safe_json_list(d.pop("tags_json", "[]"))
                 out.append(d)
             return out
 
@@ -620,7 +682,7 @@ class ShelfRepository:
                 (shelf_id, album_id),
             )
             d = _sanitize_row_cover(dict(await cur.fetchone()))
-            d["tags"] = json.loads(d.pop("tags_json", "[]"))
+            d["tags"] = _safe_json_list(d.pop("tags_json", "[]"))
             return d
 
     async def remove_item(self, shelf_id: str, album_id: str) -> None:
@@ -645,40 +707,62 @@ class ShelfRepository:
             )
             return [row[0] for row in await cur.fetchall()]
 
+    async def list_all_shelves_for_backup(self) -> List[Dict[str, Any]]:
+        async with self.db.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT shelf_id, name, description, created_at, updated_at, deleted FROM local_shelves ORDER BY updated_at DESC"
+            )
+            shelves = [dict(r) for r in await cur.fetchall()]
+            out: List[Dict[str, Any]] = []
+            for s in shelves:
+                cur_it = await conn.execute(
+                    """
+                    SELECT shelf_id, album_id, title, author, cover_url, tags_json, added_at, updated_at, deleted
+                    FROM local_shelf_items
+                    WHERE shelf_id = ?
+                    ORDER BY added_at DESC
+                    """,
+                    (s["shelf_id"],),
+                )
+                items = []
+                for r in await cur_it.fetchall():
+                    d = _sanitize_row_cover(dict(r))
+                    d["tags"] = _safe_json_list(d.pop("tags_json", "[]"))
+                    items.append(d)
+                out.append({**s, "items": items})
+            return out
+
     async def merge_shelves(
         self,
         shelves: List[Dict[str, Any]],
         items: List[Dict[str, Any]],
+        *,
+        conn: Optional[aiosqlite.Connection] = None,
     ) -> List[Dict[str, Any]]:
         """按 updated_at LWW 双向合并本地书单与书单条目（含 deleted tombstones）。"""
         now_ms = int(time.time() * 1000)
-        async with self.db.connect() as conn:
-            conn.row_factory = aiosqlite.Row
+
+        async def _exec(c: aiosqlite.Connection) -> None:
             for s in shelves:
                 sid = str(s.get("shelf_id") or "").strip()
                 if not sid:
                     continue
-                cur = await conn.execute(
-                    "SELECT updated_at FROM local_shelves WHERE shelf_id = ?",
-                    (sid,),
-                )
-                existing = await cur.fetchone()
-                in_ts = int(s.get("updated_at") or now_ms)
-                if existing and int(existing["updated_at"] or 0) > in_ts:
-                    continue
+                in_ts = _clamp_client_ts(s.get("updated_at"), now_ms)
                 name = str(s.get("name") or "").strip() or "未命名书单"
                 desc = str(s.get("description") or "").strip()
-                created_at = int(s.get("created_at") or in_ts)
+                created_at = _clamp_client_ts(s.get("created_at"), in_ts)
                 deleted = 1 if s.get("deleted") else 0
-                await conn.execute(
+                await c.execute(
                     """
                     INSERT INTO local_shelves (shelf_id, name, description, created_at, updated_at, deleted)
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(shelf_id) DO UPDATE SET
-                        name = excluded.name,
-                        description = excluded.description,
+                        name = CASE WHEN excluded.deleted = 1 THEN local_shelves.name ELSE excluded.name END,
+                        description = CASE WHEN excluded.deleted = 1 THEN local_shelves.description ELSE excluded.description END,
                         updated_at = excluded.updated_at,
                         deleted = excluded.deleted
+                    WHERE excluded.updated_at >= local_shelves.updated_at
                     """,
                     (sid, name, desc, created_at, in_ts, deleted),
                 )
@@ -688,31 +772,25 @@ class ShelfRepository:
                 aid = str(it.get("album_id") or "").strip()
                 if not sid or not aid:
                     continue
-                cur = await conn.execute(
-                    "SELECT updated_at FROM local_shelf_items WHERE shelf_id = ? AND album_id = ?",
-                    (sid, aid),
-                )
-                existing = await cur.fetchone()
-                in_ts = int(it.get("updated_at") or now_ms)
-                if existing and int(existing["updated_at"] or 0) > in_ts:
-                    continue
-                added_at = int(it.get("added_at") or in_ts)
+                in_ts = _clamp_client_ts(it.get("updated_at"), now_ms)
+                added_at = _clamp_client_ts(it.get("added_at"), in_ts)
                 deleted = 1 if it.get("deleted") else 0
                 raw_cover = sanitize_sync_cover_url(it.get("cover_url"))
-                if not raw_cover and not aid.startswith("novel:"):
+                if not raw_cover and not deleted and not aid.startswith("novel:"):
                     raw_cover = f"/api/v2/media/cover/{aid}"
-                await conn.execute(
+                await c.execute(
                     """
                     INSERT INTO local_shelf_items (
                         shelf_id, album_id, title, author, cover_url, tags_json, added_at, updated_at, deleted
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(shelf_id, album_id) DO UPDATE SET
-                        title = CASE WHEN excluded.title != '' THEN excluded.title ELSE local_shelf_items.title END,
-                        author = CASE WHEN excluded.author != '' THEN excluded.author ELSE local_shelf_items.author END,
-                        cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE local_shelf_items.cover_url END,
-                        tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE local_shelf_items.tags_json END,
+                        title = CASE WHEN excluded.deleted = 1 THEN local_shelf_items.title WHEN excluded.title != '' THEN excluded.title ELSE local_shelf_items.title END,
+                        author = CASE WHEN excluded.deleted = 1 THEN local_shelf_items.author WHEN excluded.author != '' THEN excluded.author ELSE local_shelf_items.author END,
+                        cover_url = CASE WHEN excluded.deleted = 1 THEN local_shelf_items.cover_url WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE local_shelf_items.cover_url END,
+                        tags_json = CASE WHEN excluded.deleted = 1 THEN local_shelf_items.tags_json WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE local_shelf_items.tags_json END,
                         updated_at = excluded.updated_at,
                         deleted = excluded.deleted
+                    WHERE excluded.updated_at >= local_shelf_items.updated_at
                     """,
                     (
                         sid,
@@ -726,7 +804,14 @@ class ShelfRepository:
                         deleted,
                     ),
                 )
-            await conn.commit()
+
+        if conn is not None:
+            await _exec(conn)
+            return []
+
+        async with self.db.connect() as own_conn:
+            await _exec(own_conn)
+            await own_conn.commit()
 
         active_shelves = await self.list_shelves()
         snapshot: List[Dict[str, Any]] = []
@@ -759,54 +844,84 @@ class TrackedRepository:
             row = await cur.fetchone()
             return _sanitize_row_cover(dict(row)) if row else None
 
-    async def upsert_tracked(self, item: Dict[str, Any], *, lww: bool = False) -> Dict[str, Any]:
+    async def upsert_tracked(
+        self,
+        item: Dict[str, Any],
+        *,
+        lww: bool = False,
+        conn: Optional[aiosqlite.Connection] = None,
+    ) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
         aid = str(item["album_id"])
-        in_ts = int(item.get("updated_at") or now_ms)
+        in_ts = _clamp_client_ts(item.get("updated_at"), now_ms)
+        last_checked = _clamp_client_ts(item.get("last_checked_at"), now_ms)
         deleted = 1 if item.get("deleted") else 0
-        async with self.db.connect() as conn:
-            conn.row_factory = aiosqlite.Row
-            if lww:
-                cur_ex = await conn.execute(
-                    "SELECT * FROM tracked_comics WHERE album_id = ?",
-                    (aid,),
-                )
-                existing = await cur_ex.fetchone()
-                if existing and int(existing["updated_at"] or 0) > in_ts:
-                    return _sanitize_row_cover(dict(existing))
+        raw_cover = sanitize_sync_cover_url(item.get("cover_url"))
+        default_cover = f"/api/v2/media/cover/{aid}"
+        where_clause = "WHERE excluded.updated_at >= tracked_comics.updated_at" if lww else ""
 
-            clean_cover = sanitize_sync_cover_url(item.get("cover_url")) or f"/api/v2/media/cover/{aid}"
-            await conn.execute(
-                """
+        async def _exec(c: aiosqlite.Connection) -> Dict[str, Any]:
+            c.row_factory = aiosqlite.Row
+            await c.execute(
+                f"""
                 INSERT INTO tracked_comics (
                     album_id, title, cover_url, known_chapter_count,
                     latest_photo_id, has_update, last_checked_at, updated_at, deleted
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(album_id) DO UPDATE SET
-                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE tracked_comics.title END,
-                    cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE tracked_comics.cover_url END,
-                    known_chapter_count = excluded.known_chapter_count,
-                    latest_photo_id = CASE WHEN excluded.latest_photo_id != '' THEN excluded.latest_photo_id ELSE tracked_comics.latest_photo_id END,
-                    has_update = excluded.has_update,
-                    last_checked_at = excluded.last_checked_at,
+                    title = CASE
+                        WHEN excluded.deleted = 0 AND excluded.title != '' THEN excluded.title
+                        ELSE tracked_comics.title
+                    END,
+                    cover_url = CASE
+                        WHEN excluded.deleted = 0 AND ? != '' THEN ?
+                        WHEN tracked_comics.cover_url != '' THEN tracked_comics.cover_url
+                        ELSE ?
+                    END,
+                    known_chapter_count = CASE
+                        WHEN excluded.deleted = 1 THEN tracked_comics.known_chapter_count
+                        ELSE excluded.known_chapter_count
+                    END,
+                    latest_photo_id = CASE
+                        WHEN excluded.deleted = 0 AND excluded.latest_photo_id != '' THEN excluded.latest_photo_id
+                        ELSE tracked_comics.latest_photo_id
+                    END,
+                    has_update = CASE
+                        WHEN excluded.deleted = 1 THEN tracked_comics.has_update
+                        ELSE excluded.has_update
+                    END,
+                    last_checked_at = CASE
+                        WHEN excluded.deleted = 1 THEN tracked_comics.last_checked_at
+                        ELSE excluded.last_checked_at
+                    END,
                     updated_at = excluded.updated_at,
                     deleted = excluded.deleted
+                {where_clause}
                 """,
                 (
                     aid,
                     item.get("title") or "",
-                    clean_cover,
+                    raw_cover or default_cover,
                     max(1, int(item.get("known_chapter_count") or 1)),
                     str(item.get("latest_photo_id") or ""),
                     1 if item.get("has_update") else 0,
-                    int(item.get("last_checked_at") or now_ms),
+                    last_checked,
                     in_ts,
                     deleted,
+                    raw_cover,
+                    raw_cover,
+                    default_cover,
                 ),
             )
-            await conn.commit()
-            cur = await conn.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
+            cur = await c.execute("SELECT * FROM tracked_comics WHERE album_id = ?", (aid,))
             return _sanitize_row_cover(dict(await cur.fetchone()))
+
+        if conn is not None:
+            return await _exec(conn)
+        async with self.db.connect() as own_conn:
+            res = await _exec(own_conn)
+            await own_conn.commit()
+            return res
 
     async def remove_tracked(self, album_id: str) -> None:
         now_ms = int(time.time() * 1000)
@@ -897,41 +1012,60 @@ class PreferenceRepository:
         tags: List[str],
         updated_at: Optional[int] = None,
         merge: bool = False,
+        *,
+        conn: Optional[aiosqlite.Connection] = None,
     ) -> Dict[str, Any]:
-        now_ms = int(updated_at) if updated_at is not None else int(time.time() * 1000)
+        server_now = int(time.time() * 1000)
+        now_ms = _clamp_client_ts(updated_at, server_now, allow_zero=True)
         cleaned = self._clean_tags(tags)
 
-        async with self.db.connect() as conn:
-            conn.row_factory = aiosqlite.Row
-            cur = await conn.execute(
+        async def _exec(c: aiosqlite.Connection) -> Dict[str, Any]:
+            c.row_factory = aiosqlite.Row
+            cur = await c.execute(
                 "SELECT value_json, updated_at FROM sync_preferences WHERE pref_key = ?",
                 (pref_key,),
             )
             existing = await cur.fetchone()
+            target_tags = cleaned
+            target_ts = now_ms
             if existing:
                 existing_ts = int(existing["updated_at"] or 0)
                 if merge:
-                    try:
-                        prev_list = json.loads(existing["value_json"]) or []
-                    except Exception:
-                        prev_list = []
-                    cleaned = self._clean_tags([*prev_list, *cleaned])
-                    now_ms = max(now_ms, existing_ts, int(time.time() * 1000))
+                    prev_list = _safe_json_list(existing["value_json"])
+                    prev_cleaned = self._clean_tags(prev_list)
+                    merged_tags = self._clean_tags([*prev_cleaned, *cleaned])
+                    if merged_tags == prev_cleaned:
+                        # 无新增标签时不抬高 updated_at，避免压过其他设备的正常 LWW 删除
+                        return {"tags": prev_cleaned, "updated_at": existing_ts}
+                    target_tags = merged_tags
+                    target_ts = max(now_ms, existing_ts, server_now)
                 elif existing_ts > now_ms:
-                    return await self._get_tag_pref(pref_key)
+                    prev_list = _safe_json_list(existing["value_json"])
+                    return {
+                        "tags": [str(t).strip() for t in prev_list if str(t).strip()],
+                        "updated_at": existing_ts,
+                    }
 
-            await conn.execute(
+            await c.execute(
                 """
                 INSERT INTO sync_preferences (pref_key, value_json, updated_at)
                 VALUES (?, ?, ?)
                 ON CONFLICT(pref_key) DO UPDATE SET
                     value_json = excluded.value_json,
                     updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= sync_preferences.updated_at
                 """,
-                (pref_key, json.dumps(cleaned, ensure_ascii=False), now_ms),
+                (pref_key, json.dumps(target_tags, ensure_ascii=False), target_ts),
             )
-            await conn.commit()
-            return {"tags": cleaned, "updated_at": now_ms}
+            return {"tags": target_tags, "updated_at": target_ts}
+
+        if conn is not None:
+            return await _exec(conn)
+        async with self.db.connect() as own_conn:
+            await own_conn.execute("BEGIN IMMEDIATE")
+            res = await _exec(own_conn)
+            await own_conn.commit()
+            return res
 
     async def get_blocked_tags(self) -> Dict[str, Any]:
         res = await self._get_tag_pref(self.PREF_BLOCKED_TAGS)
@@ -942,8 +1076,10 @@ class PreferenceRepository:
         tags: List[str],
         updated_at: Optional[int] = None,
         merge: bool = False,
+        *,
+        conn: Optional[aiosqlite.Connection] = None,
     ) -> Dict[str, Any]:
-        res = await self._set_tag_pref(self.PREF_BLOCKED_TAGS, tags, updated_at=updated_at, merge=merge)
+        res = await self._set_tag_pref(self.PREF_BLOCKED_TAGS, tags, updated_at=updated_at, merge=merge, conn=conn)
         return {"blocked_tags": res["tags"], "updated_at": res["updated_at"]}
 
     async def get_local_favorite_tags(self) -> Dict[str, Any]:
@@ -955,8 +1091,10 @@ class PreferenceRepository:
         tags: List[str],
         updated_at: Optional[int] = None,
         merge: bool = False,
+        *,
+        conn: Optional[aiosqlite.Connection] = None,
     ) -> Dict[str, Any]:
-        res = await self._set_tag_pref(self.PREF_LOCAL_FAVORITE_TAGS, tags, updated_at=updated_at, merge=merge)
+        res = await self._set_tag_pref(self.PREF_LOCAL_FAVORITE_TAGS, tags, updated_at=updated_at, merge=merge, conn=conn)
         return {"local_favorite_tags": res["tags"], "updated_at": res["updated_at"]}
 
     async def get_all_preferences(self) -> Dict[str, Any]:
@@ -1009,12 +1147,17 @@ class AlbumMetaCacheRepository:
             raise
 
     def get_many_sync(
-        self, album_ids: List[str], max_age_sec: int = 14 * 86400
+        self,
+        album_ids: List[str],
+        max_age_sec: int = 14 * 86400,
+        empty_max_age_sec: int = 3600,
     ) -> Dict[str, Dict[str, Any]]:
         clean_ids = [str(aid).strip() for aid in album_ids if str(aid).strip()]
         if not clean_ids:
             return {}
-        min_ts = int((time.time() - max_age_sec) * 1000) if max_age_sec > 0 else 0
+        now_sec = time.time()
+        min_ts = int((now_sec - max_age_sec) * 1000) if max_age_sec > 0 else 0
+        empty_min_ts = int((now_sec - empty_max_age_sec) * 1000) if empty_max_age_sec > 0 else 0
         out: Dict[str, Dict[str, Any]] = {}
         try:
             with contextlib.closing(self._connect_sync()) as conn, conn:
@@ -1030,24 +1173,18 @@ class AlbumMetaCacheRepository:
                         (*chunk, min_ts),
                     )
                     for row in cur.fetchall():
-                        try:
-                            tags = json.loads(row["tags_json"])
-                            if not isinstance(tags, list):
-                                tags = []
-                        except Exception:
-                            tags = []
-                        try:
-                            authors = json.loads(row["authors_json"])
-                            if not isinstance(authors, list):
-                                authors = []
-                        except Exception:
-                            authors = []
+                        tags = [str(t).strip() for t in _safe_json_list(row["tags_json"]) if str(t).strip()]
+                        authors = [str(a).strip() for a in _safe_json_list(row["authors_json"]) if str(a).strip()]
+                        updated_at = int(row["updated_at"] or 0)
+                        if not tags and updated_at < empty_min_ts:
+                            # 空标签占位行仅按较短 TTL 缓存，过期后允许重新补全
+                            continue
                         out[str(row["album_id"])] = {
                             "album_id": str(row["album_id"]),
-                            "tags": [str(t).strip() for t in tags if str(t).strip()],
-                            "authors": [str(a).strip() for a in authors if str(a).strip()],
+                            "tags": tags,
+                            "authors": authors,
                             "category": str(row["category"] or "").strip(),
-                            "updated_at": int(row["updated_at"] or 0),
+                            "updated_at": updated_at,
                         }
         except Exception:
             return out
@@ -1100,7 +1237,11 @@ class AlbumMetaCacheRepository:
                             WHEN excluded.category != '' THEN excluded.category
                             ELSE album_meta_cache.category
                         END,
-                        updated_at = excluded.updated_at
+                        updated_at = CASE
+                            WHEN excluded.authors_json != '[]' OR excluded.tags_json != '[]' OR excluded.category != ''
+                                THEN excluded.updated_at
+                            ELSE album_meta_cache.updated_at
+                        END
                     """,
                     rows,
                 )

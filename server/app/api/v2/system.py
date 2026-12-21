@@ -119,7 +119,7 @@ async def health():
         {
             "status": "ok",
             "version": APP_VERSION,
-            "pin_enabled": settings.pin_enabled,
+            "pin_enabled": bool(settings.pin_enabled and settings.pin_hash),
         }
     )
 
@@ -330,7 +330,8 @@ async def get_network_info(
     bearer = ""
     if authorization and authorization.lower().startswith("bearer "):
         bearer = authorization[7:].strip()
-    active_token = (x_panel_token or token or bearer or "").strip() if settings.pin_enabled else ""
+    effective_pin_enabled = bool(settings.pin_enabled and settings.pin_hash)
+    active_token = (x_panel_token or token or bearer or "").strip() if effective_pin_enabled else ""
     params: Dict[str, str] = {"url": urls[0]}
     if active_token:
         params["token"] = active_token
@@ -341,7 +342,7 @@ async def get_network_info(
         {
             "port": port,
             "urls": urls,
-            "pin_enabled": bool(settings.pin_enabled),
+            "pin_enabled": effective_pin_enabled,
             "pairing_uri": pairing_uri,
         }
     )

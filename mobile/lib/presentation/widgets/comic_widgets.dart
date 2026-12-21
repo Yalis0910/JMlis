@@ -1191,7 +1191,7 @@ class _LiquidPaginationBarState extends ConsumerState<LiquidPaginationBar> {
 }
 
 /// Shared modal picker for toggling/creating/managing local shelves for an album.
-Future<List<String>> showLocalShelfPickerSheet({
+Future<List<String>?> showLocalShelfPickerSheet({
   required BuildContext context,
   required WidgetRef ref,
   required String albumId,
@@ -1422,6 +1422,6 @@ Future<List<String>> showLocalShelfPickerSheet({
         ),
       );
     }
-    return const [];
+    return null;
   }
 }

@@ -47,6 +47,8 @@ interface AppStore {
   setPageGap: (px: number) => void;
   readerBg: ReaderBackdropMode;
   setReaderBg: (bg: ReaderBackdropMode) => void;
+  novelReaderBg: ReaderBackdropMode;
+  setNovelReaderBg: (bg: ReaderBackdropMode) => void;
   autoScrollSpeed: number;
   setAutoScrollSpeed: (pxPerSec: number) => void;
   downloadNotifications: boolean;
@@ -119,6 +121,8 @@ export const useAppStore = create<AppStore>()(
       setPageGap: (pageGap) => set({ pageGap }),
       readerBg: 'obsidian',
       setReaderBg: (readerBg) => set({ readerBg }),
+      novelReaderBg: 'paper',
+      setNovelReaderBg: (novelReaderBg) => set({ novelReaderBg }),
       autoScrollSpeed: 40,
       setAutoScrollSpeed: (autoScrollSpeed) =>
         set({ autoScrollSpeed: Math.max(10, Math.min(180, autoScrollSpeed)) }),
@@ -243,6 +247,7 @@ export const useAppStore = create<AppStore>()(
         readerBrightness: state.readerBrightness,
         pageGap: state.pageGap,
         readerBg: state.readerBg,
+        novelReaderBg: state.novelReaderBg,
         autoScrollSpeed: state.autoScrollSpeed,
         downloadNotifications: state.downloadNotifications,
         blockedTags: state.blockedTags,

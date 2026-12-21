@@ -167,6 +167,22 @@ class AppProxyManager {
       if (b[0] == 169 && b[1] == 254) return true;
     } else if (ip.type == InternetAddressType.IPv6) {
       if (ip.isLoopback || ip.isLinkLocal) return true;
+      final b = ip.rawAddress;
+      // IPv6 ULA fc00::/7
+      if ((b[0] & 0xfe) == 0xfc) return true;
+      // IPv4-mapped IPv6 ::ffff:0:0/96
+      final isV4Mapped = b.length == 16 &&
+          b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+          b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+          b[8] == 0 && b[9] == 0 && b[10] == 0xff && b[11] == 0xff;
+      if (isV4Mapped) {
+        final v4a = b[12];
+        final v4b = b[13];
+        if (v4a == 127 || v4a == 10 || v4a == 0) return true;
+        if (v4a == 192 && v4b == 168) return true;
+        if (v4a == 172 && v4b >= 16 && v4b <= 31) return true;
+        if (v4a == 169 && v4b == 254) return true;
+      }
     }
     return false;
   }

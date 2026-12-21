@@ -141,7 +141,7 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
         if (mounted) setState(() => _localShelfIds = ids);
       },
     );
-    if (mounted) {
+    if (mounted && updated != null) {
       setState(() => _localShelfIds = updated);
     }
   }
@@ -248,6 +248,7 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
     final src = ref.read(hybridControllerProvider.notifier).activeSource;
     final ctrl = TextEditingController();
     String? submitError;
+    bool submitting = false;
     final sent = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -283,23 +284,32 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
             CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(ctx, false)),
             CupertinoDialogAction(
               isDefaultAction: true,
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      final txt = ctrl.text.trim();
+                      if (txt.isEmpty) return;
+                      setDialogState(() {
+                        submitting = true;
+                        submitError = null;
+                      });
+                      try {
+                        await src.postNovelComment(
+                          widget.novelId,
+                          txt,
+                          commentId: replyTo?.cid,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          setDialogState(() {
+                            submitting = false;
+                            submitError = '$e'.replaceFirst('Exception: ', '');
+                          });
+                        }
+                      }
+                    },
               child: Text(i18n.s.send),
-              onPressed: () async {
-                final txt = ctrl.text.trim();
-                if (txt.isEmpty) return;
-                try {
-                  await src.postNovelComment(
-                    widget.novelId,
-                    txt,
-                    commentId: replyTo?.cid,
-                  );
-                  if (ctx.mounted) Navigator.pop(ctx, true);
-                } catch (e) {
-                  setDialogState(() {
-                    submitError = '$e'.replaceFirst('Exception: ', '');
-                  });
-                }
-              },
             ),
           ],
         ),

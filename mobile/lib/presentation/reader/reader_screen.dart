@@ -288,12 +288,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Timer? _autoTimer;
   String? _modeBanner;
   Timer? _bannerTimer;
+  late final HybridController _hybridCtrl;
   List<String> _localShelfIds = const [];
   bool _localFavBusy = false;
 
   @override
   void initState() {
     super.initState();
+    _hybridCtrl = ref.read(hybridControllerProvider.notifier);
     _photoId = widget.photoId;
     _episodes = widget.initialEpisodes;
     _currentPage = widget.initialPage;
@@ -360,7 +362,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         if (mounted) setState(() => _localShelfIds = ids);
       },
     );
-    if (mounted) setState(() => _localShelfIds = updated);
+    if (mounted && updated != null) setState(() => _localShelfIds = updated);
   }
 
   void _onVerticalTransformChanged() {
@@ -609,7 +611,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           } else {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted && _pageCtrl.hasClients) {
-                _pageCtrl.jumpToPage(safePage);
+                final targetIndex = _mode == MobileReaderMode.doublePage
+                    ? _spreadIndexForPage(safePage, _computeDoubleSpreads(_hybridCtrl.state.settings))
+                    : safePage;
+                _pageCtrl.jumpToPage(targetIndex);
               }
             });
           }
@@ -1091,7 +1096,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   HistoryRecord _buildHistoryRecord() {
     final ep = _currentEpisode;
     final chapterTitle = ep == null ? '' : '第 ${ep.index} 话 ${ep.name}'.trim();
-    final hybridState = ref.read(hybridControllerProvider);
+    final hybridState = _hybridCtrl.state;
     var cover = widget.coverUrl;
     bool? preservedFromJmlis;
     var preservedFormat = '';
@@ -1132,12 +1137,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void _flushHistorySave({bool deferred = false}) {
     if (!_hasPendingHistory || _images.isEmpty) return;
     _hasPendingHistory = false;
-    final ctrl = ref.read(hybridControllerProvider.notifier);
     final rec = _buildHistoryRecord();
     if (deferred) {
-      Future.microtask(() => ctrl.recordReading(rec));
+      Future.microtask(() => _hybridCtrl.recordReading(rec));
     } else {
-      ctrl.recordReading(rec);
+      _hybridCtrl.recordReading(rec);
     }
   }
 
@@ -1353,7 +1357,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
-  void _switchChapter(ComicEpisode target) {
+  void _switchChapter(ComicEpisode target, {int initialPage = 0}) {
     if (target.photoId == _photoId) return;
     _stopAutoPlay();
     _historyDebounce?.cancel();
@@ -1369,13 +1373,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _verticalItemContexts.clear();
     _evictTrackedReaderImages();
     _suppressVerticalScrollSync = false;
+    final safeInitialPage = initialPage < 0 ? 0 : initialPage;
     if (_mode != MobileReaderMode.vertical) {
       final oldCtrl = _pageCtrl;
+      // 新章节图片尚未加载，先以 0 初始化，待 _loadChapter 拿到真实页数后按单/双页模式精确定位
       _pageCtrl = PageController(initialPage: 0);
       WidgetsBinding.instance.addPostFrameCallback((_) => oldCtrl.dispose());
     }
-    _currentPage = 0;
-    _pageNotifier.value = 0;
+    _currentPage = safeInitialPage;
+    _pageNotifier.value = safeInitialPage;
     _resetZoomControllers();
     setState(() {
       _photoId = target.photoId;
@@ -1908,9 +1914,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                             index: 1,
                                             name: b.chapterTitle,
                                           );
-                                          _currentPage = b.pageIndex;
-                                          _pageNotifier.value = b.pageIndex;
-                                          _switchChapter(targetEp);
+                                          _switchChapter(targetEp, initialPage: b.pageIndex);
                                         }
                                       },
                                     );

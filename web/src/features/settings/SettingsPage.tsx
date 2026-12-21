@@ -240,8 +240,10 @@ export function SettingsPage() {
       const a = document.createElement('a');
       a.href = url;
       a.download = `jmlis-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(t('settings.toastBackupExported'), 'success');
     } catch (err: any) {
       showToast(err.message || t('settings.toastExportFailed'), 'error');
@@ -252,10 +254,33 @@ export function SettingsPage() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+      showToast('备份文件过大（超过 50MB）', 'error');
+      return;
+    }
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const res = await api.restoreBackup(parsed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        showToast('无效的备份文件格式（根节点必须为 JSON 对象）', 'error');
+        return;
+      }
+      const rec = parsed as Record<string, unknown>;
+      const arrayKeys = ['history', 'bookmarks', 'shelves', 'tracked', 'blocked_tags', 'local_favorite_tags'];
+      const hasKnownField = arrayKeys.some((k) => Array.isArray(rec[k]));
+      if (!hasKnownField) {
+        showToast('备份文件中未包含可识别的数据字段', 'error');
+        return;
+      }
+      const hLen = Array.isArray(rec.history) ? rec.history.length : 0;
+      const bLen = Array.isArray(rec.bookmarks) ? rec.bookmarks.length : 0;
+      const sLen = Array.isArray(rec.shelves) ? rec.shelves.length : 0;
+      const trLen = Array.isArray(rec.tracked) ? rec.tracked.length : 0;
+      const confirmed = window.confirm(
+        `确认导入备份吗？\n历史 ${hLen} 条、书签 ${bLen} 条、书单 ${sLen} 个、追漫 ${trLen} 部\n将按时间戳与当前数据合并。`
+      );
+      if (!confirmed) return;
+      const res = await api.restoreBackup(rec);
       showToast(
         t('settings.toastBackupRestored', {
           history: res.imported_history,
