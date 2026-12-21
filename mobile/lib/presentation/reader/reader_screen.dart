@@ -612,7 +612,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted && _pageCtrl.hasClients) {
                 final targetIndex = _mode == MobileReaderMode.doublePage
-                    ? _spreadIndexForPage(safePage, _computeDoubleSpreads(_hybridCtrl.state.settings))
+                    ? _spreadIndexForPage(safePage, _computeDoubleSpreads(_hybridCtrl.currentState.settings))
                     : safePage;
                 _pageCtrl.jumpToPage(targetIndex);
               }
@@ -1096,7 +1096,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   HistoryRecord _buildHistoryRecord() {
     final ep = _currentEpisode;
     final chapterTitle = ep == null ? '' : '第 ${ep.index} 话 ${ep.name}'.trim();
-    final hybridState = _hybridCtrl.state;
+    final hybridState = _hybridCtrl.currentState;
     var cover = widget.coverUrl;
     bool? preservedFromJmlis;
     var preservedFormat = '';

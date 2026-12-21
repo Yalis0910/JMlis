@@ -266,6 +266,9 @@ class HybridController extends StateNotifier<HybridState> {
     _init();
   }
 
+  /// Exposes current snapshot safely for callers that cannot read `ref` (e.g. `dispose()`).
+  HybridState get currentState => state;
+
   static const _kServerUrl = 'hybrid_server_url';
   static const _kPanelToken = 'hybrid_panel_token';
   static const _kPref = 'hybrid_pref';
