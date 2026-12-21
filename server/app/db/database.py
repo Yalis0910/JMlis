@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS reading_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_updated ON reading_history(deleted, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_updated_at ON reading_history(updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS bookmarks (
     bookmark_id TEXT PRIMARY KEY,
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookmarks_album ON bookmarks(album_id, deleted, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_updated_at ON bookmarks(updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS local_shelves (
     shelf_id TEXT PRIMARY KEY,
@@ -52,6 +54,8 @@ CREATE TABLE IF NOT EXISTS local_shelves (
     updated_at INTEGER NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_shelves_updated ON local_shelves(deleted, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS local_shelf_items (
     shelf_id TEXT NOT NULL,
@@ -88,6 +92,7 @@ CREATE TABLE IF NOT EXISTS download_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_download_created ON download_tasks(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_download_status ON download_tasks(status);
 
 CREATE TABLE IF NOT EXISTS local_library (
     album_id TEXT PRIMARY KEY,
@@ -120,6 +125,8 @@ CREATE TABLE IF NOT EXISTS tracked_comics (
     updated_at INTEGER NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_tracked_updated ON tracked_comics(deleted, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS sync_preferences (
     pref_key TEXT PRIMARY KEY,

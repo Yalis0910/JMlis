@@ -30,6 +30,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   List<CommentItemModel> _comments = const [];
   bool _loading = true;
   bool _commentsLoading = false;
+  int _commentsRequestSeq = 0;
   bool _favBusy = false;
   bool _localFavBusy = false;
   bool _trackBusy = false;
@@ -158,6 +159,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<void> _loadCommentsPage(int page) async {
+    if (!mounted) return;
+    final prevPage = _commentPage;
+    final seq = ++_commentsRequestSeq;
     setState(() {
       _commentPage = page;
       _commentsLoading = true;
@@ -165,12 +169,23 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       final c = await src.getComments(widget.albumId, page: page);
-      if (mounted) {
+      if (mounted && seq == _commentsRequestSeq) {
         setState(() => _comments = c);
       }
-    } catch (_) {
+    } catch (e) {
+      if (mounted && seq == _commentsRequestSeq) {
+        setState(() => _commentPage = prevPage);
+        final i18n = ref.read(appI18nProvider);
+        showCupertinoDialog(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            content: Text(i18n.fmt(i18n.s.loadFailedTpl, {'msg': '$e'.replaceFirst('Exception: ', '')})),
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
     } finally {
-      if (mounted) setState(() => _commentsLoading = false);
+      if (mounted && seq == _commentsRequestSeq) setState(() => _commentsLoading = false);
     }
   }
 
@@ -436,7 +451,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         if (mounted) setState(() => _localShelfIds = ids);
       },
     );
-    if (mounted) {
+    if (mounted && updated != null) {
       setState(() => _localShelfIds = updated);
     }
   }
@@ -669,6 +684,8 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
 
     final ctrl = TextEditingController();
     var spoiler = false;
+    var submitting = false;
+    String? submitError;
     final sent = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -701,6 +718,13 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                     ),
                   ],
                 ),
+                if (submitError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    submitError!,
+                    style: const TextStyle(color: CupertinoColors.destructiveRed, fontSize: 12),
+                  ),
+                ],
               ],
             ),
           ),
@@ -708,18 +732,33 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             CupertinoDialogAction(child: Text(i18n.s.cancel), onPressed: () => Navigator.pop(ctx, false)),
             CupertinoDialogAction(
               isDefaultAction: true,
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      final txt = ctrl.text.trim();
+                      if (txt.isEmpty) return;
+                      setDialogState(() {
+                        submitting = true;
+                        submitError = null;
+                      });
+                      try {
+                        await src.postComment(
+                          widget.albumId,
+                          txt,
+                          commentId: replyTo?.cid,
+                          spoiler: spoiler,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          setDialogState(() {
+                            submitting = false;
+                            submitError = '$e'.replaceFirst('Exception: ', '');
+                          });
+                        }
+                      }
+                    },
               child: Text(i18n.s.send),
-              onPressed: () async {
-                final txt = ctrl.text.trim();
-                if (txt.isEmpty) return;
-                await src.postComment(
-                  widget.albumId,
-                  txt,
-                  commentId: replyTo?.cid,
-                  spoiler: spoiler,
-                );
-                if (ctx.mounted) Navigator.pop(ctx, true);
-              },
             ),
           ],
         ),

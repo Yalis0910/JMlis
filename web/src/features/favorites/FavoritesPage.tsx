@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BellRing, BookOpen, Bookmark, CalendarCheck, CalendarDays, Check, Download, FolderHeart, FolderInput, HardDrive, LogOut, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
@@ -83,6 +83,8 @@ export function FavoritesPage() {
     | { type: 'batchDeleteLocal'; ids: string[] }
     | null
   >(null);
+  const novelPageSizeRef = useRef<number>(0);
+  const cloudTrackPageSizeRef = useRef<number>(0);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
   const [username, setUsername] = useState('');
@@ -855,7 +857,14 @@ export function FavoritesPage() {
               {(() => {
                 const list = novelFavData?.novels || [];
                 const total = novelFavData?.total ?? 0;
-                const hasNext = list.length >= 16 || (list.length > 0 && total > novelPage * list.length);
+                if (novelPage === 1 && list.length > 0) {
+                  novelPageSizeRef.current = list.length;
+                }
+                const pageSize = novelPageSizeRef.current || list.length;
+                const hasNext =
+                  total > 0 && pageSize > 0
+                    ? (novelPage - 1) * pageSize + list.length < total
+                    : list.length > 0 && pageSize > 0 && list.length >= pageSize;
                 if (novelPage <= 1 && !hasNext) return null;
                 return (
                   <PaginationBar
@@ -1403,7 +1412,7 @@ export function FavoritesPage() {
                     key={track.album_id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => navigate(`/album/${track.album_id}`)}
+                    onClick={() => navigate(`/album/${encodeURIComponent(track.album_id)}`)}
                     className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
                       idx < tracked.length - 1 ? 'liquid-hairline-b' : ''
                     }`}
@@ -1460,8 +1469,12 @@ export function FavoritesPage() {
                           title={t('fav.markRead')}
                           onClick={async (e) => {
                             e.stopPropagation();
-                            await api.ackTrackedUpdate(track.album_id, track.remote_chapter_count, track.latest_photo_id);
-                            queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                            try {
+                              await api.ackTrackedUpdate(track.album_id, track.remote_chapter_count, track.latest_photo_id);
+                              queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                            } catch (err) {
+                              showToast((err as Error).message || t('common.unknownError'), 'error');
+                            }
                           }}
                           className="p-2 cursor-pointer"
                           style={{ color: 'var(--liquid-accent)' }}
@@ -1474,8 +1487,12 @@ export function FavoritesPage() {
                         title={t('fav.untrack')}
                         onClick={async (e) => {
                           e.stopPropagation();
-                          await api.untrackComic(track.album_id);
-                          queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                          try {
+                            await api.untrackComic(track.album_id);
+                            queryClient.invalidateQueries({ queryKey: ['tracked'] });
+                          } catch (err) {
+                            showToast((err as Error).message || t('common.unknownError'), 'error');
+                          }
                         }}
                         className="p-2 cursor-pointer opacity-65 hover:opacity-100"
                         style={{ color: 'var(--liquid-danger)' }}
@@ -1509,11 +1526,11 @@ export function FavoritesPage() {
                     key={item.album_id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => navigate(`/album/${item.album_id}`)}
+                    onClick={() => navigate(`/album/${encodeURIComponent(item.album_id)}`)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        navigate(`/album/${item.album_id}`);
+                        navigate(`/album/${encodeURIComponent(item.album_id)}`);
                       }
                     }}
                     className={`flex items-center gap-3.5 px-5 py-3.5 cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035] ${
@@ -1550,7 +1567,11 @@ export function FavoritesPage() {
               {(() => {
                 const items = cloudTrackingData?.items || [];
                 const total = cloudTrackingData?.total ?? 0;
-                const hasNext = items.length > 0 && total > cloudTrackingPage * items.length;
+                if (cloudTrackingPage === 1 && items.length > 0) {
+                  cloudTrackPageSizeRef.current = items.length;
+                }
+                const pageSize = cloudTrackPageSizeRef.current || items.length;
+                const hasNext = items.length > 0 && pageSize > 0 && (cloudTrackingPage - 1) * pageSize + items.length < total;
                 if (cloudTrackingPage <= 1 && !hasNext) return null;
                 return (
                   <div className="px-4 py-3 border-t" style={{ borderColor: 'var(--liquid-separator)' }}>
@@ -1632,8 +1653,12 @@ export function FavoritesPage() {
                     type="button"
                     onClick={async (e) => {
                       e.stopPropagation();
-                      await api.deleteBookmark(b.bookmark_id);
-                      queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                      try {
+                        await api.deleteBookmark(b.bookmark_id);
+                        queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                      } catch (err) {
+                        showToast((err as Error).message || t('common.unknownError'), 'error');
+                      }
                     }}
                     className="p-2 cursor-pointer opacity-65 hover:opacity-100"
                     style={{ color: 'var(--liquid-danger)' }}
@@ -1748,7 +1773,7 @@ export function FavoritesPage() {
                             navigate(nav.resumePath);
                             return;
                           }
-                          navigate(`/read/${nav.resumeSource}/${h.album_id}/${nav.resumePhotoId}?page=${h.page_index}`);
+                          navigate(`/read/${nav.resumeSource}/${encodeURIComponent(h.album_id)}/${encodeURIComponent(nav.resumePhotoId)}?page=${h.page_index}`);
                         }}
                         className="min-h-[34px] px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold text-white shrink-0 cursor-pointer liquid-tactile"
                         style={{ backgroundColor: 'var(--liquid-scene)' }}
@@ -1760,8 +1785,12 @@ export function FavoritesPage() {
                       type="button"
                       onClick={async (e) => {
                         e.stopPropagation();
-                        await api.deleteHistory(h.album_id);
-                        queryClient.invalidateQueries({ queryKey: ['history'] });
+                        try {
+                          await api.deleteHistory(h.album_id);
+                          queryClient.invalidateQueries({ queryKey: ['history'] });
+                        } catch (err) {
+                          showToast((err as Error).message || t('common.unknownError'), 'error');
+                        }
                       }}
                       className="p-2 cursor-pointer opacity-65 hover:opacity-100"
                       style={{ color: 'var(--liquid-danger)' }}

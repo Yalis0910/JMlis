@@ -38,7 +38,8 @@ export function ExplorePage() {
   const subCategory = params.get('sub') || '';
   const orderBy = params.get('order') || 'mv';
   const timeRange = params.get('time') || 'a';
-  const page = Math.max(1, Number(params.get('page') || 1) || 1);
+  const rawPage = Number(params.get('page') || 1);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
   const weekCatId = params.get('weekCat') || '';
   const weekTypeId = params.get('weekType') || 'manga';
 
@@ -440,12 +441,13 @@ export function ExplorePage() {
               {t('explore.emptyForum')}
             </div>
           )}
-          <PaginationBar
-            page={page}
-            pageCount={forumQuery.data?.page_count && forumQuery.data.page_count > 1 ? forumQuery.data.page_count : undefined}
-            hasNext={(forumQuery.data?.comments.length || 0) > 0}
-            onPageChange={(nextPage) => updateParams({ page: nextPage })}
-          />
+          {(forumQuery.data?.page_count || 0) > 1 && (
+            <PaginationBar
+              page={page}
+              pageCount={forumQuery.data?.page_count}
+              onPageChange={(nextPage) => updateParams({ page: nextPage })}
+            />
+          )}
         </>
       ) : (
         <>

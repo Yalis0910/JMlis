@@ -84,6 +84,7 @@ class JmImageDecoder {
 
     final w = src.width;
     final h = src.height;
+    if (w <= 0 || h < num) return rawBytes;
     final dst = img.Image(width: w, height: h);
     final over = h % num;
 

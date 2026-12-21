@@ -1,3 +1,4 @@
+import asyncio
 from collections import OrderedDict
 import hashlib
 import json
@@ -53,25 +54,44 @@ class _ChapterIndexCache:
 _chapter_cache = _ChapterIndexCache(max_entries=128)
 
 
+def _safe_stat_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _zip_signature(zip_path: Path) -> Tuple[int, int]:
-    st = zip_path.stat()
-    return (st.st_mtime_ns, st.st_size)
+    try:
+        st = zip_path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
 
 
 def _folder_signature(album_dir: Path) -> Tuple[int, int]:
     """轻量检测目录自身、一层子目录与直接子文件（归档/PDF/元信息）的最新修改时间。"""
-    max_mtime = album_dir.stat().st_mtime_ns
+    try:
+        max_mtime = album_dir.stat().st_mtime_ns
+        entries = list(album_dir.iterdir())
+    except OSError:
+        return (0, 0)
     sub_count = 0
-    for entry in album_dir.iterdir():
+    for entry in entries:
         sub_count += 1
-        if entry.is_dir() and not entry.name.startswith("."):
+        try:
+            is_dir = entry.is_dir()
+            is_file = entry.is_file()
+        except OSError:
+            continue
+        if is_dir and not entry.name.startswith("."):
             try:
                 mt = entry.stat().st_mtime_ns
                 if mt > max_mtime:
                     max_mtime = mt
             except OSError:
                 pass
-        elif entry.is_file() and (
+        elif is_file and (
             entry.suffix.lower() in ARCHIVE_EXTS
             or entry.suffix.lower() == ".pdf"
             or entry.name == ".jmlis-meta.json"
@@ -166,10 +186,14 @@ def _write_entry_meta(entry: Path, meta: Dict[str, Any]) -> None:
 
 
 def _inspect_archive_dir_chapters(album_dir: Path) -> List[Dict[str, Any]]:
+    try:
+        raw_entries = list(album_dir.iterdir())
+    except OSError:
+        return []
     archive_files = sorted(
         [
             p
-            for p in album_dir.iterdir()
+            for p in raw_entries
             if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in ARCHIVE_EXTS
         ],
         key=lambda p: _natural_key(p.name),
@@ -179,7 +203,7 @@ def _inspect_archive_dir_chapters(album_dir: Path) -> List[Dict[str, Any]]:
     for zf_path in archive_files:
         try:
             inner = _inspect_zip_chapters_cached(zf_path)
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, OSError):
             continue
         if not inner:
             continue
@@ -219,10 +243,14 @@ def _inspect_archive_dir_chapters_cached(album_dir: Path) -> List[Dict[str, Any]
 
 
 def _inspect_pdf_dir_files(album_dir: Path) -> List[Path]:
+    try:
+        raw_entries = list(album_dir.iterdir())
+    except OSError:
+        return []
     return sorted(
         [
             p
-            for p in album_dir.iterdir()
+            for p in raw_entries
             if p.is_file() and not p.name.startswith(".") and p.suffix.lower() == ".pdf"
         ],
         key=lambda p: _natural_key(p.name),
@@ -230,12 +258,16 @@ def _inspect_pdf_dir_files(album_dir: Path) -> List[Path]:
 
 
 def _inspect_folder_chapters(album_dir: Path, split_direct_images: bool = False) -> List[Dict[str, Any]]:
+    try:
+        entries = list(album_dir.iterdir())
+    except OSError:
+        return []
     direct_imgs = sorted(
-        [p for p in album_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS],
+        [p for p in entries if p.is_file() and p.suffix.lower() in IMAGE_EXTS],
         key=lambda p: _natural_key(p.name),
     )
     sub_dirs = sorted(
-        [d for d in album_dir.iterdir() if d.is_dir() and not d.name.startswith(".")],
+        [d for d in entries if d.is_dir() and not d.name.startswith(".")],
         key=lambda d: _natural_key(d.name),
     )
 
@@ -249,10 +281,13 @@ def _inspect_folder_chapters(album_dir: Path, split_direct_images: bool = False)
         return chapters
 
     for idx, sub in enumerate(sub_dirs, start=1):
-        imgs = sorted(
-            [p for p in sub.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS],
-            key=lambda p: _natural_key(str(p.relative_to(sub))),
-        )
+        try:
+            imgs = sorted(
+                [p for p in sub.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS],
+                key=lambda p: _natural_key(str(p.relative_to(sub))),
+            )
+        except OSError:
+            continue
         if imgs:
             chapters.append({"chapter_id": str(idx), "name": sub.name, "files": imgs})
 
@@ -296,29 +331,39 @@ def _inspect_zip_chapters(zip_path: Path) -> List[Dict[str, Any]]:
 
 def _is_comic_folder(entry: Path) -> bool:
     """判断目录是否为单本漫画（直接含图片，或其子目录为仅含图片/单层图片的章节目录）。"""
-    direct_imgs = any(p.is_file() and p.suffix.lower() in IMAGE_EXTS for p in entry.iterdir())
+    try:
+        entries = list(entry.iterdir())
+    except OSError:
+        return False
+    direct_imgs = any(p.is_file() and p.suffix.lower() in IMAGE_EXTS for p in entries)
     if direct_imgs:
         return True
     if (entry / ".jmlis-meta.json").is_file():
         return True
-    sub_dirs = [d for d in entry.iterdir() if d.is_dir() and not d.name.startswith(".")]
+    sub_dirs = [d for d in entries if d.is_dir() and not d.name.startswith(".")]
     if not sub_dirs:
         return False
     # 若任一子目录还包含更深层的“漫画目录”或“归档文件”，则当前目录大概率是作者/分类归档父目录
+    sub_entries_list: List[List[Path]] = []
     for sub in sub_dirs:
-        sub_has_direct_imgs = any(p.is_file() and p.suffix.lower() in IMAGE_EXTS for p in sub.iterdir())
+        try:
+            sub_entries = list(sub.iterdir())
+        except OSError:
+            continue
+        sub_entries_list.append(sub_entries)
+        sub_has_direct_imgs = any(p.is_file() and p.suffix.lower() in IMAGE_EXTS for p in sub_entries)
         if sub_has_direct_imgs:
             continue
         sub_has_nested = any(
             (c.is_dir() and not c.name.startswith("."))
             or (c.is_file() and (c.suffix.lower() in ARCHIVE_EXTS or c.suffix.lower() == ".pdf"))
-            for c in sub.iterdir()
+            for c in sub_entries
         )
         if sub_has_nested:
             return False
     return any(
-        any(p.is_file() and p.suffix.lower() in IMAGE_EXTS for p in sub.iterdir())
-        for sub in sub_dirs
+        any(p.is_file() and p.suffix.lower() in IMAGE_EXTS for p in sub_entries)
+        for sub_entries in sub_entries_list
     )
 
 
@@ -344,11 +389,20 @@ def _scan_dir_sync(
         return alt
 
     def _walk(cur_dir: Path, depth: int, parent_author: str = "") -> None:
-        for entry in sorted(cur_dir.iterdir(), key=lambda p: p.name.lower()):
+        try:
+            entries = sorted(cur_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for entry in entries:
             if entry.name.startswith("."):
                 continue
+            try:
+                is_dir = entry.is_dir()
+                is_file = entry.is_file()
+            except OSError:
+                continue
 
-            if entry.is_dir():
+            if is_dir:
                 if _is_comic_folder(entry) or depth >= max_depth:
                     meta = _read_folder_meta(entry)
                     split_direct = meta.get("package_mode") == "chapter" and meta.get("archive_format") == "long_img"
@@ -356,7 +410,7 @@ def _scan_dir_sync(
                     if chapters:
                         total_pages = sum(len(c["files"]) for c in chapters)
                         first_img = chapters[0]["files"][0]
-                        total_size = sum(f.stat().st_size for c in chapters for f in c["files"])
+                        total_size = sum(_safe_stat_size(f) for c in chapters for f in c["files"])
                         aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
                         author = str(meta.get("author") or parent_author or "")
                         tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地目录"]
@@ -384,7 +438,7 @@ def _scan_dir_sync(
                         if arc_chapters:
                             total_pages = sum(len(c["files"]) for c in arc_chapters)
                             seen_arcs = {c["archive"] for c in arc_chapters}
-                            total_size = sum(p.stat().st_size for p in seen_arcs)
+                            total_size = sum(_safe_stat_size(p) for p in seen_arcs)
                             aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
                             author = str(meta.get("author") or parent_author or "")
                             has_cbz = any(p.suffix.lower() == ".cbz" for p in seen_arcs)
@@ -411,7 +465,7 @@ def _scan_dir_sync(
 
                         pdf_files = _inspect_pdf_dir_files(entry)
                         if pdf_files:
-                            total_size = sum(p.stat().st_size for p in pdf_files)
+                            total_size = sum(_safe_stat_size(p) for p in pdf_files)
                             aid = _unique_album_id(str(meta.get("album_id") or _extract_album_id(entry.name, entry)), entry)
                             author = str(meta.get("author") or parent_author or "")
                             tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地PDF"]
@@ -437,7 +491,7 @@ def _scan_dir_sync(
                     next_author = parent_author or (entry.name if depth == 1 else "")
                     _walk(entry, depth + 1, parent_author=next_author)
 
-            elif entry.is_file() and entry.suffix.lower() in ARCHIVE_EXTS:
+            elif is_file and entry.suffix.lower() in ARCHIVE_EXTS:
                 try:
                     chapters = _inspect_zip_chapters_cached(entry)
                     if not chapters:
@@ -459,15 +513,15 @@ def _scan_dir_sync(
                             "chapter_count": len(chapters),
                             "page_count": total_pages,
                             "cover_path": chapters[0]["files"][0],
-                            "size_bytes": entry.stat().st_size,
+                            "size_bytes": _safe_stat_size(entry),
                             "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
                             "scanned_at": now,
                         }
                     )
-                except zipfile.BadZipFile:
+                except (zipfile.BadZipFile, OSError):
                     continue
 
-            elif entry.is_file() and entry.suffix.lower() == ".pdf":
+            elif is_file and entry.suffix.lower() == ".pdf":
                 meta = _read_folder_meta(entry)
                 tags = meta.get("tags") if isinstance(meta.get("tags"), list) and meta.get("tags") else ["本地PDF"]
                 tag_list = [str(t) for t in tags]
@@ -483,7 +537,7 @@ def _scan_dir_sync(
                         "chapter_count": 1,
                         "page_count": 0,
                         "cover_path": "",
-                        "size_bytes": entry.stat().st_size,
+                        "size_bytes": _safe_stat_size(entry),
                         "from_jmlis": _is_from_jmlis(aid, meta, tag_list, completed_ids),
                         "scanned_at": now,
                     }
@@ -493,17 +547,44 @@ def _scan_dir_sync(
     return items
 
 
+def cleanup_stale_export_files(max_age_sec: float = 3600.0) -> None:
+    """清理临时目录中遗留的 jmlis_* 导出归档。"""
+    tmp_dir = Path(tempfile.gettempdir())
+    cutoff = time.time() - max_age_sec
+    for pat in ("jmlis_*.zip", "jmlis_*.cbz"):
+        try:
+            for p in tmp_dir.glob(pat):
+                try:
+                    if p.is_file() and p.stat().st_mtime < cutoff:
+                        p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+
 class LocalLibraryService:
     def __init__(self) -> None:
         self.repo = LibraryRepository()
+        self._scan_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._scan_lock: Optional[asyncio.Lock] = None
+
+    def _get_scan_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._scan_lock is None or self._scan_lock_loop is not loop:
+            self._scan_lock = asyncio.Lock()
+            self._scan_lock_loop = loop
+        return self._scan_lock
 
     async def scan(self) -> List[Dict[str, Any]]:
-        _chapter_cache.clear()
-        base_dir = Path(config_manager.get_settings().download_dir)
-        completed_ids = await DownloadRepository().list_completed_album_ids()
-        items = await run_blocking(_scan_dir_sync, base_dir, 3, completed_ids)
-        await self.repo.replace_all(items)
-        return items
+        async with self._get_scan_lock():
+            await run_blocking(cleanup_stale_export_files)
+            _chapter_cache.clear()
+            base_dir = Path(config_manager.get_settings().download_dir)
+            completed_ids = await DownloadRepository().list_completed_album_ids()
+            items = await run_blocking(_scan_dir_sync, base_dir, 3, completed_ids)
+            await self.repo.replace_all(items)
+            return items
 
     async def list_items(self) -> List[Dict[str, Any]]:
         return await self.repo.list_items()
@@ -677,10 +758,17 @@ class LocalLibraryService:
                 fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=".zip")
                 os.close(fd)
                 tmp_path = Path(tmp_name)
-                with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
-                    for p in pdf_files:
-                        zf.write(p, arcname=p.name)
-                return tmp_path
+                try:
+                    with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                        for p in pdf_files:
+                            zf.write(p, arcname=p.name)
+                    return tmp_path
+                except Exception:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
 
             tmp_pdf_zip = await run_blocking(_make_pdf_bundle)
             return tmp_pdf_zip, f"{safe_title}.zip", "application/zip", True
@@ -710,14 +798,21 @@ class LocalLibraryService:
                 fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=suffix)
                 os.close(fd)
                 tmp_path = Path(tmp_name)
-                with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as out_zf:
-                    for chap in chapters:
-                        arc_path = chap["archive"]
-                        chap_dir = re.sub(r'[\\/:*?"<>|]+', "_", chap["name"]).strip() or chap["chapter_id"]
-                        with zipfile.ZipFile(arc_path, "r") as in_zf:
-                            for member in chap["files"]:
-                                out_zf.writestr(f"{chap_dir}/{Path(member).name}", in_zf.read(member))
-                return tmp_path
+                try:
+                    with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as out_zf:
+                        for chap in chapters:
+                            arc_path = chap["archive"]
+                            chap_dir = re.sub(r'[\\/:*?"<>|]+', "_", chap["name"]).strip() or chap["chapter_id"]
+                            with zipfile.ZipFile(arc_path, "r") as in_zf:
+                                for member in chap["files"]:
+                                    out_zf.writestr(f"{chap_dir}/{Path(member).name}", in_zf.read(member))
+                    return tmp_path
+                except Exception:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
 
             tmp_merged = await run_blocking(_make_merged_archive)
             media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"
@@ -728,11 +823,18 @@ class LocalLibraryService:
             fd, tmp_name = tempfile.mkstemp(prefix=f"jmlis_{album_id}_", suffix=suffix)
             os.close(fd)
             tmp_path = Path(tmp_name)
-            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
-                for p in sorted(path.rglob("*"), key=lambda x: _natural_key(str(x))):
-                    if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in IMAGE_EXTS:
-                        zf.write(p, arcname=str(p.relative_to(path)))
-            return tmp_path
+            try:
+                with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                    for p in sorted(path.rglob("*"), key=lambda x: _natural_key(str(x))):
+                        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in IMAGE_EXTS:
+                            zf.write(p, arcname=str(p.relative_to(path)))
+                return tmp_path
+            except Exception:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
 
         tmp_zip = await run_blocking(_make_temp_zip)
         media_type = "application/vnd.comicbook+zip" if fmt == "cbz" else "application/zip"

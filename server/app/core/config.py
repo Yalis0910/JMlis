@@ -49,7 +49,7 @@ def build_proxy_uri(proxy_url: str, username: str = "", password: str = "") -> s
         netloc = host_part
     return urlunsplit((scheme, netloc, "", "", ""))
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.8.4"
 SERVER_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = SERVER_ROOT.parent
 
@@ -118,6 +118,10 @@ class ConfigManager:
                     if k in merged and v is not None and v != "":
                         merged[k] = v
                 self._settings = ServerSettings(**merged)
+                if self._settings.pin_enabled and not self._settings.pin_hash:
+                    logger.warning("检测到异常配置 pin_enabled=True 但 pin_hash 为空，已自动关闭 PIN 锁")
+                    self._settings.pin_enabled = False
+                    self.save_settings(self._settings)
                 return self._settings
             except Exception as exc:
                 logger.warning("读取 server.json 失败，使用默认配置: %s", exc)
@@ -150,7 +154,7 @@ class ConfigManager:
     def update_settings(self, patch: Dict[str, Any]) -> ServerSettings:
         current = self.get_settings().model_dump()
         for key, value in patch.items():
-            if key in current and key not in ("pin_hash", "pin_token_version") and value is not None:
+            if key in current and key not in ("pin_enabled", "pin_hash", "pin_token_version") and value is not None:
                 current[key] = value
         next_settings = ServerSettings(**current)
         next_settings.proxy_url = next_settings.proxy_url.strip()

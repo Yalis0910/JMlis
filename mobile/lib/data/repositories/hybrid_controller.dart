@@ -28,6 +28,7 @@ class HybridSettings {
   final int preloadCount;
   final MobileReaderMode readerMode;
   final ReaderBackdropMode readerBackdrop;
+  final ReaderBackdropMode novelReaderBackdrop;
   final int readerPageGap;
   final int autoScrollSpeed;
   final bool doublePageRtl;
@@ -67,6 +68,7 @@ class HybridSettings {
     this.preloadCount = 6,
     this.readerMode = MobileReaderMode.vertical,
     this.readerBackdrop = ReaderBackdropMode.obsidian,
+    this.novelReaderBackdrop = ReaderBackdropMode.paper,
     this.readerPageGap = 0,
     this.autoScrollSpeed = 40,
     this.doublePageRtl = false,
@@ -103,6 +105,7 @@ class HybridSettings {
     int? preloadCount,
     MobileReaderMode? readerMode,
     ReaderBackdropMode? readerBackdrop,
+    ReaderBackdropMode? novelReaderBackdrop,
     int? readerPageGap,
     int? autoScrollSpeed,
     bool? doublePageRtl,
@@ -129,6 +132,7 @@ class HybridSettings {
         preloadCount: (preloadCount ?? this.preloadCount).clamp(1, 20),
         readerMode: readerMode ?? this.readerMode,
         readerBackdrop: readerBackdrop ?? this.readerBackdrop,
+        novelReaderBackdrop: novelReaderBackdrop ?? this.novelReaderBackdrop,
         readerPageGap: (readerPageGap ?? this.readerPageGap).clamp(0, 32),
         autoScrollSpeed: (autoScrollSpeed ?? this.autoScrollSpeed).clamp(10, 180),
         doublePageRtl: doublePageRtl ?? this.doublePageRtl,
@@ -272,6 +276,7 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kPreloadCount = 'hybrid_preload_count';
   static const _kReaderMode = 'hybrid_reader_mode';
   static const _kReaderBackdrop = 'hybrid_reader_backdrop';
+  static const _kNovelReaderBackdrop = 'hybrid_novel_reader_backdrop';
   static const _kReaderPageGap = 'hybrid_reader_page_gap';
   static const _kAutoScrollSpeed = 'hybrid_auto_scroll_speed';
   static const _kDoubleRtl = 'hybrid_double_rtl';
@@ -312,7 +317,113 @@ class HybridController extends StateNotifier<HybridState> {
   bool _startupUpdateChecked = false;
   bool _offlineWorkerRunning = false;
   final Map<String, CancelToken> _offlineCancelTokens = {};
+  final Map<String, Future<void>> _activeOfflineTaskFutures = {};
   final Map<String, String> _offlineCancelIntent = {}; // 'pause' | 'cancel'
+  Future<void> _syncLanTail = Future<void>.value();
+  Future<void> _settingsTail = Future<void>.value();
+  Future<void> _offlineIoTail = Future<void>.value();
+  int _atomicWriteSeq = 0;
+
+  Future<T> _runSerial<T>(
+    Future<void> Function() getTail,
+    void Function(Future<void>) setTail,
+    Future<T> Function() action,
+  ) {
+    final prev = getTail();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    setTail(next);
+    return completer.future;
+  }
+
+  Future<T> _runOfflineIo<T>(Future<T> Function() action) =>
+      _runSerial(() => _offlineIoTail, (f) => _offlineIoTail = f, action);
+
+  Future<void> _atomicWriteText(File file, String content) async {
+    await file.parent.create(recursive: true);
+    final seq = ++_atomicWriteSeq;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tmp = File('${file.path}.tmp.$stamp.$seq');
+    await tmp.writeAsString(content, flush: true);
+    try {
+      await tmp.rename(file.path);
+    } on FileSystemException {
+      // Windows 上目标已存在时采用 .bak 备份式替换，避免先 delete 原文件导致二次失败丢失索引
+      final bak = File('${file.path}.bak.$stamp.$seq');
+      var movedOld = false;
+      try {
+        if (await file.exists()) {
+          await file.rename(bak.path);
+          movedOld = true;
+        }
+        await tmp.rename(file.path);
+        if (movedOld && await bak.exists()) {
+          try {
+            await bak.delete();
+          } catch (_) {}
+        }
+      } catch (_) {
+        if (movedOld && await bak.exists() && !await file.exists()) {
+          try {
+            await bak.rename(file.path);
+          } catch (_) {}
+        }
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+        rethrow;
+      }
+    }
+  }
+
+  List<T> _safeDecodeModelList<T>(
+    String? raw,
+    T Function(Map<String, dynamic>) fromJson,
+  ) {
+    if (raw == null || raw.isEmpty) return <T>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <T>[];
+      final out = <T>[];
+      for (final e in decoded) {
+        if (e is Map) {
+          try {
+            out.add(fromJson(Map<String, dynamic>.from(e)));
+          } catch (_) {}
+        }
+      }
+      return out;
+    } catch (_) {
+      return <T>[];
+    }
+  }
+
+  Future<void> _cleanupStaleExportTempFiles() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      if (!await tempDir.exists()) return;
+      final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+      await for (final entity in tempDir.list()) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last.split('/').last;
+        if ((name.startsWith('jmlis_export_') && (name.endsWith('.cbz') || name.endsWith('.zip'))) ||
+            (name.startsWith('.tmp_') && name.endsWith('.jmlis-meta.json'))) {
+          try {
+            final stat = await entity.stat();
+            if (stat.modified.isBefore(cutoff)) {
+              await entity.delete();
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
   DateTime _lastTaskPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> _init() async {
@@ -361,6 +472,7 @@ class HybridController extends StateNotifier<HybridState> {
       preloadCount: (prefs.getInt(_kPreloadCount) ?? 6).clamp(1, 20),
       readerMode: MobileReaderMode.values[readerModeIdx.clamp(0, MobileReaderMode.values.length - 1)],
       readerBackdrop: ReaderBackdropMode.values[(prefs.getInt(_kReaderBackdrop) ?? 0).clamp(0, ReaderBackdropMode.values.length - 1)],
+      novelReaderBackdrop: ReaderBackdropMode.values[(prefs.getInt(_kNovelReaderBackdrop) ?? ReaderBackdropMode.paper.index).clamp(0, ReaderBackdropMode.values.length - 1)],
       readerPageGap: (prefs.getInt(_kReaderPageGap) ?? 0).clamp(0, 32),
       autoScrollSpeed: (prefs.getInt(_kAutoScrollSpeed) ?? 40).clamp(10, 180),
       doublePageRtl: prefs.getBool(_kDoubleRtl) ?? false,
@@ -382,27 +494,18 @@ class HybridController extends StateNotifier<HybridState> {
     if (loaded.convertRemoteToSimplified) {
       unawaited(OpenCcManager.instance.ensureInitialized());
     }
-    final rawHist = prefs.getString(_kHistory);
-    final histList = rawHist == null
-        ? <HistoryRecord>[]
-        : (jsonDecode(rawHist) as List)
-            .map((e) => HistoryRecord.fromJson(Map<String, dynamic>.from(e)))
-            .where((h) => !h.deleted)
-            .toList();
-    final rawBm = prefs.getString(_kBookmarks);
-    final bmList = rawBm == null
-        ? <BookmarkRecord>[]
-        : (jsonDecode(rawBm) as List)
-            .map((e) => BookmarkRecord.fromJson(Map<String, dynamic>.from(e)))
-            .where((b) => !b.deleted)
-            .toList();
-    final rawTracked = prefs.getString(_kTracked);
-    final trackedList = rawTracked == null
-        ? <TrackedComicRecord>[]
-        : (jsonDecode(rawTracked) as List)
-            .map((e) => TrackedComicRecord.fromJson(Map<String, dynamic>.from(e)))
-            .where((t) => !t.deleted)
-            .toList();
+    final histList = _safeDecodeModelList<HistoryRecord>(
+      prefs.getString(_kHistory),
+      HistoryRecord.fromJson,
+    ).where((h) => !h.deleted).toList();
+    final bmList = _safeDecodeModelList<BookmarkRecord>(
+      prefs.getString(_kBookmarks),
+      BookmarkRecord.fromJson,
+    ).where((b) => !b.deleted).toList();
+    final trackedList = _safeDecodeModelList<TrackedComicRecord>(
+      prefs.getString(_kTracked),
+      TrackedComicRecord.fromJson,
+    ).where((t) => !t.deleted).toList();
     final savedFavType = prefs.getString(_kFavContentType) == 'novel' ? 'novel' : 'comic';
     state = state.copyWith(
       settings: loaded,
@@ -411,6 +514,7 @@ class HybridController extends StateNotifier<HybridState> {
       tracked: trackedList,
       favContentType: savedFavType,
     );
+    unawaited(_cleanupStaleExportTempFiles());
     await refreshOfflineState(normalizeInterruptedTasks: true);
     await probeAndSwitch();
   }
@@ -448,8 +552,83 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setString(_kFavContentType, normalized);
   }
 
-  Future<void> updateSettings(HybridSettings next) async {
+  static bool _stringListEquals(List<String> a, List<String> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static HybridSettings _mergeSettingsPatch(
+    HybridSettings base,
+    HybridSettings incoming,
+    HybridSettings latest,
+  ) {
+    if (identical(base, latest)) return incoming;
+    return latest.copyWith(
+      serverUrl: incoming.serverUrl != base.serverUrl ? incoming.serverUrl : latest.serverUrl,
+      panelToken: incoming.panelToken != base.panelToken ? incoming.panelToken : latest.panelToken,
+      preference: incoming.preference != base.preference ? incoming.preference : latest.preference,
+      themeMode: incoming.themeMode != base.themeMode ? incoming.themeMode : latest.themeMode,
+      coverPrivacyMode:
+          incoming.coverPrivacyMode != base.coverPrivacyMode ? incoming.coverPrivacyMode : latest.coverPrivacyMode,
+      preloadCount: incoming.preloadCount != base.preloadCount ? incoming.preloadCount : latest.preloadCount,
+      readerMode: incoming.readerMode != base.readerMode ? incoming.readerMode : latest.readerMode,
+      readerBackdrop: incoming.readerBackdrop != base.readerBackdrop ? incoming.readerBackdrop : latest.readerBackdrop,
+      novelReaderBackdrop: incoming.novelReaderBackdrop != base.novelReaderBackdrop
+          ? incoming.novelReaderBackdrop
+          : latest.novelReaderBackdrop,
+      readerPageGap: incoming.readerPageGap != base.readerPageGap ? incoming.readerPageGap : latest.readerPageGap,
+      autoScrollSpeed:
+          incoming.autoScrollSpeed != base.autoScrollSpeed ? incoming.autoScrollSpeed : latest.autoScrollSpeed,
+      doublePageRtl: incoming.doublePageRtl != base.doublePageRtl ? incoming.doublePageRtl : latest.doublePageRtl,
+      doublePageCoverOffset: incoming.doublePageCoverOffset != base.doublePageCoverOffset
+          ? incoming.doublePageCoverOffset
+          : latest.doublePageCoverOffset,
+      blockedTags: !_stringListEquals(incoming.blockedTags, base.blockedTags)
+          ? incoming.blockedTags
+          : latest.blockedTags,
+      enrichBlockedTags:
+          incoming.enrichBlockedTags != base.enrichBlockedTags ? incoming.enrichBlockedTags : latest.enrichBlockedTags,
+      localFavoriteTags: !_stringListEquals(incoming.localFavoriteTags, base.localFavoriteTags)
+          ? incoming.localFavoriteTags
+          : latest.localFavoriteTags,
+      proxyEnabled: incoming.proxyEnabled != base.proxyEnabled ? incoming.proxyEnabled : latest.proxyEnabled,
+      proxyUrl: incoming.proxyUrl != base.proxyUrl ? incoming.proxyUrl : latest.proxyUrl,
+      proxyUsername: incoming.proxyUsername != base.proxyUsername ? incoming.proxyUsername : latest.proxyUsername,
+      proxyPassword: incoming.proxyPassword != base.proxyPassword ? incoming.proxyPassword : latest.proxyPassword,
+      autoCheckUpdates:
+          incoming.autoCheckUpdates != base.autoCheckUpdates ? incoming.autoCheckUpdates : latest.autoCheckUpdates,
+      language: incoming.language != base.language ? incoming.language : latest.language,
+      remoteConversionMode: incoming.remoteConversionMode != base.remoteConversionMode
+          ? incoming.remoteConversionMode
+          : latest.remoteConversionMode,
+      gridColumns: incoming.gridColumns != base.gridColumns ? incoming.gridColumns : latest.gridColumns,
+    );
+  }
+
+  Future<void> updateSettings(HybridSettings next) {
+    final baseSnapshot = state.settings;
+    return _runSerial(
+      () => _settingsTail,
+      (f) => _settingsTail = f,
+      () => _updateSettingsInner(next, baseSnapshot: baseSnapshot),
+    );
+  }
+
+  Future<void> setNovelReaderBackdrop(ReaderBackdropMode mode) {
+    return _runSerial(
+      () => _settingsTail,
+      (f) => _settingsTail = f,
+      () => _updateSettingsInner(state.settings.copyWith(novelReaderBackdrop: mode)),
+    );
+  }
+
+  Future<void> _updateSettingsInner(HybridSettings rawNext, {HybridSettings? baseSnapshot}) async {
     final prev = state.settings;
+    final next = baseSnapshot != null ? _mergeSettingsPatch(baseSnapshot, rawNext, prev) : rawNext;
     final cleanProxyUrl = next.proxyUrl.trim();
     final cleanProxyUser = next.proxyUsername.trim();
     final proxyReady = parseProxyConfig(
@@ -475,6 +654,7 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setInt(_kPreloadCount, sanitized.preloadCount);
     await prefs.setInt(_kReaderMode, sanitized.readerMode.index);
     await prefs.setInt(_kReaderBackdrop, sanitized.readerBackdrop.index);
+    await prefs.setInt(_kNovelReaderBackdrop, sanitized.novelReaderBackdrop.index);
     await prefs.setInt(_kReaderPageGap, sanitized.readerPageGap);
     await prefs.setInt(_kAutoScrollSpeed, sanitized.autoScrollSpeed);
     await prefs.setBool(_kDoubleRtl, sanitized.doublePageRtl);
@@ -1015,25 +1195,71 @@ class HybridController extends StateNotifier<HybridState> {
     }
   }
 
-  Future<void> _syncWithLan() async {
+  Future<void> _syncWithLan() =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, _syncWithLanInner);
+
+  Future<void> _syncWithLanInner() async {
     try {
       final lan = _getLanSource();
       final prefs = await SharedPreferences.getInstance();
 
       final histTombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
-      final merged = (await lan.mergeHistory([...state.history, ...histTombs]))
+      final sentHistTombTs = <String, int>{for (final t in histTombs) t.albumId: t.updatedAt};
+      final mergedRaw = (await lan.mergeHistory([...state.history, ...histTombs]))
           .where((h) => !h.deleted)
           .toList();
-      await prefs.remove(_kHistoryTombstones);
+      final latestHistTombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+      final remainingHistTombs = latestHistTombs
+          .where((t) => (sentHistTombTs[t.albumId] ?? -1) < t.updatedAt)
+          .toList();
+      if (remainingHistTombs.isEmpty) {
+        await prefs.remove(_kHistoryTombstones);
+      } else {
+        await _writeTombstoneList(_kHistoryTombstones, remainingHistTombs, (e) => e.toJson());
+      }
+      final histMap = <String, HistoryRecord>{for (final h in mergedRaw) h.albumId: h};
+      for (final local in state.history) {
+        final cur = histMap[local.albumId];
+        if (!local.deleted && (cur == null || local.updatedAt > cur.updatedAt)) {
+          histMap[local.albumId] = local;
+        }
+      }
+      for (final t in remainingHistTombs) {
+        final cur = histMap[t.albumId];
+        if (cur != null && t.updatedAt >= cur.updatedAt) histMap.remove(t.albumId);
+      }
+      final merged = histMap.values.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      state = state.copyWith(history: merged);
+      await prefs.setString(_kHistory, jsonEncode(merged.map((e) => e.toJson()).toList()));
 
       final bmTombs = await _readTombstoneList<BookmarkRecord>(_kBookmarkTombstones, BookmarkRecord.fromJson);
-      final mergedBm = (await lan.mergeBookmarks([...state.bookmarks, ...bmTombs]))
+      final sentBmTombTs = <String, int>{for (final t in bmTombs) t.bookmarkId: t.updatedAt};
+      final mergedBmRaw = (await lan.mergeBookmarks([...state.bookmarks, ...bmTombs]))
           .where((b) => !b.deleted)
           .toList();
-      await prefs.remove(_kBookmarkTombstones);
+      final latestBmTombs = await _readTombstoneList<BookmarkRecord>(_kBookmarkTombstones, BookmarkRecord.fromJson);
+      final remainingBmTombs = latestBmTombs
+          .where((t) => (sentBmTombTs[t.bookmarkId] ?? -1) < t.updatedAt)
+          .toList();
+      if (remainingBmTombs.isEmpty) {
+        await prefs.remove(_kBookmarkTombstones);
+      } else {
+        await _writeTombstoneList(_kBookmarkTombstones, remainingBmTombs, (e) => e.toJson());
+      }
+      final bmMap = <String, BookmarkRecord>{for (final b in mergedBmRaw) b.bookmarkId: b};
+      for (final local in state.bookmarks) {
+        final cur = bmMap[local.bookmarkId];
+        if (!local.deleted && (cur == null || local.updatedAt > cur.updatedAt)) {
+          bmMap[local.bookmarkId] = local;
+        }
+      }
+      for (final t in remainingBmTombs) {
+        final cur = bmMap[t.bookmarkId];
+        if (cur != null && t.updatedAt >= cur.updatedAt) bmMap.remove(t.bookmarkId);
+      }
+      final mergedBm = bmMap.values.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
-      state = state.copyWith(history: merged, bookmarks: mergedBm);
-      await prefs.setString(_kHistory, jsonEncode(merged.map((e) => e.toJson()).toList()));
+      state = state.copyWith(bookmarks: mergedBm);
       await prefs.setString(_kBookmarks, jsonEncode(mergedBm.map((e) => e.toJson()).toList()));
 
       try {
@@ -1097,10 +1323,34 @@ class HybridController extends StateNotifier<HybridState> {
           _kTrackedTombstones,
           TrackedComicRecord.fromJson,
         );
-        final mergedTracked = (await lan.mergeTracked([...state.tracked, ...trackedTombs]))
+        final sentTrackedTombTs = <String, int>{for (final t in trackedTombs) t.albumId: t.updatedAt};
+        final mergedTrackedRaw = (await lan.mergeTracked([...state.tracked, ...trackedTombs]))
             .where((t) => !t.deleted)
             .toList();
-        await prefs.remove(_kTrackedTombstones);
+        final latestTrackedTombs = await _readTombstoneList<TrackedComicRecord>(
+          _kTrackedTombstones,
+          TrackedComicRecord.fromJson,
+        );
+        final remainingTrackedTombs = latestTrackedTombs
+            .where((t) => (sentTrackedTombTs[t.albumId] ?? -1) < t.updatedAt)
+            .toList();
+        if (remainingTrackedTombs.isEmpty) {
+          await prefs.remove(_kTrackedTombstones);
+        } else {
+          await _writeTombstoneList(_kTrackedTombstones, remainingTrackedTombs, (e) => e.toJson());
+        }
+        final trackedMap = <String, TrackedComicRecord>{for (final t in mergedTrackedRaw) t.albumId: t};
+        for (final local in state.tracked) {
+          final cur = trackedMap[local.albumId];
+          if (!local.deleted && (cur == null || local.updatedAt > cur.updatedAt)) {
+            trackedMap[local.albumId] = local;
+          }
+        }
+        for (final t in remainingTrackedTombs) {
+          final cur = trackedMap[t.albumId];
+          if (cur != null && t.updatedAt >= cur.updatedAt) trackedMap.remove(t.albumId);
+        }
+        final mergedTracked = trackedMap.values.toList();
         state = state.copyWith(tracked: mergedTracked);
         await prefs.setString(_kTracked, jsonEncode(mergedTracked.map((e) => e.toJson()).toList()));
       } catch (_) {}
@@ -1118,16 +1368,57 @@ class HybridController extends StateNotifier<HybridState> {
           LocalShelfItemModel.fromJson,
         );
 
+        final sentDeletedShelfTs = <String, int>{for (final s in deletedShelves) s.shelfId: s.updatedAt};
+        final sentDeletedItemTs = <String, int>{
+          for (final it in deletedItems) '${it.shelfId}|${it.albumId}': it.updatedAt,
+        };
+
         final snapshot = await lan.mergeShelves(
           shelves: [...localShelves, ...deletedShelves],
           items: [...localItems, ...deletedItems],
         );
-        await prefs.remove(_kDeletedShelves);
-        await prefs.remove(_kDeletedShelfItems);
+        final latestDeletedShelves = await _readTombstoneList<LocalShelfModel>(
+          _kDeletedShelves,
+          LocalShelfModel.fromJson,
+        );
+        final remainingDeletedShelves = latestDeletedShelves
+            .where((s) => (sentDeletedShelfTs[s.shelfId] ?? -1) < s.updatedAt)
+            .toList();
+        if (remainingDeletedShelves.isEmpty) {
+          await prefs.remove(_kDeletedShelves);
+        } else {
+          await _writeTombstoneList(_kDeletedShelves, remainingDeletedShelves, (e) => e.toJson());
+        }
 
-        final shelves = snapshot.map((e) => e.shelf).toList();
+        final latestDeletedItems = await _readTombstoneList<LocalShelfItemModel>(
+          _kDeletedShelfItems,
+          LocalShelfItemModel.fromJson,
+        );
+        final remainingDeletedItems = latestDeletedItems
+            .where((it) => (sentDeletedItemTs['${it.shelfId}|${it.albumId}'] ?? -1) < it.updatedAt)
+            .toList();
+        if (remainingDeletedItems.isEmpty) {
+          await prefs.remove(_kDeletedShelfItems);
+        } else {
+          await _writeTombstoneList(_kDeletedShelfItems, remainingDeletedItems, (e) => e.toJson());
+        }
+
+        final remDeletedShelfMap = <String, int>{for (final s in remainingDeletedShelves) s.shelfId: s.updatedAt};
+        final remDeletedItemMap = <String, int>{
+          for (final it in remainingDeletedItems) '${it.shelfId}|${it.albumId}': it.updatedAt,
+        };
+
+        final shelves = snapshot
+            .map((e) => e.shelf)
+            .where((s) => (remDeletedShelfMap[s.shelfId] ?? -1) < s.updatedAt)
+            .toList();
+        final validShelfIds = shelves.map((s) => s.shelfId).toSet();
         final nextItemsMap = <String, List<LocalShelfItemModel>>{
-          for (final entry in snapshot) entry.shelf.shelfId: entry.items,
+          for (final entry in snapshot)
+            if (validShelfIds.contains(entry.shelf.shelfId))
+              entry.shelf.shelfId: entry.items
+                  .where((it) => (remDeletedItemMap['${it.shelfId}|${it.albumId}'] ?? -1) < it.updatedAt)
+                  .toList(),
         };
         await _writeDeviceShelves(shelves);
         await _writeDeviceShelfItemsMap(nextItemsMap);
@@ -1624,10 +1915,9 @@ class HybridController extends StateNotifier<HybridState> {
 
   Future<void> _writeOfflineIndex(Map<String, OfflineChapterMeta> index) async {
     final file = await _offlineIndexFile();
-    await file.parent.create(recursive: true);
     final map = <String, dynamic>{};
     index.forEach((k, v) => map[k] = v.toJson());
-    await file.writeAsString(jsonEncode(map));
+    await _atomicWriteText(file, jsonEncode(map));
   }
 
   Future<List<OfflineFolderModel>> _readOfflineFolders() async {
@@ -1649,8 +1939,7 @@ class HybridController extends StateNotifier<HybridState> {
 
   Future<void> _writeOfflineFolders(List<OfflineFolderModel> folders) async {
     final file = await _offlineFoldersFile();
-    await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode(folders.map((f) => f.toJson()).toList()));
+    await _atomicWriteText(file, jsonEncode(folders.map((f) => f.toJson()).toList()));
   }
 
   Future<Map<String, OfflineAlbumMeta>> _readOfflineAlbums() async {
@@ -1673,10 +1962,9 @@ class HybridController extends StateNotifier<HybridState> {
 
   Future<void> _writeOfflineAlbums(Map<String, OfflineAlbumMeta> albums) async {
     final file = await _offlineAlbumsFile();
-    await file.parent.create(recursive: true);
     final map = <String, dynamic>{};
     albums.forEach((k, v) => map[k] = v.toJson());
-    await file.writeAsString(jsonEncode(map));
+    await _atomicWriteText(file, jsonEncode(map));
   }
 
   Future<List<OfflineDownloadTask>> _readOfflineTasks() async {
@@ -1702,8 +1990,7 @@ class HybridController extends StateNotifier<HybridState> {
     }
     _lastTaskPersistAt = now;
     final file = await _offlineTasksFile();
-    await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode(tasks.map((t) => t.toJson()).toList()));
+    await _atomicWriteText(file, jsonEncode(tasks.map((t) => t.toJson()).toList()));
   }
 
   Future<List<OfflineChapterMeta>> listOfflineChapters({List<OfflineDownloadTask>? tasks}) async {
@@ -1942,18 +2229,37 @@ class HybridController extends StateNotifier<HybridState> {
 
     final result = await Isolate.run(() => importZipOrCbzSync(args));
 
-    final latestAlbums = await _readOfflineAlbums();
-    latestAlbums[result.albumId] = OfflineAlbumMeta.fromJson(result.albumMetaJson);
-    await _writeOfflineAlbums(latestAlbums);
+    try {
+      await _runOfflineIo(() async {
+        final latestAlbums = await _readOfflineAlbums();
+        latestAlbums[result.albumId] = OfflineAlbumMeta.fromJson(result.albumMetaJson);
+        await _writeOfflineAlbums(latestAlbums);
 
-    final latestIdx = await _readOfflineIndex();
-    for (final chMap in result.chaptersJson) {
-      final meta = OfflineChapterMeta.fromJson(chMap);
-      if (meta.photoId.isNotEmpty) {
-        latestIdx[meta.photoId] = meta;
+        final latestIdx = await _readOfflineIndex();
+        for (final chMap in result.chaptersJson) {
+          final meta = OfflineChapterMeta.fromJson(chMap);
+          if (meta.photoId.isNotEmpty) {
+            latestIdx[meta.photoId] = meta;
+          }
+        }
+        await _writeOfflineIndex(latestIdx);
+      });
+    } catch (_) {
+      // 写索引失败时回滚已解压的章节目录与封面，避免产生孤儿目录
+      for (final chMap in result.chaptersJson) {
+        try {
+          final pid = '${chMap['photo_id'] ?? chMap['photoId'] ?? ''}';
+          if (pid.isNotEmpty) {
+            final dir = Directory('${root.path}/$pid');
+            if (await dir.exists()) await dir.delete(recursive: true);
+          }
+        } catch (_) {}
       }
+      try {
+        await _deleteOfflineAlbumCoverFiles(root, result.albumId);
+      } catch (_) {}
+      rethrow;
     }
-    await _writeOfflineIndex(latestIdx);
     await refreshOfflineState();
     return result;
   }
@@ -2006,59 +2312,107 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<void> deleteOfflineChapter(String photoId) async {
+    final runningFutures = <Future<void>>[];
+    var hadQueuedOrMatching = false;
+    for (final t in state.offlineTasks) {
+      if (t.photoId == photoId) {
+        if (t.status == OfflineTaskStatus.running) {
+          _offlineCancelIntent[t.taskId] = 'cancel';
+          _offlineCancelTokens[t.taskId]?.cancel('chapter deleted');
+          final f = _activeOfflineTaskFutures[t.taskId];
+          if (f != null) runningFutures.add(f);
+        }
+        if (t.status == OfflineTaskStatus.queued || t.status == OfflineTaskStatus.running) {
+          hadQueuedOrMatching = true;
+        }
+      }
+    }
+    if (hadQueuedOrMatching) {
+      final pruned = state.offlineTasks
+          .where((t) => !(t.photoId == photoId && t.status == OfflineTaskStatus.queued))
+          .toList();
+      state = state.copyWith(offlineTasks: pruned);
+    }
+    if (runningFutures.isNotEmpty) {
+      await Future.wait(runningFutures.map((f) => f.catchError((_) {})));
+    }
     final root = await _offlineRootDir();
     final target = Directory('${root.path}/$photoId');
     if (await target.exists()) {
       await target.delete(recursive: true);
     }
-    final idxMap = await _readOfflineIndex();
-    final removed = idxMap.remove(photoId);
-    if (removed != null) {
-      await _writeOfflineIndex(idxMap);
-      final stillHasChapter = idxMap.values.any((c) => c.albumId == removed.albumId);
-      if (!stillHasChapter && !state.offlineTasks.any((t) => t.albumId == removed.albumId && t.status.isIncomplete)) {
-        final albums = await _readOfflineAlbums();
-        albums.remove(removed.albumId);
-        await _writeOfflineAlbums(albums);
-        await _deleteOfflineAlbumCoverFiles(root, removed.albumId);
+    await _runOfflineIo(() async {
+      final remainingTasks = state.offlineTasks
+          .where((t) => !(t.photoId == photoId && (t.status == OfflineTaskStatus.queued || t.status == OfflineTaskStatus.cancelled)))
+          .toList();
+      if (remainingTasks.length != state.offlineTasks.length) {
+        state = state.copyWith(offlineTasks: remainingTasks);
+        await _writeOfflineTasks(remainingTasks, force: true);
       }
-    }
+      final idxMap = await _readOfflineIndex();
+      final removed = idxMap.remove(photoId);
+      if (removed != null) {
+        await _writeOfflineIndex(idxMap);
+        final stillHasChapter = idxMap.values.any((c) => c.albumId == removed.albumId);
+        if (!stillHasChapter && !state.offlineTasks.any((t) => t.albumId == removed.albumId && t.status.isIncomplete)) {
+          final albums = await _readOfflineAlbums();
+          albums.remove(removed.albumId);
+          await _writeOfflineAlbums(albums);
+          await _deleteOfflineAlbumCoverFiles(root, removed.albumId);
+        }
+      }
+    });
     await refreshOfflineState();
   }
 
   Future<void> deleteOfflineAlbum(String albumId) async {
     final matchingTasks = state.offlineTasks.where((t) => t.albumId == albumId).toList();
+    final runningFutures = <Future<void>>[];
     for (final t in matchingTasks) {
       if (t.status == OfflineTaskStatus.running) {
         _offlineCancelIntent[t.taskId] = 'cancel';
         _offlineCancelTokens[t.taskId]?.cancel('album deleted');
+        final f = _activeOfflineTaskFutures[t.taskId];
+        if (f != null) runningFutures.add(f);
       }
+    }
+    // 立即先从队列移除 queued 任务，防止等待 running 退出期间队列工人继续领取该专辑任务
+    if (matchingTasks.any((t) => t.status == OfflineTaskStatus.queued)) {
+      final pruned = state.offlineTasks
+          .where((t) => !(t.albumId == albumId && t.status == OfflineTaskStatus.queued))
+          .toList();
+      state = state.copyWith(offlineTasks: pruned);
+    }
+    if (runningFutures.isNotEmpty) {
+      await Future.wait(runningFutures.map((f) => f.catchError((_) {})));
     }
     final root = await _offlineRootDir();
-    final idxMap = await _readOfflineIndex();
-    final photoIdsToDelete = <String>{
-      for (final entry in idxMap.entries)
-        if (entry.value.albumId == albumId || entry.key == albumId) entry.key,
-      for (final t in matchingTasks) t.photoId,
-    };
-    for (final pid in photoIdsToDelete) {
-      final dir = Directory('${root.path}/$pid');
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
+    await _runOfflineIo(() async {
+      final idxMap = await _readOfflineIndex();
+      final photoIdsToDelete = <String>{
+        for (final entry in idxMap.entries)
+          if (entry.value.albumId == albumId || entry.key == albumId) entry.key,
+        for (final t in matchingTasks) t.photoId,
+      };
+      for (final pid in photoIdsToDelete) {
+        final dir = Directory('${root.path}/$pid');
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+        idxMap.remove(pid);
       }
-      idxMap.remove(pid);
-    }
-    await _writeOfflineIndex(idxMap);
+      await _writeOfflineIndex(idxMap);
 
-    final albums = await _readOfflineAlbums();
-    albums.remove(albumId);
-    await _writeOfflineAlbums(albums);
+      final albums = await _readOfflineAlbums();
+      albums.remove(albumId);
+      await _writeOfflineAlbums(albums);
 
-    await _deleteOfflineAlbumCoverFiles(root, albumId);
+      await _deleteOfflineAlbumCoverFiles(root, albumId);
 
-    final nextTasks = state.offlineTasks.where((t) => t.albumId != albumId).toList();
-    state = state.copyWith(offlineTasks: nextTasks);
-    await _writeOfflineTasks(nextTasks);
+      final nextTasks = state.offlineTasks.where((t) => t.albumId != albumId).toList();
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks, force: true);
+    });
     await refreshOfflineState();
   }
 
@@ -2071,9 +2425,11 @@ class HybridController extends StateNotifier<HybridState> {
       name: clean,
       updatedAt: now,
     );
-    final next = [folder, ...state.offlineFolders];
-    await _writeOfflineFolders(next);
-    state = state.copyWith(offlineFolders: next);
+    await _runOfflineIo(() async {
+      final next = [folder, ...state.offlineFolders];
+      await _writeOfflineFolders(next);
+      state = state.copyWith(offlineFolders: next);
+    });
     await _rebuildGroupsFromCurrentTasks();
     return folder;
   }
@@ -2082,92 +2438,98 @@ class HybridController extends StateNotifier<HybridState> {
     final clean = name.trim();
     if (clean.isEmpty) throw Exception('文件夹名称不能为空');
     final now = DateTime.now().millisecondsSinceEpoch;
-    final next = state.offlineFolders
-        .map((f) => f.folderId == folderId ? f.copyWith(name: clean, updatedAt: now) : f)
-        .toList();
-    await _writeOfflineFolders(next);
-    state = state.copyWith(offlineFolders: next);
+    await _runOfflineIo(() async {
+      final next = state.offlineFolders
+          .map((f) => f.folderId == folderId ? f.copyWith(name: clean, updatedAt: now) : f)
+          .toList();
+      await _writeOfflineFolders(next);
+      state = state.copyWith(offlineFolders: next);
+    });
     await _rebuildGroupsFromCurrentTasks();
   }
 
   Future<void> deleteOfflineFolder(String folderId) async {
-    final nextFolders = state.offlineFolders.where((f) => f.folderId != folderId).toList();
-    await _writeOfflineFolders(nextFolders);
+    await _runOfflineIo(() async {
+      final nextFolders = state.offlineFolders.where((f) => f.folderId != folderId).toList();
+      await _writeOfflineFolders(nextFolders);
 
-    final albums = await _readOfflineAlbums();
-    var albumsChanged = false;
-    albums.updateAll((k, v) {
-      if (v.folderId == folderId) {
-        albumsChanged = true;
-        return v.copyWith(folderId: '');
-      }
-      return v;
+      final albums = await _readOfflineAlbums();
+      var albumsChanged = false;
+      albums.updateAll((k, v) {
+        if (v.folderId == folderId) {
+          albumsChanged = true;
+          return v.copyWith(folderId: '');
+        }
+        return v;
+      });
+      if (albumsChanged) await _writeOfflineAlbums(albums);
+
+      final idxMap = await _readOfflineIndex();
+      var idxChanged = false;
+      idxMap.updateAll((k, v) {
+        if (v.folderId == folderId) {
+          idxChanged = true;
+          return v.copyWith(folderId: '');
+        }
+        return v;
+      });
+      if (idxChanged) await _writeOfflineIndex(idxMap);
+
+      final nextTasks = state.offlineTasks
+          .map((t) => t.folderId == folderId ? t.copyWith(folderId: '') : t)
+          .toList();
+      await _writeOfflineTasks(nextTasks, force: true);
+
+      state = state.copyWith(offlineFolders: nextFolders, offlineTasks: nextTasks);
     });
-    if (albumsChanged) await _writeOfflineAlbums(albums);
-
-    final idxMap = await _readOfflineIndex();
-    var idxChanged = false;
-    idxMap.updateAll((k, v) {
-      if (v.folderId == folderId) {
-        idxChanged = true;
-        return v.copyWith(folderId: '');
-      }
-      return v;
-    });
-    if (idxChanged) await _writeOfflineIndex(idxMap);
-
-    final nextTasks = state.offlineTasks
-        .map((t) => t.folderId == folderId ? t.copyWith(folderId: '') : t)
-        .toList();
-    await _writeOfflineTasks(nextTasks);
-
-    state = state.copyWith(offlineFolders: nextFolders, offlineTasks: nextTasks);
     await _rebuildGroupsFromCurrentTasks();
   }
 
   Future<void> moveOfflineAlbumToFolder(String albumId, String folderId) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final albums = await _readOfflineAlbums();
-    final existing = albums[albumId];
-    if (existing != null) {
-      albums[albumId] = existing.copyWith(folderId: folderId, updatedAt: now);
-    } else {
-      OfflineAlbumGroup? groupMatch;
-      for (final g in state.offlineAlbums) {
-        if (g.albumId == albumId) {
-          groupMatch = g;
-          break;
+    await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final existing = albums[albumId];
+      if (existing != null) {
+        albums[albumId] = existing.copyWith(folderId: folderId, updatedAt: now);
+      } else {
+        OfflineAlbumGroup? groupMatch;
+        for (final g in state.offlineAlbums) {
+          if (g.albumId == albumId) {
+            groupMatch = g;
+            break;
+          }
         }
+        albums[albumId] = OfflineAlbumMeta(
+          albumId: albumId,
+          title: groupMatch?.title ?? 'JM$albumId',
+          author: groupMatch?.author ?? '',
+          coverUrl: groupMatch?.coverUrl ?? '',
+          localCoverPath: groupMatch?.localCoverPath ?? '',
+          folderId: folderId,
+          fromJmlis: groupMatch?.fromJmlis,
+          updatedAt: now,
+        );
       }
-      albums[albumId] = OfflineAlbumMeta(
-        albumId: albumId,
-        title: groupMatch?.title ?? 'JM$albumId',
-        author: groupMatch?.author ?? '',
-        coverUrl: groupMatch?.coverUrl ?? '',
-        localCoverPath: groupMatch?.localCoverPath ?? '',
-        folderId: folderId,
-        fromJmlis: groupMatch?.fromJmlis,
-        updatedAt: now,
-      );
-    }
-    await _writeOfflineAlbums(albums);
+      await _writeOfflineAlbums(albums);
 
-    final idxMap = await _readOfflineIndex();
-    var idxChanged = false;
-    idxMap.updateAll((k, v) {
-      if (v.albumId == albumId) {
-        idxChanged = true;
-        return v.copyWith(folderId: folderId);
-      }
-      return v;
+      final idxMap = await _readOfflineIndex();
+      var idxChanged = false;
+      idxMap.updateAll((k, v) {
+        if (v.albumId == albumId) {
+          idxChanged = true;
+          return v.copyWith(folderId: folderId);
+        }
+        return v;
+      });
+      if (idxChanged) await _writeOfflineIndex(idxMap);
+
+      final nextTasks = state.offlineTasks
+          .map((t) => t.albumId == albumId ? t.copyWith(folderId: folderId) : t)
+          .toList();
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks, force: true);
     });
-    if (idxChanged) await _writeOfflineIndex(idxMap);
-
-    final nextTasks = state.offlineTasks
-        .map((t) => t.albumId == albumId ? t.copyWith(folderId: folderId) : t)
-        .toList();
-    state = state.copyWith(offlineTasks: nextTasks);
-    await _writeOfflineTasks(nextTasks);
     await _rebuildGroupsFromCurrentTasks();
   }
 
@@ -2178,71 +2540,83 @@ class HybridController extends StateNotifier<HybridState> {
   }) async {
     if (episodes.isEmpty) return 0;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final albums = await _readOfflineAlbums();
-    final prevAlbum = albums[detail.albumId];
-    final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+    final addedCount = await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final prevAlbum = albums[detail.albumId];
+      final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
 
-    albums[detail.albumId] = OfflineAlbumMeta(
-      albumId: detail.albumId,
-      title: detail.title.isNotEmpty ? detail.title : (prevAlbum?.title ?? 'JM${detail.albumId}'),
-      author: detail.authors.isNotEmpty ? detail.authors.join(', ') : (prevAlbum?.author ?? ''),
-      coverUrl: detail.coverUrl.isNotEmpty ? detail.coverUrl : (prevAlbum?.coverUrl ?? ''),
-      localCoverPath: prevAlbum?.localCoverPath ?? '',
-      folderId: resolvedFolder,
-      fromJmlis: true,
-      updatedAt: now,
-    );
-    await _writeOfflineAlbums(albums);
+      albums[detail.albumId] = OfflineAlbumMeta(
+        albumId: detail.albumId,
+        title: detail.title.isNotEmpty ? detail.title : (prevAlbum?.title ?? 'JM${detail.albumId}'),
+        author: detail.authors.isNotEmpty ? detail.authors.join(', ') : (prevAlbum?.author ?? ''),
+        coverUrl: detail.coverUrl.isNotEmpty ? detail.coverUrl : (prevAlbum?.coverUrl ?? ''),
+        localCoverPath: prevAlbum?.localCoverPath ?? '',
+        folderId: resolvedFolder,
+        fromJmlis: true,
+        updatedAt: now,
+      );
+      await _writeOfflineAlbums(albums);
 
-    // 异步缓存封面文件到本地，保证断网状态可展示封面
+      final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+      var count = 0;
+      for (final ep in episodes) {
+        final tid = '${detail.albumId}:${ep.photoId}';
+        final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+        if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+          continue;
+        }
+        final newTask = OfflineDownloadTask(
+          taskId: tid,
+          albumId: detail.albumId,
+          photoId: ep.photoId,
+          albumTitle: detail.title.isNotEmpty ? detail.title : 'JM${detail.albumId}',
+          chapterTitle: '第 ${ep.index} 话 ${ep.name}'.trim(),
+          chapterIndex: ep.index,
+          author: detail.authors.join(', '),
+          coverUrl: detail.coverUrl,
+          folderId: resolvedFolder,
+          status: OfflineTaskStatus.queued,
+          completedPages: 0,
+          totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
+          createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+          updatedAt: now,
+        );
+        if (existingIdx >= 0) {
+          nextTasks[existingIdx] = newTask;
+        } else {
+          nextTasks.add(newTask);
+        }
+        count++;
+      }
+
+      if (count > 0) {
+        state = state.copyWith(offlineTasks: nextTasks);
+        await _writeOfflineTasks(nextTasks, force: true);
+      }
+      return count;
+    });
+
+    // 异步缓存封面文件到本地，拿到本地路径后在串行队列内回写 albums.json
     unawaited(
       _ensureLocalCover(detail.albumId, detail.coverUrl, detail.coverFallbacks).then((localPath) async {
         if (localPath.isEmpty) return;
-        final latestAlbums = await _readOfflineAlbums();
-        final cur = latestAlbums[detail.albumId];
-        if (cur != null && cur.localCoverPath != localPath) {
-          latestAlbums[detail.albumId] = cur.copyWith(localCoverPath: localPath);
-          await _writeOfflineAlbums(latestAlbums);
+        final updated = await _runOfflineIo(() async {
+          final latestAlbums = await _readOfflineAlbums();
+          final cur = latestAlbums[detail.albumId];
+          if (cur != null && cur.localCoverPath != localPath) {
+            latestAlbums[detail.albumId] = cur.copyWith(localCoverPath: localPath);
+            await _writeOfflineAlbums(latestAlbums);
+            return true;
+          }
+          return false;
+        });
+        if (updated) {
           await _rebuildGroupsFromCurrentTasks();
         }
       }),
     );
 
-    final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
-    var addedCount = 0;
-    for (final ep in episodes) {
-      final tid = '${detail.albumId}:${ep.photoId}';
-      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
-      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
-        continue;
-      }
-      final newTask = OfflineDownloadTask(
-        taskId: tid,
-        albumId: detail.albumId,
-        photoId: ep.photoId,
-        albumTitle: detail.title.isNotEmpty ? detail.title : 'JM${detail.albumId}',
-        chapterTitle: '第 ${ep.index} 话 ${ep.name}'.trim(),
-        chapterIndex: ep.index,
-        author: detail.authors.join(', '),
-        coverUrl: detail.coverUrl,
-        folderId: resolvedFolder,
-        status: OfflineTaskStatus.queued,
-        completedPages: 0,
-        totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
-        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
-        updatedAt: now,
-      );
-      if (existingIdx >= 0) {
-        nextTasks[existingIdx] = newTask;
-      } else {
-        nextTasks.add(newTask);
-      }
-      addedCount++;
-    }
-
     if (addedCount > 0) {
-      state = state.copyWith(offlineTasks: nextTasks);
-      await _writeOfflineTasks(nextTasks);
       await _rebuildGroupsFromCurrentTasks();
       _kickOfflineWorker();
     }
@@ -2266,74 +2640,86 @@ class HybridController extends StateNotifier<HybridState> {
     }
 
     final now = DateTime.now().millisecondsSinceEpoch;
-    final albums = await _readOfflineAlbums();
-    final prevAlbum = albums[item.albumId];
-    final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+    final addedCount = await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final prevAlbum = albums[item.albumId];
+      final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
 
-    albums[item.albumId] = OfflineAlbumMeta(
-      albumId: item.albumId,
-      title: item.title.isNotEmpty ? item.title : (prevAlbum?.title ?? 'JM${item.albumId}'),
-      author: item.author.isNotEmpty ? item.author : (prevAlbum?.author ?? ''),
-      coverUrl: item.coverUrl.isNotEmpty ? item.coverUrl : (prevAlbum?.coverUrl ?? ''),
-      localCoverPath: prevAlbum?.localCoverPath ?? '',
-      folderId: resolvedFolder,
-      fromJmlis: item.fromJmlis,
-      updatedAt: now,
-    );
-    await _writeOfflineAlbums(albums);
+      albums[item.albumId] = OfflineAlbumMeta(
+        albumId: item.albumId,
+        title: item.title.isNotEmpty ? item.title : (prevAlbum?.title ?? 'JM${item.albumId}'),
+        author: item.author.isNotEmpty ? item.author : (prevAlbum?.author ?? ''),
+        coverUrl: item.coverUrl.isNotEmpty ? item.coverUrl : (prevAlbum?.coverUrl ?? ''),
+        localCoverPath: prevAlbum?.localCoverPath ?? '',
+        folderId: resolvedFolder,
+        fromJmlis: item.fromJmlis,
+        updatedAt: now,
+      );
+      await _writeOfflineAlbums(albums);
+
+      final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+      var count = 0;
+      for (final ep in episodes) {
+        final storagePhotoId = 'local_${item.albumId}__${ep.photoId}';
+        final tid = '${item.albumId}:$storagePhotoId';
+        final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+        if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+          continue;
+        }
+        final chapterTitle = ep.name.isNotEmpty ? ep.name : '第 ${ep.index} 话';
+        final newTask = OfflineDownloadTask(
+          taskId: tid,
+          albumId: item.albumId,
+          photoId: storagePhotoId,
+          sourceChapterId: ep.photoId,
+          fromLanLibrary: true,
+          albumTitle: item.title.isNotEmpty ? item.title : 'JM${item.albumId}',
+          chapterTitle: chapterTitle,
+          chapterIndex: ep.index,
+          author: item.author,
+          coverUrl: item.coverUrl,
+          folderId: resolvedFolder,
+          status: OfflineTaskStatus.queued,
+          completedPages: 0,
+          totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
+          createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+          updatedAt: now,
+        );
+        if (existingIdx >= 0) {
+          nextTasks[existingIdx] = newTask;
+        } else {
+          nextTasks.add(newTask);
+        }
+        count++;
+      }
+
+      if (count > 0) {
+        state = state.copyWith(offlineTasks: nextTasks);
+        await _writeOfflineTasks(nextTasks, force: true);
+      }
+      return count;
+    });
 
     unawaited(
       _ensureLocalCover(item.albumId, item.coverUrl, const []).then((localPath) async {
         if (localPath.isEmpty) return;
-        final latestAlbums = await _readOfflineAlbums();
-        final cur = latestAlbums[item.albumId];
-        if (cur != null && cur.localCoverPath != localPath) {
-          latestAlbums[item.albumId] = cur.copyWith(localCoverPath: localPath);
-          await _writeOfflineAlbums(latestAlbums);
+        final updated = await _runOfflineIo(() async {
+          final latestAlbums = await _readOfflineAlbums();
+          final cur = latestAlbums[item.albumId];
+          if (cur != null && cur.localCoverPath != localPath) {
+            latestAlbums[item.albumId] = cur.copyWith(localCoverPath: localPath);
+            await _writeOfflineAlbums(latestAlbums);
+            return true;
+          }
+          return false;
+        });
+        if (updated) {
           await _rebuildGroupsFromCurrentTasks();
         }
       }),
     );
 
-    final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
-    var addedCount = 0;
-    for (final ep in episodes) {
-      final storagePhotoId = 'local_${item.albumId}__${ep.photoId}';
-      final tid = '${item.albumId}:$storagePhotoId';
-      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
-      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
-        continue;
-      }
-      final chapterTitle = ep.name.isNotEmpty ? ep.name : '第 ${ep.index} 话';
-      final newTask = OfflineDownloadTask(
-        taskId: tid,
-        albumId: item.albumId,
-        photoId: storagePhotoId,
-        sourceChapterId: ep.photoId,
-        fromLanLibrary: true,
-        albumTitle: item.title.isNotEmpty ? item.title : 'JM${item.albumId}',
-        chapterTitle: chapterTitle,
-        chapterIndex: ep.index,
-        author: item.author,
-        coverUrl: item.coverUrl,
-        folderId: resolvedFolder,
-        status: OfflineTaskStatus.queued,
-        completedPages: 0,
-        totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
-        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
-        updatedAt: now,
-      );
-      if (existingIdx >= 0) {
-        nextTasks[existingIdx] = newTask;
-      } else {
-        nextTasks.add(newTask);
-      }
-      addedCount++;
-    }
-
     if (addedCount > 0) {
-      state = state.copyWith(offlineTasks: nextTasks);
-      await _writeOfflineTasks(nextTasks);
       await _rebuildGroupsFromCurrentTasks();
       _kickOfflineWorker();
     }
@@ -2391,7 +2777,20 @@ class HybridController extends StateNotifier<HybridState> {
         );
         await _rebuildGroupsFromCurrentTasks();
 
-        await _runSingleOfflineTask(next, cancelToken);
+        final stillAlive = state.offlineTasks.any((t) => t.taskId == taskId && t.status == OfflineTaskStatus.running);
+        if (!stillAlive || cancelToken.isCancelled) {
+          _offlineCancelTokens.remove(taskId);
+          _offlineCancelIntent.remove(taskId);
+          continue;
+        }
+
+        final taskFuture = _runSingleOfflineTask(next, cancelToken);
+        _activeOfflineTaskFutures[taskId] = taskFuture;
+        try {
+          await taskFuture;
+        } finally {
+          _activeOfflineTaskFutures.remove(taskId);
+        }
 
         _offlineCancelTokens.remove(taskId);
         _offlineCancelIntent.remove(taskId);
@@ -2492,26 +2891,31 @@ class HybridController extends StateNotifier<HybridState> {
         throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
       }
 
-      final albums = await _readOfflineAlbums();
-      final albumMeta = albums[task.albumId];
-      final localCoverPath = albumMeta?.localCoverPath ?? '';
-      final folderId = albumMeta?.folderId ?? task.folderId;
+      await _runOfflineIo(() async {
+        if (cancelToken.isCancelled) {
+          throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
+        }
+        final albums = await _readOfflineAlbums();
+        final albumMeta = albums[task.albumId];
+        final localCoverPath = albumMeta?.localCoverPath ?? '';
+        final folderId = albumMeta?.folderId ?? task.folderId;
 
-      final idxMap = await _readOfflineIndex();
-      idxMap[task.photoId] = OfflineChapterMeta(
-        albumId: task.albumId,
-        albumTitle: task.albumTitle,
-        photoId: task.photoId,
-        chapterTitle: task.chapterTitle,
-        chapterIndex: task.chapterIndex,
-        author: task.author,
-        coverUrl: task.coverUrl,
-        localCoverPath: localCoverPath,
-        folderId: folderId,
-        pageCount: items.length,
-        cachedAt: DateTime.now().millisecondsSinceEpoch,
-      );
-      await _writeOfflineIndex(idxMap);
+        final idxMap = await _readOfflineIndex();
+        idxMap[task.photoId] = OfflineChapterMeta(
+          albumId: task.albumId,
+          albumTitle: task.albumTitle,
+          photoId: task.photoId,
+          chapterTitle: task.chapterTitle,
+          chapterIndex: task.chapterIndex,
+          author: task.author,
+          coverUrl: task.coverUrl,
+          localCoverPath: localCoverPath,
+          folderId: folderId,
+          pageCount: items.length,
+          cachedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        await _writeOfflineIndex(idxMap);
+      });
 
       _updateTaskInState(
         task.taskId,

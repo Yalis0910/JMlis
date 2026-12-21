@@ -153,6 +153,12 @@ export function NovelDetailPage() {
     onError: (err: Error) => showToast(err.message, 'error'),
   });
 
+  const resumeChapterIdx = useMemo(() => {
+    const chaps = novel?.chapters;
+    if (!chaps || !historyRecord?.photo_id) return -1;
+    return chaps.findIndex((c) => String(c.ncid) === String(historyRecord.photo_id));
+  }, [historyRecord?.photo_id, novel?.chapters]);
+
   if (isLoading) {
     return (
       <div className="liquid-solid-card p-10 text-center text-[14px]" style={{ color: 'var(--liquid-muted)' }}>
@@ -181,10 +187,6 @@ export function NovelDetailPage() {
 
   const orderedChapters = reverseChapters ? [...novel.chapters].reverse() : novel.chapters;
   const firstChapter = novel.chapters[0];
-  const resumeChapterIdx = useMemo(() => {
-    if (!historyRecord?.photo_id) return -1;
-    return novel.chapters.findIndex((c) => String(c.ncid) === String(historyRecord.photo_id));
-  }, [historyRecord?.photo_id, novel.chapters]);
   const resumeChapter = resumeChapterIdx >= 0 ? novel.chapters[resumeChapterIdx] : null;
   const primaryChapter = resumeChapter || firstChapter;
   const activeComments = commentsQuery.data

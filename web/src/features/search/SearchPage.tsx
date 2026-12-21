@@ -66,7 +66,8 @@ export function SearchPage() {
   }, [params]);
 
   const queryText = params.get('q') || '';
-  const page = Number(params.get('page') || 1);
+  const rawPage = Number(params.get('page') || 1);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
   const missingId = params.get('missing') || '';
 
   const categoriesMetaQuery = useQuery({
@@ -105,7 +106,7 @@ export function SearchPage() {
     return inLocal || inCloud;
   }, [cleanTagQuery, quickTags, cloudTagsData?.tags]);
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['search', queryText, searchType, page, orderBy, timeRange, category, subCategory],
     queryFn: () =>
       api.search({
@@ -460,7 +461,7 @@ export function SearchPage() {
           </p>
           <button
             type="button"
-            onClick={() => updateParams({ page: String(page) })}
+            onClick={() => refetch()}
             className="min-h-[38px] px-5 py-1.5 rounded-full text-[13px] font-semibold text-white cursor-pointer liquid-tactile"
             style={{ backgroundColor: 'var(--liquid-scene)' }}
           >

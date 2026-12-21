@@ -178,6 +178,11 @@ def test_fetch_raw_page_sync_cdn_fallback(monkeypatch):
 
     monkeypatch.setattr(jm_adapter, "get_client", lambda *args, **kwargs: FakeClient())
     monkeypatch.setattr(JmModuleConfig, "DOMAIN_IMAGE_LIST", ["good-cdn.example"])
+    monkeypatch.setattr(
+        image_proxy.socket,
+        "getaddrinfo",
+        lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))],
+    )
 
     raw, num, mime = image_proxy._fetch_raw_page_sync(
         "https://bad-cdn.example/media/photos/12345/00001.webp",

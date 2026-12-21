@@ -8,6 +8,7 @@ import '../../core/utils/html_cleaner.dart';
 import '../../core/utils/opencc_converter.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
+import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
@@ -46,6 +47,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   late bool _useSimplified;
   double _fontSize = 17;
   int _themeIdx = 0; // 0: paper, 1: obsidian, 2: black
+  bool _themeEdited = false;
 
   List<NovelChapterMetaModel> _chapters = const [];
   String _novelTitle = '';
@@ -67,6 +69,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   double _scrollRatio = 0.0;
   double? _pendingRestoreRatio;
   bool _suppressScrollSave = false;
+  late final HybridController _hybridCtrl;
   Timer? _scrollSaveTimer;
 
   bool _hudVisible = true;
@@ -75,12 +78,23 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   String? _modeBanner;
   Timer? _bannerTimer;
 
+  static const _themeModes = [
+    ReaderBackdropMode.paper,
+    ReaderBackdropMode.obsidian,
+    ReaderBackdropMode.black,
+  ];
   static const _bgColors = [Color(0xFFF3F2ED), Color(0xFF0E1619), Color(0xFF000000)];
   static const _fgColors = [Color(0xFF202929), Color(0xFFE4ECEA), Color(0xFFE5E7EB)];
+
+  static int _themeIdxForMode(ReaderBackdropMode mode) {
+    final idx = _themeModes.indexOf(mode);
+    return idx >= 0 ? idx : 0;
+  }
 
   @override
   void initState() {
     super.initState();
+    _hybridCtrl = ref.read(hybridControllerProvider.notifier);
     _chapterId = widget.chapterId;
     _chapters = widget.chapters;
     _novelTitle = widget.novelTitle;
@@ -90,6 +104,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     _isFavorite = widget.initialIsFavorite;
     _metaLoaded = widget.chapters.isNotEmpty;
     _useSimplified = ref.read(hybridControllerProvider).settings.convertRemoteToSimplified;
+    _themeIdx = _themeIdxForMode(ref.read(hybridControllerProvider).settings.novelReaderBackdrop);
 
     final albumKey = 'novel:${widget.novelId}';
     for (final h in ref.read(hybridControllerProvider).history) {
@@ -149,8 +164,6 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
           return;
         }
         _pendingRestoreRatio = null;
-        _scrollRatio = 0.0;
-        _saveReadingProgress();
         return;
       }
       final targetOffset = (targetRatio * maxScroll).clamp(0.0, maxScroll).toDouble();
@@ -165,13 +178,14 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
 
   void _saveReadingProgress({bool deferred = false}) {
     final chap = _chapter;
-    if (chap == null || _chapterId.isEmpty) return;
+    if (_loading || chap == null || _chapterId.isEmpty || chap.ncid != _chapterId) return;
     // Wait for chapter list resolution so pageIndex/totalPages aren't overwritten with 0.
-    if (!_metaLoaded) return;
+    if (!_metaLoaded || _chapters.isEmpty) return;
     // Wait until saved intra-chapter scroll ratio has been restored before persisting.
     if (_pendingRestoreRatio != null) return;
     final currentIdx = _chapters.indexWhere((c) => c.ncid == _chapterId);
-    final pageIndex = currentIdx >= 0 ? currentIdx : 0;
+    if (currentIdx < 0) return;
+    final pageIndex = currentIdx;
     final totalPages = _chapters.length;
     final chapterTitle = chap.title.isNotEmpty
         ? chap.title
@@ -198,11 +212,10 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
       scrollRatio: safeRatio,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
-    final ctrl = ref.read(hybridControllerProvider.notifier);
     if (deferred) {
-      Future.microtask(() => ctrl.recordReading(rec));
+      Future.microtask(() => _hybridCtrl.recordReading(rec));
     } else {
-      ctrl.recordReading(rec);
+      _hybridCtrl.recordReading(rec);
     }
   }
 
@@ -271,10 +284,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
         _saveReadingProgress();
       }
     } catch (_) {
-      _metaLoaded = true;
-      if (mounted && _chapter != null) {
-        _saveReadingProgress();
-      }
+      // 元数据拉取失败时保留原有历史，避免以 pageIndex=0/totalPages=0 覆盖
     }
   }
 
@@ -351,14 +361,11 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
         if (mounted) setState(() => _localShelfIds = ids);
       },
     );
-    if (mounted) setState(() => _localShelfIds = updated);
+    if (mounted && updated != null) setState(() => _localShelfIds = updated);
   }
 
   Future<void> _load({bool resetScroll = false}) async {
     final targetId = _chapterId;
-    if (resetScroll && _scrollCtrl.hasClients) {
-      _scrollCtrl.jumpTo(0);
-    }
     final cached = _chapterCache[targetId];
     if (cached != null) {
       setState(() {
@@ -366,6 +373,9 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
         _loading = false;
         _error = null;
       });
+      if (resetScroll && _scrollCtrl.hasClients) {
+        _scrollCtrl.jumpTo(0);
+      }
       if (_pendingRestoreRatio != null) {
         _scheduleScrollRestore();
       } else {
@@ -379,6 +389,9 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
       _loading = true;
       _error = null;
     });
+    if (resetScroll && _scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
     try {
       // 统一拉取原文 (lang='0')，避免 JM 服务端 lang=1 转简产生「招唿」等错字，
       // 再由本地 OpenCC 双向完整词库实时转换。
@@ -412,7 +425,10 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     _pendingRestoreRatio = null;
     _scrollRatio = 0.0;
     _lastSavedHistoryKey = '';
-    setState(() => _chapterId = target.ncid);
+    setState(() {
+      _chapterId = target.ncid;
+      _chapter = null;
+    });
     _load(resetScroll: true);
   }
 
@@ -542,6 +558,17 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<ReaderBackdropMode>(
+      hybridControllerProvider.select((s) => s.settings.novelReaderBackdrop),
+      (_, next) {
+        if (!_themeEdited && mounted) {
+          final nextIdx = _themeIdxForMode(next);
+          if (nextIdx != _themeIdx) {
+            setState(() => _themeIdx = nextIdx);
+          }
+        }
+      },
+    );
     final i18n = ref.watch(appI18nProvider);
     final mq = MediaQuery.of(context);
     final topPad = mq.padding.top;
@@ -1030,7 +1057,11 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
                                 children: [
                                   for (var i = 0; i < _bgColors.length; i++)
                                     GestureDetector(
-                                      onTap: () => setState(() => _themeIdx = i),
+                                      onTap: () {
+                                        _themeEdited = true;
+                                        setState(() => _themeIdx = i);
+                                        unawaited(_hybridCtrl.setNovelReaderBackdrop(_themeModes[i]));
+                                      },
                                       child: Container(
                                         width: 26,
                                         height: 26,

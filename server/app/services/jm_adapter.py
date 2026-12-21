@@ -4,6 +4,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 import html
 import io
+import ipaddress
 import json
 import logging
 import math
@@ -190,9 +191,26 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         self._album_tags_mem: "OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
         self._album_tags_mem_max: int = 4096
         self._tag_enrich_sem = threading.Semaphore(2)
+        self._tag_enrich_pool: Optional[ThreadPoolExecutor] = None
         self._tag_enrich_blocked_until: float = 0.0
         self._html_enrich_blocked_until: float = 0.0
+        self._html_enrich_failures: int = 0
+        self._auth_generation: int = 0
+        self._auth_refresh_event: Optional[threading.Event] = None
         self._restore_session()
+
+    def _get_tag_enrich_pool(self) -> ThreadPoolExecutor:
+        with self._lock:
+            pool = getattr(self, "_tag_enrich_pool", None)
+            if pool is None:
+                pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jm-tag-enrich")
+                self._tag_enrich_pool = pool
+            return pool
+
+    def _bump_auth_generation_locked(self) -> int:
+        gen = int(getattr(self, "_auth_generation", 0)) + 1
+        self._auth_generation = gen
+        return gen
 
     def _ensure_meta_cache(self) -> "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]":
         cache = getattr(self, "_meta_cache", None)
@@ -249,6 +267,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
 
     def reset_clients(self) -> None:
         with self._lock:
+            self._bump_auth_generation_locked()
             self._anon_clients.clear()
             self._user_client = None
             self._api_user_client = None
@@ -257,6 +276,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._meta_cache.clear()
 
     def get_client(self, impl: Optional[str] = None, prefer_auth: bool = True):
+        need_refresh = False
         with self._lock:
             settings = config_manager.get_settings()
             target_impl = impl or settings.client_impl or "api"
@@ -265,10 +285,16 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 return self._user_client
 
             if prefer_auth and self._user_client is None and self._username and self._password_enc:
-                if self.refresh_session():
-                    if impl is None or impl == self._user_impl:
-                        return self._user_client
+                need_refresh = True
 
+        if need_refresh:
+            self.refresh_session()
+
+        with self._lock:
+            settings = config_manager.get_settings()
+            target_impl = impl or settings.client_impl or "api"
+            if prefer_auth and self._user_client is not None and (impl is None or impl == self._user_impl):
+                return self._user_client
             if target_impl not in self._anon_clients:
                 opt = self._build_option(impl=target_impl)
                 self._anon_clients[target_impl] = opt.new_jm_client()
@@ -284,31 +310,38 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
     # ---------- 会话与认证 ----------
 
     def login(self, username: str, password: str, impl: str = "api") -> Dict[str, Any]:
+        # 在锁内快照代际，网络登录放锁外执行，避免慢登录/风控冻结全局 _lock
         with self._lock:
-            opt = self._build_option(impl=impl)
-            client = opt.new_jm_client()
-            if impl == "html":
-                resp = self._html_login_with_redirect(client, username, password)
-            else:
-                resp = client.login(username=username, password=password)
+            start_gen = int(getattr(self, "_auth_generation", 0))
+        opt = self._build_option(impl=impl)
+        client = opt.new_jm_client()
+        if impl == "html":
+            resp = self._html_login_with_redirect(client, username, password)
+        else:
+            resp = client.login(username=username, password=password)
 
-            profile: Dict[str, Any] = {"username": username}
-            if impl == "api" and hasattr(resp, "res_data") and isinstance(resp.res_data, dict):
-                data = resp.res_data
-                profile = {
-                    "uid": str(data.get("uid", "")),
-                    "username": data.get("username", username),
-                    "email": data.get("email", ""),
-                    "photo": data.get("photo", ""),
-                    "coin": _safe_int(data.get("coin"), 0),
-                    "level": _safe_int(data.get("level"), 1),
-                    "level_name": str(data.get("level_name", "") or ""),
-                    "exp": str(data.get("exp", "0") or "0"),
-                    "exp_percent": _safe_float(data.get("expPercent", data.get("exp_percent")), 0.0),
-                    "album_favorites": _safe_int(data.get("album_favorites"), 0),
-                    "album_favorites_max": _safe_int(data.get("album_favorites_max"), 0),
-                }
+        profile: Dict[str, Any] = {"username": username}
+        if impl == "api" and hasattr(resp, "res_data") and isinstance(resp.res_data, dict):
+            data = resp.res_data
+            profile = {
+                "uid": str(data.get("uid", "")),
+                "username": data.get("username", username),
+                "email": data.get("email", ""),
+                "photo": data.get("photo", ""),
+                "coin": _safe_int(data.get("coin"), 0),
+                "level": _safe_int(data.get("level"), 1),
+                "level_name": str(data.get("level_name", "") or ""),
+                "exp": str(data.get("exp", "0") or "0"),
+                "exp_percent": _safe_float(data.get("expPercent", data.get("exp_percent")), 0.0),
+                "album_favorites": _safe_int(data.get("album_favorites"), 0),
+                "album_favorites_max": _safe_int(data.get("album_favorites_max"), 0),
+            }
 
+        with self._lock:
+            # 若登录在途期间发生登出/重登录/配置重置，拒绝用过期登录覆盖当前会话
+            if int(getattr(self, "_auth_generation", 0)) != start_gen:
+                raise RuntimeError("登录期间会话或网络配置已变更，请重试")
+            self._bump_auth_generation_locked()
             self._user_client = client
             self._api_user_client = client if impl == "api" else None
             self._html_user_client = client if impl == "html" else None
@@ -324,6 +357,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
 
     def logout(self) -> None:
         with self._lock:
+            self._bump_auth_generation_locked()
             self._user_client = None
             self._api_user_client = None
             self._html_user_client = None
@@ -337,26 +371,63 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 config_manager.session_path.unlink(missing_ok=True)
 
     def refresh_session(self) -> bool:
+        wait_event: Optional[threading.Event] = None
+        result_box: Dict[str, bool] = {"ok": False}
+        is_leader = False
         with self._lock:
             if not self._username or not self._password_enc:
                 return False
-            try:
-                password = decrypt_secret(self._password_enc)
-                opt = self._build_option(impl=self._user_impl)
-                client = opt.new_jm_client()
-                if self._user_impl == "html":
-                    self._html_login_with_redirect(client, self._username, password)
-                else:
-                    client.login(username=self._username, password=password)
+            existing_state = getattr(self, "_auth_refresh_state", None)
+            if existing_state is not None:
+                wait_event, result_box = existing_state
+            else:
+                wait_event = threading.Event()
+                result_box = {"ok": False}
+                self._auth_refresh_state = (wait_event, result_box)
+                is_leader = True
+                username = self._username
+                password_enc = self._password_enc
+                user_impl = self._user_impl
+                start_gen = int(getattr(self, "_auth_generation", 0))
+
+        if not is_leader:
+            completed = wait_event.wait(timeout=30.0)
+            if not completed:
+                return False
+            return bool(result_box.get("ok"))
+
+        try:
+            password = decrypt_secret(password_enc)
+            opt = self._build_option(impl=user_impl)
+            client = opt.new_jm_client()
+            if user_impl == "html":
+                self._html_login_with_redirect(client, username, password)
+            else:
+                client.login(username=username, password=password)
+            with self._lock:
+                # 若刷新期间发生 logout / login / reset_clients，丢弃过期结果避免覆盖
+                if int(getattr(self, "_auth_generation", 0)) != start_gen:
+                    ok_now = self._user_client is not None
+                    result_box["ok"] = ok_now
+                    return ok_now
+                self._bump_auth_generation_locked()
                 self._user_client = client
-                self._api_user_client = client if self._user_impl == "api" else None
-                self._html_user_client = client if self._user_impl == "html" else None
+                self._api_user_client = client if user_impl == "api" else None
+                self._html_user_client = client if user_impl == "html" else None
                 self._login_time = time.time()
                 self._save_session()
-                return True
-            except Exception as exc:
-                logger.warning("自动刷新 JM 登录会话失败: %s", exc)
-                return False
+            result_box["ok"] = True
+            return True
+        except Exception as exc:
+            logger.warning("自动刷新 JM 登录会话失败: %s", exc)
+            result_box["ok"] = False
+            return False
+        finally:
+            with self._lock:
+                cur_state = getattr(self, "_auth_refresh_state", None)
+                if cur_state is not None and cur_state[0] is wait_event:
+                    self._auth_refresh_state = None
+                wait_event.set()
 
     def get_user_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -528,16 +599,17 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         if misses:
             db_hits = album_meta_cache_repo.get_many_sync(misses)
             if db_hits:
-                ttl = 14 * 86400.0
                 max_items = getattr(self, "_album_tags_mem_max", 4096)
                 with self._lock:
                     mem = self._ensure_album_tags_mem()
                     for aid, meta in db_hits.items():
+                        tags = meta.get("tags") or []
                         entry = {
-                            "tags": meta.get("tags") or [],
+                            "tags": tags,
                             "authors": meta.get("authors") or [],
                             "category": meta.get("category") or "",
                         }
+                        ttl = 14 * 86400.0 if tags else 3600.0
                         key = self._tags_mem_key(aid)
                         mem[key] = (now + ttl, entry)
                         mem.move_to_end(key)
@@ -695,9 +767,18 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                     found_ids = {str(it.get("album_id") or "").strip() for it in collected}
                     if target_ids.issubset(found_ids):
                         break
+            with self._lock:
+                self._html_enrich_failures = 0
         except Exception as exc:
             logger.debug("HTML 列表批量补全标签降级 (%s): %s", kind, exc)
-            self._html_enrich_blocked_until = time.monotonic() + 60.0
+            msg = str(exc).lower()
+            is_rate_limit = any(k in msg for k in ("429", "too many", "cloudflare", "restricted"))
+            with self._lock:
+                fails = int(getattr(self, "_html_enrich_failures", 0)) + 1
+                self._html_enrich_failures = fails
+                if is_rate_limit or fails >= 3:
+                    self._html_enrich_blocked_until = time.monotonic() + 60.0
+                    self._html_enrich_failures = 0
             return collected
         finally:
             if collected:
@@ -798,12 +879,17 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                     finally:
                         sem.release()
 
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    for aid, fetched_tags in pool.map(_fetch_one, targets):
-                        if fetched_tags is not None:
-                            tags_map[aid] = fetched_tags
-                            attempted_ids.append(aid)
-                            fetched_count += 1
+                pool = self._get_tag_enrich_pool()
+                futures = [pool.submit(_fetch_one, aid) for aid in targets]
+                for fut in futures:
+                    try:
+                        aid, fetched_tags = fut.result(timeout=15.0)
+                    except Exception:
+                        continue
+                    if fetched_tags is not None:
+                        tags_map[aid] = fetched_tags
+                        attempted_ids.append(aid)
+                        fetched_count += 1
                 circuit_open = time.monotonic() < getattr(self, "_tag_enrich_blocked_until", 0.0)
 
         return {
@@ -1556,24 +1642,25 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             if not isinstance(c, dict):
                 continue
             replies = []
-            for rep in c.get("replys") or []:
+            for rep in (c.get("replys") or c.get("replies") or []):
                 if not isinstance(rep, dict):
                     continue
                 replies.append(
                     {
-                        "cid": str(rep.get("CID", "")),
+                        "cid": str(rep.get("CID") or rep.get("cid") or rep.get("id") or ""),
                         "username": str(rep.get("username") or rep.get("nickname") or ""),
                         "content": clean_html_text(rep.get("content", "")),
                         "addtime": str(rep.get("addtime", "")),
                         "photo": str(rep.get("photo", "")),
                     }
                 )
+            expinfo = c.get("expinfo") if isinstance(c.get("expinfo"), dict) else {}
             comments.append(
                 {
-                    "cid": str(c.get("CID", "")),
+                    "cid": str(c.get("CID") or c.get("cid") or c.get("id") or ""),
                     "username": str(c.get("username") or c.get("nickname") or ""),
-                    "level": c.get("expinfo", {}).get("level") if isinstance(c.get("expinfo"), dict) else None,
-                    "level_name": c.get("expinfo", {}).get("level_name") if isinstance(c.get("expinfo"), dict) else "",
+                    "level": expinfo.get("level") if expinfo else None,
+                    "level_name": str(expinfo.get("level_name") or ""),
                     "content": clean_html_text(c.get("content", "")),
                     "likes": str(c.get("likes", "0")),
                     "addtime": str(c.get("addtime", "")),
@@ -1654,9 +1741,15 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
     # ---------- 收藏管理 ----------
 
     def _require_auth_client(self):
+        need_refresh = False
         with self._lock:
-            if self._user_client is None and self._username and self._password_enc:
-                self.refresh_session()
+            if self._user_client is not None:
+                return self._user_client
+            if self._username and self._password_enc:
+                need_refresh = True
+        if need_refresh:
+            self.refresh_session()
+        with self._lock:
             if self._user_client is None:
                 raise PermissionError("未登录，请先登录 JM 账号")
             return self._user_client
@@ -1677,7 +1770,9 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             return fn(client)
         except Exception as exc:
             if self._is_auth_exc(exc) and self.refresh_session():
-                self._html_user_client = None
+                with self._lock:
+                    if getattr(self, "_user_impl", "api") != "html":
+                        self._html_user_client = None
                 return fn(self._require_auth_client())
             raise
 
@@ -1745,6 +1840,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             raise
 
     def _get_html_auth_client(self, force_login: bool = False):
+        api_cookies: Dict[str, str] = {}
         with self._lock:
             if self._user_impl == "html" and self._user_client is not None:
                 return self._user_client
@@ -1752,18 +1848,25 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 return self._html_user_client
             if not force_login and self._user_impl == "api":
                 api_cookies = self._extract_api_cookies()
-                if api_cookies.get("AVS"):
-                    opt = self._build_option(impl="html", cookies=api_cookies)
-                    html_client = opt.new_jm_client()
-                    self._resolve_html_client_domain(html_client)
-                    return html_client
-            if not self._username or not self._password_enc:
-                raise PermissionError("未登录，请先登录 JM 账号")
-            opt = self._build_option(impl="html")
+            username = self._username
+            password_enc = self._password_enc
+            start_gen = int(getattr(self, "_auth_generation", 0))
+
+        if not force_login and api_cookies.get("AVS"):
+            opt = self._build_option(impl="html", cookies=api_cookies)
             html_client = opt.new_jm_client()
-            self._html_login_with_redirect(html_client, self._username, decrypt_secret(self._password_enc))
-            self._html_user_client = html_client
+            self._resolve_html_client_domain(html_client)
             return html_client
+        if not username or not password_enc:
+            raise PermissionError("未登录，请先登录 JM 账号")
+        opt = self._build_option(impl="html")
+        html_client = opt.new_jm_client()
+        self._html_login_with_redirect(html_client, username, decrypt_secret(password_enc))
+        with self._lock:
+            if int(getattr(self, "_auth_generation", 0)) == start_gen:
+                self._html_user_client = html_client
+                return html_client
+            raise PermissionError("登录会话已变更，请重试当前操作")
 
     def get_favorites(self, page: int = 1, folder_id: str = "0", order_by: str = "mr") -> Dict[str, Any]:
         res = self._run_with_auth_retry(
@@ -1896,13 +1999,28 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
     @staticmethod
     def _extract_and_check_folder_result(resp: Any, fallback_msg: str) -> Dict[str, Any]:
         data = getattr(resp, "res_data", None)
-        if isinstance(data, dict):
-            status = str(data.get("status") or "").strip().lower()
-            if status and status != "ok":
-                msg = str(data.get("msg") or "").strip()
+        if not isinstance(data, dict):
+            raise RuntimeError(fallback_msg)
+        if "status" in data and data.get("status") is not None:
+            raw_status = data.get("status")
+            if isinstance(raw_status, bool):
+                ok_status = raw_status
+            else:
+                ok_status = str(raw_status).strip().lower() in ("ok", "success", "1", "true")
+            if not ok_status:
+                msg = str(data.get("msg") or data.get("errorMsg") or "").strip()
                 raise RuntimeError(msg or fallback_msg)
-            return data
-        return {"status": "ok"}
+        if "code" in data and data.get("code") is not None:
+            code_str = str(data.get("code")).strip()
+            if code_str not in ("", "0", "200"):
+                msg = str(data.get("msg") or data.get("errorMsg") or "").strip()
+                raise RuntimeError(msg or fallback_msg)
+        if data.get("error") or data.get("errorMsg"):
+            msg = str(data.get("msg") or data.get("errorMsg") or data.get("error") or "").strip()
+            raise RuntimeError(msg or fallback_msg)
+        if not data:
+            raise RuntimeError(fallback_msg)
+        return data
 
     def _ensure_album_favorited(self, client, aid: str) -> bool:
         """确保本子处于已云端收藏状态；返回调用前是否已收藏。"""
@@ -1912,7 +2030,9 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             detail_data = getattr(detail_resp, "res_data", None)
             if isinstance(detail_data, dict) and isinstance(detail_data.get("is_favorite"), bool):
                 was_fav = detail_data["is_favorite"]
-        except Exception:
+        except Exception as exc:
+            if self._is_auth_exc(exc):
+                raise
             was_fav = None
 
         if was_fav is True:
@@ -1969,11 +2089,17 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 if self._user_client is None:
                     raise PermissionError("未登录，请先登录 JM 账号")
                 raise PermissionError("当前登录会话缺少密码凭据，请重新登录后使用 APP 通道能力")
-            opt = self._build_option(impl="api")
-            api_client = opt.new_jm_client()
-            api_client.login(self._username, decrypt_secret(self._password_enc))
-            self._api_user_client = api_client
-            return api_client
+            username = self._username
+            password_enc = self._password_enc
+            start_gen = int(getattr(self, "_auth_generation", 0))
+        opt = self._build_option(impl="api")
+        api_client = opt.new_jm_client()
+        api_client.login(username, decrypt_secret(password_enc))
+        with self._lock:
+            if int(getattr(self, "_auth_generation", 0)) == start_gen:
+                self._api_user_client = api_client
+                return api_client
+            raise PermissionError("登录会话已变更，请重试当前操作")
 
     def _run_api_with_auth_retry(self, fn: Callable[[Any], Any]):
         client = self._get_api_auth_client()
@@ -2347,6 +2473,40 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             )
         return grouped
 
+    @staticmethod
+    def _validate_domain_host(raw: str) -> str:
+        clean = str(raw or "").strip()
+        if not clean:
+            raise ValueError("域名不能为空")
+        if "://" in clean or any(ch in clean for ch in ("/", "\\", "?", "#", "@", " ", "\t", "\r", "\n")):
+            raise ValueError(f"非法域名格式: {clean}")
+        parsed = urlparse(f"https://{clean}")
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host or parsed.port is not None:
+            raise ValueError(f"域名不应包含端口或无效主机名: {clean}")
+        if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+            raise ValueError(f"禁止置顶本地或内网域名: {clean}")
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            if isinstance(ip_obj, ipaddress.IPv6Address):
+                raise ValueError(f"禁止置顶 IPv6 字面量地址: {clean}")
+            if not ip_obj.is_global or ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
+                raise ValueError(f"禁止置顶私网或回环 IP: {clean}")
+        except ValueError as exc:
+            if "禁止置顶" in str(exc):
+                raise
+            # 拒绝纯数字/缩写 IPv4、连续点号或首尾横线等非标准域名
+            parts = host.split(".")
+            if (
+                len(host) > 253
+                or len(parts) < 2
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in parts)
+            ):
+                raise ValueError(f"非法域名格式: {clean}")
+            if all(p.isdigit() or p.startswith("0x") for p in parts):
+                raise ValueError(f"禁止置顶非标准 IP 地址: {clean}")
+        return host
+
     def pin_domain(
         self,
         kind: str,
@@ -2363,18 +2523,20 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
 
         if order:
             for item in order:
-                clean = str(item).strip()
-                if clean and clean not in seen:
+                raw_item = str(item).strip()
+                if not raw_item:
+                    continue
+                clean = self._validate_domain_host(raw_item)
+                if clean not in seen:
                     seen.add(clean)
                     merged.append(clean)
         elif domain:
-            clean = str(domain).strip()
-            if clean:
-                seen.add(clean)
-                merged.append(clean)
+            clean = self._validate_domain_host(domain)
+            seen.add(clean)
+            merged.append(clean)
 
         for item in existing:
-            clean = str(item).strip()
+            clean = str(item).strip().lower()
             if clean and clean not in seen:
                 seen.add(clean)
                 merged.append(clean)
@@ -2411,6 +2573,11 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                     fail_dict = getattr(self._user_client, "_domain_fail_count", None)
                     if isinstance(fail_dict, dict):
                         fail_dict.clear()
+                if kind == "api" and getattr(self, "_api_user_client", None) is not None:
+                    self._api_user_client.set_domain_list(merged)
+                    fail_dict_api = getattr(self._api_user_client, "_domain_fail_count", None)
+                    if isinstance(fail_dict_api, dict):
+                        fail_dict_api.clear()
                 if kind == "html" and self._html_user_client is not None:
                     self._html_user_client.set_domain_list(merged)
                     fail_dict2 = getattr(self._html_user_client, "_domain_fail_count", None)

@@ -81,23 +81,41 @@ class _AsyncSingleflight:
     async def run(self, key: str, coro_factory):
         loop = asyncio.get_running_loop()
         full_key = (id(loop), key)
-        fut = self._inflight.get(full_key)
-        if fut is not None:
-            return await asyncio.shield(fut)
+        while True:
+            fut = self._inflight.get(full_key)
+            if fut is not None:
+                try:
+                    return await asyncio.shield(fut)
+                except asyncio.CancelledError:
+                    # 若等待者自身被取消，必须原样上抛，不可吞掉取消信号
+                    cur_task = asyncio.current_task()
+                    if cur_task is not None and hasattr(cur_task, "cancelling") and cur_task.cancelling() > 0:
+                        raise
+                    # 仅当 leader 被取消而等待者自身仍存活时重试成为新 leader
+                    if not fut.cancelled():
+                        raise
+                    continue
 
-        fut = loop.create_future()
-        self._inflight[full_key] = fut
-        try:
-            res = await coro_factory()
-            if not fut.done():
-                fut.set_result(res)
-            return res
-        except BaseException as exc:
-            if not fut.done():
-                fut.set_exception(exc)
-            raise
-        finally:
-            self._inflight.pop(full_key, None)
+            fut = loop.create_future()
+            # 防止 leader 失败且无等待者时产生 "Future exception was never retrieved" 警告
+            fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+            self._inflight[full_key] = fut
+            try:
+                res = await coro_factory()
+                if not fut.done():
+                    fut.set_result(res)
+                return res
+            except asyncio.CancelledError:
+                if not fut.done():
+                    fut.cancel()
+                raise
+            except BaseException as exc:
+                if not fut.done():
+                    fut.set_exception(exc)
+                raise
+            finally:
+                if self._inflight.get(full_key) is fut:
+                    self._inflight.pop(full_key, None)
 
 
 _sync_inflight = _SyncSingleflight()
@@ -258,27 +276,26 @@ def decode_scrambled_image(content: bytes, num: int) -> bytes:
     if num <= 0 or content.startswith(b"GIF8"):
         return content
 
-    img = Image.open(BytesIO(content))
-    if getattr(img, "is_animated", False):
-        return content
-    if img.mode not in ("RGB", "RGBA"):
-        img = img.convert("RGB")
-    w, h = img.size
+    with Image.open(BytesIO(content)) as raw_img:
+        if getattr(raw_img, "is_animated", False):
+            return content
+        img = raw_img.convert("RGB") if raw_img.mode not in ("RGB", "RGBA") else raw_img
+        w, h = img.size
 
-    decoded = Image.new(img.mode, (w, h))
-    over = h % num
-    for i in range(num):
-        move = math.floor(h / num)
-        y_src = h - (move * (i + 1)) - over
-        y_dst = move * i
-        if i == 0:
-            move += over
-        else:
-            y_dst += over
-        decoded.paste(
-            img.crop((0, y_src, w, y_src + move)),
-            (0, y_dst, w, y_dst + move),
-        )
+        decoded = Image.new(img.mode, (w, h))
+        over = h % num
+        for i in range(num):
+            move = math.floor(h / num)
+            y_src = h - (move * (i + 1)) - over
+            y_dst = move * i
+            if i == 0:
+                move += over
+            else:
+                y_dst += over
+            decoded.paste(
+                img.crop((0, y_src, w, y_src + move)),
+                (0, y_dst, w, y_dst + move),
+            )
 
     buf = BytesIO()
     decoded.save(buf, format="WEBP", quality=92)
@@ -335,7 +352,8 @@ def _build_image_request_headers(client: object) -> Dict[str, str]:
 
 
 def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
-    normalized_url = _normalize_and_validate_image_url(url)
+    # 先做语法与私网 IP 校验（允许主域名暂未解析，以便后续自动回退到白名单备用图床 CDN）
+    normalized_url = _validate_remote_http_url(url, allow_unresolved_dns=True)
     if not parse_photo_id_from_url(normalized_url):
         raise ValueError("无法从图片 URL 中解析 photo_id")
 
@@ -370,7 +388,7 @@ def _fetch_raw_page_sync(url: str, sid: str) -> Tuple[bytes, int, str]:
                     client,
                     validated_candidate,
                     headers=_build_image_request_headers(client),
-                    allow_unresolved_dns=True,
+                    allow_unresolved_dns=False,
                 )
             else:
                 resp = client.get_jm_image(validated_candidate)
@@ -525,6 +543,22 @@ def _is_disallowed_ip(ip_obj: ipaddress._BaseAddress) -> bool:
     )
 
 
+def _looks_like_ipv4_literal(host: str) -> bool:
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        low = p.lower()
+        if low.startswith("0x"):
+            if len(low) == 2 or not all(ch in "0123456789abcdef" for ch in low[2:]):
+                return False
+        elif not p.isdigit():
+            return False
+    return True
+
+
 def _validate_remote_http_url(raw_url: str, *, allow_unresolved_dns: bool = False) -> str:
     raw = str(raw_url or "").strip()
     if not raw:
@@ -544,6 +578,16 @@ def _validate_remote_http_url(raw_url: str, *, allow_unresolved_dns: bool = Fals
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host or host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES):
         raise ValueError("拒绝访问本地或内网资源地址")
+
+    if _looks_like_ipv4_literal(host):
+        try:
+            canonical = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError as exc:
+            raise ValueError("拒绝访问非标准 IP 地址") from exc
+        if str(canonical) != host or _is_disallowed_ip(canonical):
+            raise ValueError("拒绝访问私网或非标准 IP 地址")
+        return raw
+
     try:
         ip_val = ipaddress.ip_address(host)
         if _is_disallowed_ip(ip_val):
@@ -563,8 +607,20 @@ def _validate_remote_http_url(raw_url: str, *, allow_unresolved_dns: bool = Fals
         except socket.gaierror as gai_exc:
             if "." not in host:
                 raise ValueError("目标域名无法解析") from gai_exc
-            # 仅在启用代理或明确允许未解析测试/备用域名的场景下放行多段域名
-            if not allow_unresolved_dns and not config_manager.get_settings().proxy_enabled:
+            # 仅在启用代理（交由远程代理解析）、命中已知 JM 图床白名单域名或显式允许时放行
+            known_hosts = {
+                str(d).strip().lower().split("/")[0].split(":")[0].rstrip(".")
+                for d in (
+                    list(JmModuleConfig.DOMAIN_IMAGE_LIST or [])
+                    + list(config_manager.get_settings().pinned_image_domains or [])
+                )
+                if str(d).strip()
+            }
+            if (
+                not allow_unresolved_dns
+                and not config_manager.get_settings().proxy_enabled
+                and host not in known_hosts
+            ):
                 raise ValueError("目标域名无法解析") from gai_exc
 
     return raw
@@ -575,7 +631,7 @@ def _normalize_and_validate_asset_url(raw_url: str) -> str:
 
 
 def _normalize_and_validate_image_url(raw_url: str) -> str:
-    return _validate_remote_http_url(raw_url, allow_unresolved_dns=True)
+    return _validate_remote_http_url(raw_url, allow_unresolved_dns=False)
 
 
 def _fetch_via_postman_no_redirect(
@@ -601,7 +657,7 @@ def _fetch_via_postman_no_redirect(
                 raise ValueError("重定向响应缺少目标地址")
             current_url = _validate_remote_http_url(
                 urljoin(current_url, str(location)),
-                allow_unresolved_dns=allow_unresolved_dns,
+                allow_unresolved_dns=False,
             )
             continue
         if status != 200:

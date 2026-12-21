@@ -55,6 +55,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   List<ComicSummary> _items = const [];
   List<CommentItemModel> _forumItems = const [];
   bool _loading = false;
+  int _requestSeq = 0;
   String? _error;
   String? _missingAlbumId;
 
@@ -107,6 +108,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     if (_query.isNotEmpty) {
       return _doSearch(_query, page: _page);
     }
+    final seq = ++_requestSeq;
     setState(() {
       _loading = true;
       _error = null;
@@ -115,7 +117,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       if (_tab == 'ranking') {
         final res = await src.getRanking(_rankType, page: _page, category: _category);
-        if (mounted) {
+        if (mounted && seq == _requestSeq) {
           setState(() {
             _items = res.albums;
             _pageCount = res.pageCount;
@@ -131,7 +133,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
           category: _category,
           subCategory: src.supportsWebOnlyFilters && _subCategory.isNotEmpty ? _subCategory : null,
         );
-        if (mounted) {
+        if (mounted && seq == _requestSeq) {
           setState(() {
             _items = res.albums;
             _pageCount = res.pageCount;
@@ -151,7 +153,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         final list = catId.isNotEmpty
             ? await src.getWeekFilter(catId, typeId: typeId)
             : const <ComicSummary>[];
-        if (mounted) {
+        if (mounted && seq == _requestSeq) {
           setState(() {
             _weekMeta = meta;
             if (_weekCatId.isEmpty && catId.isNotEmpty) _weekCatId = catId;
@@ -162,7 +164,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         }
       } else if (_tab == 'forum') {
         final list = await src.getForumComments(page: _page);
-        if (mounted) {
+        if (mounted && seq == _requestSeq) {
           setState(() {
             _forumItems = list;
             _pageCount = list.isEmpty ? _page : _page + 1;
@@ -170,9 +172,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         }
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && seq == _requestSeq) setState(() => _error = '$e');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && seq == _requestSeq) setState(() => _loading = false);
     }
   }
 
@@ -191,6 +193,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         ? RegExp(r'^(?:jm)?(\d{4,8})$', caseSensitive: false).firstMatch(clean)
         : null;
 
+    final seq = ++_requestSeq;
     setState(() {
       _query = clean;
       _page = page;
@@ -207,7 +210,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         final targetId = idMatch.group(1)!;
         try {
           final detail = await src.getAlbumDetail(targetId);
-          if (!mounted) return;
+          if (!mounted || seq != _requestSeq) return;
           setState(() {
             _loading = false;
             _missingAlbumId = null;
@@ -215,7 +218,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
           await openAlbumDetailScreen(context, targetId, initialDetail: detail);
           return;
         } on AlbumNotFoundException {
-          if (mounted) {
+          if (mounted && seq == _requestSeq) {
             setState(() => _missingAlbumId = targetId);
           }
         } catch (_) {
@@ -232,7 +235,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         category: src.supportsWebOnlyFilters ? _category : '0',
         subCategory: src.supportsWebOnlyFilters && _subCategory.isNotEmpty ? _subCategory : null,
       );
-      if (mounted) {
+      if (mounted && seq == _requestSeq) {
         setState(() {
           _items = res.albums;
           _pageCount = res.pageCount;
@@ -241,9 +244,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         _triggerTagEnrichment();
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && seq == _requestSeq) setState(() => _error = '$e');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && seq == _requestSeq) setState(() => _loading = false);
     }
   }
 

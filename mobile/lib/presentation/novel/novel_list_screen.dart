@@ -26,6 +26,7 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
 
   List<NovelSummaryModel> _novels = const [];
   int _total = 0;
+  int _pageSize = 0;
   bool _loading = true;
   String? _error;
   int _reqSeq = 0;
@@ -56,6 +57,9 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
           ? await src.searchNovels(_query, page: _page)
           : await src.getNovelList(order: _order, page: _page);
       if (mounted && seq == _reqSeq) {
+        if (_page == 1 && res.novels.isNotEmpty) {
+          _pageSize = res.novels.length;
+        }
         setState(() {
           _novels = res.novels;
           _total = res.total;
@@ -118,6 +122,7 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                               setState(() {
                                 _query = val.trim();
                                 _page = 1;
+                                _pageSize = 0;
                               });
                               _load();
                             },
@@ -130,6 +135,7 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                               setState(() {
                                 _query = '';
                                 _page = 1;
+                                _pageSize = 0;
                               });
                               _load();
                             },
@@ -153,6 +159,7 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                             setState(() {
                               _order = v;
                               _page = 1;
+                              _pageSize = 0;
                             });
                             _load();
                           },
@@ -255,8 +262,9 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                 ),
               ),
             if (_page > 1 ||
-                _novels.length >= 16 ||
-                (_novels.isNotEmpty && _total > _page * _novels.length))
+                (_total > 0 && _pageSize > 0
+                    ? (_page - 1) * _pageSize + _novels.length < _total
+                    : _novels.isNotEmpty && _pageSize > 0 && _novels.length >= _pageSize))
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
@@ -274,8 +282,9 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                       ),
                       Text('$_page', style: const TextStyle(fontWeight: FontWeight.w600)),
                       CupertinoButton(
-                        onPressed: (_novels.length >= 16 ||
-                                (_novels.isNotEmpty && _total > _page * _novels.length))
+                        onPressed: (_total > 0 && _pageSize > 0
+                                ? (_page - 1) * _pageSize + _novels.length < _total
+                                : _novels.isNotEmpty && _pageSize > 0 && _novels.length >= _pageSize)
                             ? () {
                                 setState(() => _page++);
                                 _load();

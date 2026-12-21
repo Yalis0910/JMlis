@@ -957,8 +957,13 @@ export function AlbumDetailPage() {
                     title={t('album.removeBookmark')}
                     onClick={async (e) => {
                       e.stopPropagation();
-                      await api.deleteBookmark(b.bookmark_id);
-                      queryClient.invalidateQueries({ queryKey: ['bookmarks', id] });
+                      try {
+                        await api.deleteBookmark(b.bookmark_id);
+                        queryClient.invalidateQueries({ queryKey: ['bookmarks', id] });
+                        queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                      } catch (err) {
+                        showToast((err as Error).message || t('common.unknownError'), 'error');
+                      }
                     }}
                     className="p-2 cursor-pointer opacity-70 hover:opacity-100"
                     style={{ color: 'var(--liquid-danger)' }}
@@ -1313,7 +1318,18 @@ export function AlbumDetailPage() {
               <PaginationBar
                 compact
                 page={commentPage}
-                hasNext={(commentsData?.comments.length || 0) > 0}
+                hasNext={
+                  (() => {
+                    const count = commentsData?.comments.length || 0;
+                    const total = commentsData?.total || 0;
+                    if (count === 0) return false;
+                    if (total > 0) {
+                      const approxPageSize = commentPage === 1 ? count : 10;
+                      return (commentPage - 1) * approxPageSize + count < total;
+                    }
+                    return count >= 10;
+                  })()
+                }
                 onPageChange={setCommentPage}
               />
             </div>
