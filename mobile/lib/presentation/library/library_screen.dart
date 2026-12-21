@@ -34,6 +34,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   int _page = 1;
   bool _favLoading = false;
   String? _favError;
+  bool _favAuthExpired = false;
 
   final Map<String, FavoritePageResult> _favCache = {};
   int _favRequestSeq = 0;
@@ -48,6 +49,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   int _novelPage = 1;
   bool _novelFavLoading = false;
   String? _novelFavError;
+  bool _novelFavAuthExpired = false;
 
   String _shelfSubTab = 'items'; // 'items' | 'downloaded'
   String _shelfTypeFilter = 'all'; // 'all' | 'comic' | 'novel'
@@ -114,6 +116,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         }
         _favLoading = false;
         _favError = null;
+        _favAuthExpired = false;
       });
       return;
     }
@@ -123,6 +126,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       setState(() {
         _favLoading = true;
         _favError = null;
+        _favAuthExpired = false;
       });
     }
     try {
@@ -141,7 +145,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       }
     } catch (e) {
       if (mounted && reqId == _favRequestSeq) {
-        setState(() => _favError = '$e');
+        final expired = isSessionExpiredError(e);
+        final i18n = ref.read(appI18nProvider);
+        setState(() {
+          _favAuthExpired = expired;
+          _favError = expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '');
+        });
       }
     } finally {
       if (mounted && reqId == _favRequestSeq) {
@@ -158,6 +167,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     setState(() {
       _novelFavLoading = true;
       _novelFavError = null;
+      _novelFavAuthExpired = false;
     });
     try {
       final res = await ref
@@ -179,8 +189,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       }
     } catch (e) {
       if (mounted && reqId == _novelFavRequestSeq) {
+        final expired = isSessionExpiredError(e);
+        final i18n = ref.read(appI18nProvider);
         setState(() {
-          _novelFavError = '$e'.replaceFirst('Exception: ', '');
+          _novelFavAuthExpired = expired;
+          _novelFavError = expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '');
           _novelFavLoading = false;
         });
       }
@@ -190,13 +203,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void _showCloudFavError(Object err) {
     if (!mounted) return;
     final i18n = ref.read(appI18nProvider);
+    final expired = isSessionExpiredError(err);
     showCupertinoDialog<void>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: Text(i18n.s.favOpFailed),
-        content: Text('$err'.replaceFirst('Exception: ', '')),
+        title: Text(expired ? i18n.s.sessionExpiredTitle : i18n.s.favOpFailed),
+        content: Text(expired ? i18n.s.sessionExpiredMessage : '$err'.replaceFirst('Exception: ', '')),
         actions: [
-          CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+          CupertinoDialogAction(child: Text(expired ? i18n.s.cancel : i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+          if (expired)
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () async {
+                Navigator.pop(ctx);
+                if (!mounted) return;
+                final ok = await showAccountLoginSheet(context, ref);
+                if (ok && mounted) {
+                  await _reloadCloudFavs(isNovel: ref.read(hybridControllerProvider).favContentType == 'novel');
+                }
+              },
+              child: Text(i18n.s.reloginNow),
+            ),
         ],
       ),
     );
@@ -1074,12 +1101,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
     } catch (e) {
       if (mounted) {
+        final expired = isSessionExpiredError(e);
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: Text(i18n.s.syncCloudTracked),
-            content: Text('$e'.replaceFirst('Exception: ', '')),
-            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+            title: Text(expired ? i18n.s.sessionExpiredTitle : i18n.s.syncCloudTracked),
+            content: Text(expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '')),
+            actions: [
+              CupertinoDialogAction(child: Text(expired ? i18n.s.cancel : i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+              if (expired)
+                CupertinoDialogAction(
+                  isDefaultAction: true,
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    if (!mounted) return;
+                    final ok = await showAccountLoginSheet(context, ref);
+                    if (ok && mounted) {
+                      await _loadCloudTracked();
+                    }
+                  },
+                  child: Text(i18n.s.reloginNow),
+                ),
+            ],
           ),
         );
       }
@@ -1153,6 +1196,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _folderId = '0';
           _page = 1;
           _favError = null;
+          _favAuthExpired = false;
           _novelFavs = const [];
           _novelFolders = const [];
           _novelFavTotal = 0;
@@ -1160,6 +1204,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _novelPage = 1;
           _novelFavPageSize = 0;
           _novelFavError = null;
+          _novelFavAuthExpired = false;
           _cloudTracked = const [];
           _cloudTrackedTotal = 0;
         });
@@ -1515,16 +1560,54 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _favError})),
-                  const SizedBox(height: 12),
-                  CupertinoButton.filled(
-                    onPressed: () => _loadFavorites(forceRefresh: true),
-                    child: Text(i18n.s.retry),
-                  ),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_favAuthExpired) ...[
+                      Icon(
+                        CupertinoIcons.person_crop_circle_badge_exclam,
+                        size: 40,
+                        color: LiquidTokens.accentStrong(context),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        i18n.s.sessionExpiredTitle,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    Text(
+                      _favAuthExpired
+                          ? _favError!
+                          : i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _favError}),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, color: LiquidTokens.muted(context)),
+                    ),
+                    const SizedBox(height: 14),
+                    if (_favAuthExpired) ...[
+                      CupertinoButton.filled(
+                        onPressed: () async {
+                          final ok = await showAccountLoginSheet(context, ref);
+                          if (ok && mounted) {
+                            await _reloadCloudFavs(isNovel: false);
+                          }
+                        },
+                        child: Text(i18n.s.reloginNow),
+                      ),
+                      const SizedBox(height: 4),
+                      CupertinoButton(
+                        onPressed: () => _loadFavorites(forceRefresh: true),
+                        child: Text(i18n.s.retry),
+                      ),
+                    ] else
+                      CupertinoButton.filled(
+                        onPressed: () => _loadFavorites(forceRefresh: true),
+                        child: Text(i18n.s.retry),
+                      ),
+                  ],
+                ),
               ),
             ),
           )
@@ -1582,16 +1665,54 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _novelFavError})),
-                  const SizedBox(height: 12),
-                  CupertinoButton.filled(
-                    onPressed: _loadNovelFavorites,
-                    child: Text(i18n.s.retry),
-                  ),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_novelFavAuthExpired) ...[
+                      Icon(
+                        CupertinoIcons.person_crop_circle_badge_exclam,
+                        size: 40,
+                        color: LiquidTokens.accentStrong(context),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        i18n.s.sessionExpiredTitle,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    Text(
+                      _novelFavAuthExpired
+                          ? _novelFavError!
+                          : i18n.fmt(i18n.s.favLoadFailedTpl, {'msg': _novelFavError}),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, color: LiquidTokens.muted(context)),
+                    ),
+                    const SizedBox(height: 14),
+                    if (_novelFavAuthExpired) ...[
+                      CupertinoButton.filled(
+                        onPressed: () async {
+                          final ok = await showAccountLoginSheet(context, ref);
+                          if (ok && mounted) {
+                            await _reloadCloudFavs(isNovel: true);
+                          }
+                        },
+                        child: Text(i18n.s.reloginNow),
+                      ),
+                      const SizedBox(height: 4),
+                      CupertinoButton(
+                        onPressed: _loadNovelFavorites,
+                        child: Text(i18n.s.retry),
+                      ),
+                    ] else
+                      CupertinoButton.filled(
+                        onPressed: _loadNovelFavorites,
+                        child: Text(i18n.s.retry),
+                      ),
+                  ],
+                ),
               ),
             ),
           )

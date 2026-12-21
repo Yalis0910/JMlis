@@ -6,6 +6,7 @@ import 'package:encrypt/encrypt.dart' as enc;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/core/network/jm_crypto.dart';
 import 'package:jmlis/data/models/comic_models.dart';
+import 'package:jmlis/data/sources/comic_data_source.dart';
 import 'package:jmlis/data/sources/direct_jm_source.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -482,5 +483,139 @@ void main() {
       expect(novel.coverFallbacks, contains('https://upstream.test/media/novels/95_tmb.jpg'));
       expect(novel.coverFallbacks, hasLength(2));
     });
+
+    test('getFavorites maps HTTP 401 to SessionExpiredException without demoting host', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_avs': 'expired_avs_token',
+        'direct_jm_profile': jsonEncode({
+          'is_logged_in': true,
+          'uid': '10001',
+          'username': 'tester',
+        }),
+      });
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.toString().contains('newsvr-2025.txt')) {
+          final enc = _encryptPayload(
+            jsonEncode({'Server': ['api1.test']}),
+            '',
+            secret: JmCrypto.apiDomainServerSecret,
+          );
+          return ResponseBody.fromString(enc, 200);
+        }
+        if (options.uri.path == '/setting') {
+          final enc = _encryptPayload(jsonEncode({}), ts);
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        if (options.uri.path == '/favorite') {
+          return _jsonBody(jsonEncode({'code': 401, 'errorMsg': 'unauthorized'}), statusCode: 401);
+        }
+        return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      await expectLater(source.getFavorites(), throwsA(isA<SessionExpiredException>()));
+      final status = await source.getDomainStatus();
+      expect(status.demotedApi, isEmpty);
+    });
+
+    test('cold start /setting preserves saved AVS and sends session cookies', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_avs': 'valid_saved_avs',
+        'direct_jm_cookies': jsonEncode({
+          'AVS': 'valid_saved_avs',
+          'remember': 'keep_me',
+        }),
+        'direct_jm_profile': jsonEncode({
+          'is_logged_in': true,
+          'uid': '10001',
+          'username': 'tester',
+        }),
+      });
+      String? settingCookie;
+      String? favoriteCookie;
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.toString().contains('newsvr-2025.txt')) {
+          final enc = _encryptPayload(
+            jsonEncode({'Server': ['api1.test']}),
+            '',
+            secret: JmCrypto.apiDomainServerSecret,
+          );
+          return ResponseBody.fromString(enc, 200);
+        }
+        if (options.uri.path == '/setting') {
+          settingCookie = options.headers['Cookie']?.toString();
+          final enc = _encryptPayload(jsonEncode({}), ts);
+          return ResponseBody.fromString(
+            jsonEncode({'code': 200, 'data': enc}),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+              'set-cookie': ['AVS=guest_override; path=/', 'ipcountry=TW; path=/'],
+            },
+          );
+        }
+        if (options.uri.path == '/favorite') {
+          favoriteCookie = options.headers['Cookie']?.toString();
+          final enc = _encryptPayload(
+            jsonEncode({'list': [], 'folder_list': [], 'total': 0, 'count': 20}),
+            ts,
+          );
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      await source.getFavorites();
+      expect(settingCookie, contains('AVS=valid_saved_avs'));
+      expect(settingCookie, contains('remember=keep_me'));
+      expect(favoriteCookie, contains('AVS=valid_saved_avs'));
+      expect(favoriteCookie, isNot(contains('guest_override')));
+      expect(favoriteCookie, contains('remember=keep_me'));
+      expect(favoriteCookie, contains('ipcountry=TW'));
+    });
+  });
+
+  test('isSessionExpiredError ignores PIN lock 401 responses', () {
+    final req = RequestOptions(path: '/api/v2/user/favorites');
+    final session401 = DioException(
+      requestOptions: req,
+      response: Response(requestOptions: req, statusCode: 401),
+      type: DioExceptionType.badResponse,
+    );
+    final pin401 = DioException(
+      requestOptions: req,
+      response: Response(
+        requestOptions: req,
+        statusCode: 401,
+        headers: Headers.fromMap({
+          'x-pin-required': ['1'],
+        }),
+      ),
+      type: DioExceptionType.badResponse,
+    );
+    final server500 = DioException(
+      requestOptions: req,
+      response: Response(requestOptions: req, statusCode: 500),
+      type: DioExceptionType.badResponse,
+    );
+
+    expect(isSessionExpiredError(const SessionExpiredException()), isTrue);
+    expect(isSessionExpiredError(session401), isTrue);
+    expect(isSessionExpiredError(pin401), isFalse);
+    expect(isSessionExpiredError(server500), isFalse);
+    expect(isSessionExpiredError(Exception('network timeout')), isFalse);
   });
 }

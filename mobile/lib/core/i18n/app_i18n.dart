@@ -439,6 +439,9 @@ class AppStrings {
   final String favLoginTitle;
   final String favLoginDesc;
   final String loginNow;
+  final String sessionExpiredTitle;
+  final String sessionExpiredMessage;
+  final String reloginNow;
   final String favOrderTime;
   final String favOrderUpdate;
   final String favLoadFailedTpl;
@@ -1165,6 +1168,9 @@ class AppStrings {
     required this.favLoginTitle,
     required this.favLoginDesc,
     required this.loginNow,
+    required this.sessionExpiredTitle,
+    required this.sessionExpiredMessage,
+    required this.reloginNow,
     required this.favOrderTime,
     required this.favOrderUpdate,
     required this.favLoadFailedTpl,
@@ -1887,6 +1893,9 @@ const AppStrings _zhHans = AppStrings(
   favLoginTitle: '登录后同步云端收藏',
   favLoginDesc: '无论处于局域网还是外出直连模式，均可直接登录 JM 账号浏览与管理收藏夹。',
   loginNow: '立即登录',
+  sessionExpiredTitle: '登录状态已过期',
+  sessionExpiredMessage: '登录状态已过期，请重新登录 JM 账号后重试。',
+  reloginNow: '重新登录',
   favOrderTime: '收藏时间',
   favOrderUpdate: '更新时间',
   favLoadFailedTpl: '加载收藏失败：{msg}',
@@ -2608,6 +2617,9 @@ const AppStrings _zhHant = AppStrings(
   favLoginTitle: '登入後同步雲端收藏',
   favLoginDesc: '無論處於區域網路還是外出直連模式，均可直接登入 JM 帳號瀏覽與管理收藏夾。',
   loginNow: '立即登入',
+  sessionExpiredTitle: '登入狀態已過期',
+  sessionExpiredMessage: '登入狀態已過期，請重新登入 JM 帳號後重試。',
+  reloginNow: '重新登入',
   favOrderTime: '收藏時間',
   favOrderUpdate: '更新時間',
   favLoadFailedTpl: '載入收藏失敗：{msg}',
@@ -3329,6 +3341,9 @@ const AppStrings _en = AppStrings(
   favLoginTitle: 'Sign in to Sync Cloud Favorites',
   favLoginDesc: 'Sign in to your JM account in either LAN or Direct mode to browse and manage favorites.',
   loginNow: 'Sign In',
+  sessionExpiredTitle: 'Session Expired',
+  sessionExpiredMessage: 'Your session has expired. Please sign in to your JM account again.',
+  reloginNow: 'Sign In Again',
   favOrderTime: 'Date Added',
   favOrderUpdate: 'Date Updated',
   favLoadFailedTpl: 'Failed to load favorites: {msg}',

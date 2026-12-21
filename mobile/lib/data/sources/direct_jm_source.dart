@@ -315,6 +315,7 @@ class DirectJmSource implements ComicDataSource {
   static const _kUsername = 'direct_jm_username';
   static const _kLegacyPassword = 'direct_jm_password';
   static const _kAvs = 'direct_jm_avs';
+  static const _kCookies = 'direct_jm_cookies';
   static const _kProfile = 'direct_jm_profile';
   static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
   static const _kAlbumTagsCache = 'direct_album_tags_cache_v1';
@@ -424,7 +425,10 @@ class DirectJmSource implements ComicDataSource {
     return _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
-  void _absorbSetCookies(List<String>? setCookies) {
+  void _absorbSetCookies(
+    List<String>? setCookies, {
+    bool allowOverwriteAvs = false,
+  }) {
     if (setCookies == null) return;
     for (final raw in setCookies) {
       final pair = raw.split(';').first.trim();
@@ -433,7 +437,11 @@ class DirectJmSource implements ComicDataSource {
         final key = pair.substring(0, eq).trim();
         final val = pair.substring(eq + 1).trim();
         if (val.isNotEmpty && val != 'deleted') {
-          _cookies[key] = val;
+          final isAvs = key.toUpperCase() == 'AVS';
+          if (isAvs && !allowOverwriteAvs && (_cookies['AVS'] ?? '').isNotEmpty) {
+            continue;
+          }
+          _cookies[isAvs ? 'AVS' : key] = val;
         }
       }
     }
@@ -471,10 +479,25 @@ class DirectJmSource implements ComicDataSource {
           await prefs.remove(_kLegacyPassword);
         }
         final avs = prefs.getString(_kAvs) ?? '';
+        final rawCookies = prefs.getString(_kCookies);
         final rawProfile = prefs.getString(_kProfile);
         _pinnedApiDomains = prefs.getStringList(_kPinnedApiDomains) ?? const [];
         _pinnedImageDomains = prefs.getStringList(_kPinnedImageDomains) ?? const [];
         _applyPinnedDomains();
+        if (rawCookies != null && rawCookies.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(rawCookies);
+            if (decoded is Map) {
+              decoded.forEach((k, v) {
+                final key = '$k'.trim();
+                final val = '$v'.trim();
+                if (key.isNotEmpty && val.isNotEmpty && val != 'deleted') {
+                  _cookies[key.toUpperCase() == 'AVS' ? 'AVS' : key] = val;
+                }
+              });
+            }
+          } catch (_) {}
+        }
         if (avs.isNotEmpty) {
           _cookies['AVS'] = avs;
         }
@@ -500,6 +523,7 @@ class DirectJmSource implements ComicDataSource {
     await prefs.remove(_kLegacyPassword);
     final avs = _cookies['AVS'] ?? '';
     await prefs.setString(_kAvs, avs);
+    await prefs.setString(_kCookies, jsonEncode(_cookies));
     await prefs.setString(_kProfile, jsonEncode(account.toJson()));
   }
 
@@ -568,10 +592,16 @@ class DirectJmSource implements ComicDataSource {
       try {
         final resp = await _dio.get<String>(
           'https://$domain/setting',
-          options: Options(headers: {'token': auth.token, 'tokenparam': auth.tokenparam}),
+          options: Options(
+            headers: {
+              'token': auth.token,
+              'tokenparam': auth.tokenparam,
+              if (_cookieHeader.isNotEmpty) 'Cookie': _cookieHeader,
+            },
+          ),
         );
         sw.stop();
-        _absorbSetCookies(resp.headers['set-cookie']);
+        _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: false);
         final bodyStr = resp.data ?? '';
         if (bodyStr.isNotEmpty) {
           final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -615,6 +645,7 @@ class DirectJmSource implements ComicDataSource {
     String secret = JmCrypto.appTokenSecret,
     bool decodeData = true,
     bool Function(dynamic decoded)? validate,
+    bool allowAvsUpdate = false,
   }) async {
     await _ensureReady();
     _maybeTriggerBackgroundApiProbe();
@@ -649,7 +680,7 @@ class DirectJmSource implements ComicDataSource {
           );
         }
         sw.stop();
-        _absorbSetCookies(resp.headers['set-cookie']);
+        _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: allowAvsUpdate);
         final bodyStr = resp.data ?? '';
         if (bodyStr.isEmpty) {
           throw const FormatException('empty response body');
@@ -1680,12 +1711,13 @@ class DirectJmSource implements ComicDataSource {
       '/login',
       get: false,
       formData: {'username': username, 'password': password},
+      allowAvsUpdate: true,
     );
     if (res is! Map) {
       throw Exception('登录响应格式异常');
     }
     final data = Map<String, dynamic>.from(res);
-    final avs = '${data['s'] ?? ''}';
+    final avs = '${data['s'] ?? ''}'.trim();
     if (avs.isNotEmpty) {
       _cookies['AVS'] = avs;
     }
@@ -1709,12 +1741,13 @@ class DirectJmSource implements ComicDataSource {
   @override
   Future<void> logout() async {
     await _ensureSessionLoaded();
-    _cookies.remove('AVS');
+    _cookies.clear();
     _account = UserAccountStatus.empty;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kUsername);
     await prefs.remove(_kLegacyPassword);
     await prefs.remove(_kAvs);
+    await prefs.remove(_kCookies);
     await prefs.remove(_kProfile);
   }
 
@@ -1730,6 +1763,7 @@ class DirectJmSource implements ComicDataSource {
   }
 
   bool _isAuthError(Object error) {
+    if (error is SessionExpiredException) return true;
     if (error is DioException && error.response?.statusCode == 401) {
       return true;
     }
@@ -1744,7 +1778,7 @@ class DirectJmSource implements ComicDataSource {
   Future<T> _runAuthed<T>(Future<T> Function() action) async {
     await _ensureSessionLoaded();
     if (!_account.isLoggedIn) {
-      throw Exception('请先登录 JM 账号');
+      throw const SessionExpiredException('请先登录 JM 账号');
     }
     var relogged = false;
     if ((_cookies['AVS'] ?? '').isEmpty) {
@@ -1753,8 +1787,11 @@ class DirectJmSource implements ComicDataSource {
     try {
       return await action();
     } catch (e) {
-      if (!relogged && _isAuthError(e) && await _trySilentRelogin()) {
-        return await action();
+      if (_isAuthError(e)) {
+        if (!relogged && await _trySilentRelogin()) {
+          return await action();
+        }
+        throw const SessionExpiredException();
       }
       rethrow;
     }

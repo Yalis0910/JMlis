@@ -101,12 +101,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       }
     } catch (e) {
       if (mounted) {
+        final expired = isSessionExpiredError(e);
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: Text(i18n.s.checkinFailedTitle),
-            content: Text('$e'.replaceFirst('Exception: ', '')),
-            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+            title: Text(expired ? i18n.s.sessionExpiredTitle : i18n.s.checkinFailedTitle),
+            content: Text(expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '')),
+            actions: [
+              CupertinoDialogAction(child: Text(expired ? i18n.s.cancel : i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+              if (expired)
+                CupertinoDialogAction(
+                  isDefaultAction: true,
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    if (!mounted) return;
+                    final ok = await showAccountLoginSheet(context, ref);
+                    if (ok && mounted) {
+                      await _doCheckin();
+                    }
+                  },
+                  child: Text(i18n.s.reloginNow),
+                ),
+            ],
           ),
         );
       }
@@ -2634,6 +2650,7 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  bool _authExpired = false;
   String? _toast;
 
   @override
@@ -2646,12 +2663,20 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
     setState(() {
       _loading = true;
       _error = null;
+      _authExpired = false;
     });
     try {
       final info = await widget.loadDaily();
       if (mounted) setState(() => _info = info);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e'.replaceFirst('Exception: ', ''));
+      if (mounted) {
+        final expired = isSessionExpiredError(e);
+        final i18n = ref.read(appI18nProvider);
+        setState(() {
+          _authExpired = expired;
+          _error = expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '');
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -2671,7 +2696,16 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
       await _fetch();
     } catch (e) {
       if (mounted) {
-        setState(() => _toast = '$e'.replaceFirst('Exception: ', ''));
+        final expired = isSessionExpiredError(e);
+        final i18n = ref.read(appI18nProvider);
+        if (expired) {
+          setState(() {
+            _authExpired = true;
+            _error = i18n.s.sessionExpiredMessage;
+          });
+        } else {
+          setState(() => _toast = '$e'.replaceFirst('Exception: ', ''));
+        }
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -2735,9 +2769,27 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
               else if (_error != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error}),
-                    style: const TextStyle(color: CupertinoColors.systemRed),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _authExpired ? _error! : i18n.fmt(i18n.s.loadFailedTpl, {'msg': _error}),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: CupertinoColors.systemRed),
+                      ),
+                      if (_authExpired) ...[
+                        const SizedBox(height: 12),
+                        CupertinoButton.filled(
+                          onPressed: () async {
+                            final ok = await showAccountLoginSheet(context, ref);
+                            if (ok && mounted) {
+                              await _fetch();
+                            }
+                          },
+                          child: Text(i18n.s.reloginNow),
+                        ),
+                      ],
+                    ],
                   ),
                 )
               else if (info != null) ...[
