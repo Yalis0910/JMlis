@@ -31,6 +31,30 @@ class AlbumNotFoundException implements Exception {
   String toString() => message;
 }
 
+class SessionExpiredException implements Exception {
+  final String message;
+
+  const SessionExpiredException([String? message])
+      : message = message ?? '登录状态已过期，请重新登录 JM 账号后重试';
+
+  @override
+  String toString() => message;
+}
+
+/// 判断异常是否为 JM 账号登录态缺失/过期（排除局域网 PIN 锁触发的 401）。
+bool isSessionExpiredError(Object error) {
+  if (error is SessionExpiredException) return true;
+  if (error is DioException) {
+    final sc = error.response?.statusCode;
+    if (sc == 401) {
+      final pinRequired = error.response?.headers.value('x-pin-required');
+      if (pinRequired == '1') return false;
+      return true;
+    }
+  }
+  return false;
+}
+
 abstract class ComicDataSource {
   ActiveMode get mode;
   bool get supportsPostingComments;
