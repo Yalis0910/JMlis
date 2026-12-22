@@ -902,7 +902,34 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   bool _submitting = false;
+  bool _obscurePassword = true;
+  bool _rememberCredentials = true;
+  bool _userEditedFields = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRememberedCredentials();
+  }
+
+  Future<void> _loadRememberedCredentials() async {
+    final saved = await widget.ref
+        .read(hybridControllerProvider.notifier)
+        .loadRememberedLoginCredentials();
+    if (!mounted) return;
+    setState(() {
+      _rememberCredentials = saved.remember;
+      if (!_userEditedFields && saved.remember) {
+        if (saved.username.isNotEmpty) {
+          _userCtrl.text = saved.username;
+        }
+        if (saved.password.isNotEmpty) {
+          _passCtrl.text = saved.password;
+        }
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -923,7 +950,11 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
       _error = null;
     });
     try {
-      await widget.ref.read(hybridControllerProvider.notifier).login(u, p);
+      await widget.ref.read(hybridControllerProvider.notifier).login(
+            u,
+            p,
+            rememberCredentials: _rememberCredentials,
+          );
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) {
@@ -991,6 +1022,7 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
                 CupertinoTextField(
                   controller: _userCtrl,
                   placeholder: i18n.s.usernameOrEmail,
+                  onChanged: (_) => _userEditedFields = true,
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
                   decoration: BoxDecoration(
                     color: LiquidTokens.solid(context),
@@ -1002,14 +1034,59 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
                 CupertinoTextField(
                   controller: _passCtrl,
                   placeholder: i18n.s.password,
-                  obscureText: true,
+                  obscureText: _obscurePassword,
+                  onChanged: (_) => _userEditedFields = true,
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                  suffix: CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(32, 32),
+                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                    child: Icon(
+                      _obscurePassword ? CupertinoIcons.eye_slash : CupertinoIcons.eye,
+                      size: 18,
+                      color: LiquidTokens.muted(context),
+                    ),
+                  ),
                   decoration: BoxDecoration(
                     color: LiquidTokens.solid(context),
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(color: LiquidTokens.separator(context)),
                   ),
                   onSubmitted: (_) => _submit(),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            i18n.s.rememberCredentials,
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            i18n.s.rememberCredentialsHint,
+                            style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    CupertinoSwitch(
+                      activeTrackColor: LiquidTokens.accent(context),
+                      value: _rememberCredentials,
+                      onChanged: _submitting
+                          ? null
+                          : (val) async {
+                              setState(() => _rememberCredentials = val);
+                              await widget.ref
+                                  .read(hybridControllerProvider.notifier)
+                                  .setRememberLoginCredentials(val);
+                            },
+                    ),
+                  ],
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 10),

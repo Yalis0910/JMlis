@@ -5,10 +5,61 @@ import 'package:dio/dio.dart';
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/core/network/jm_crypto.dart';
+import 'package:jmlis/core/storage/secure_credential_store.dart';
 import 'package:jmlis/data/models/comic_models.dart';
 import 'package:jmlis/data/sources/comic_data_source.dart';
 import 'package:jmlis/data/sources/direct_jm_source.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _MemoryCredentialStore implements SecureCredentialStore {
+  String? sessionPassword;
+  bool remember = true;
+  String rememberedUsername = '';
+  String rememberedPassword = '';
+
+  @override
+  Future<String?> readDirectSessionPassword() async => sessionPassword;
+
+  @override
+  Future<void> writeDirectSessionPassword(String password) async {
+    sessionPassword = password;
+  }
+
+  @override
+  Future<void> deleteDirectSessionPassword() async {
+    sessionPassword = null;
+  }
+
+  @override
+  Future<({bool remember, String username, String password})> readRememberedCredentials() async {
+    if (!remember) return (remember: false, username: '', password: '');
+    return (remember: true, username: rememberedUsername, password: rememberedPassword);
+  }
+
+  @override
+  Future<void> saveRememberedCredentials({
+    required String username,
+    required String password,
+  }) async {
+    remember = true;
+    rememberedUsername = username;
+    rememberedPassword = password;
+  }
+
+  @override
+  Future<void> setRememberCredentialsPreference(bool enabled) async {
+    remember = enabled;
+    if (!enabled) {
+      await clearRememberedCredentials();
+    }
+  }
+
+  @override
+  Future<void> clearRememberedCredentials() async {
+    rememberedUsername = '';
+    rememberedPassword = '';
+  }
+}
 
 class _FakeAdapter implements HttpClientAdapter {
   final Future<ResponseBody> Function(RequestOptions options) handler;
@@ -524,13 +575,15 @@ void main() {
       expect(status.demotedApi, isEmpty);
     });
 
-    test('cold start /setting preserves saved AVS and sends session cookies', () async {
+    test('cold start /setting stays anonymous and preserves saved AVS, __cflb, and session domain', () async {
       SharedPreferences.setMockInitialValues({
         'direct_jm_avs': 'valid_saved_avs',
         'direct_jm_cookies': jsonEncode({
           'AVS': 'valid_saved_avs',
+          '__cflb': 'cflb_login_origin',
           'remember': 'keep_me',
         }),
+        'direct_jm_session_domain': 'api2.test',
         'direct_jm_profile': jsonEncode({
           'is_logged_in': true,
           'uid': '10001',
@@ -538,12 +591,13 @@ void main() {
         }),
       });
       String? settingCookie;
+      String? favoriteHost;
       String? favoriteCookie;
       final dio = Dio();
       dio.httpClientAdapter = _FakeAdapter((options) async {
         if (options.uri.toString().contains('newsvr-2025.txt')) {
           final enc = _encryptPayload(
-            jsonEncode({'Server': ['api1.test']}),
+            jsonEncode({'Server': ['api1.test', 'api2.test']}),
             '',
             secret: JmCrypto.apiDomainServerSecret,
           );
@@ -557,11 +611,16 @@ void main() {
             200,
             headers: {
               Headers.contentTypeHeader: [Headers.jsonContentType],
-              'set-cookie': ['AVS=guest_override; path=/', 'ipcountry=TW; path=/'],
+              'set-cookie': [
+                'AVS=guest_override; path=/',
+                '__cflb=guest_cflb; path=/',
+                'ipcountry=TW; path=/',
+              ],
             },
           );
         }
         if (options.uri.path == '/favorite') {
+          favoriteHost = options.uri.host;
           favoriteCookie = options.headers['Cookie']?.toString();
           final enc = _encryptPayload(
             jsonEncode({'list': [], 'folder_list': [], 'total': 0, 'count': 20}),
@@ -579,12 +638,226 @@ void main() {
       );
 
       await source.getFavorites();
-      expect(settingCookie, contains('AVS=valid_saved_avs'));
-      expect(settingCookie, contains('remember=keep_me'));
+      expect(settingCookie, isNull);
+      expect(favoriteHost, 'api2.test');
       expect(favoriteCookie, contains('AVS=valid_saved_avs'));
-      expect(favoriteCookie, isNot(contains('guest_override')));
+      expect(favoriteCookie, contains('__cflb=cflb_login_origin'));
       expect(favoriteCookie, contains('remember=keep_me'));
-      expect(favoriteCookie, contains('ipcountry=TW'));
+      expect(favoriteCookie, isNot(contains('guest_override')));
+      expect(favoriteCookie, isNot(contains('guest_cflb')));
+    });
+
+    test('login persists session domain and probeDomains stays anonymous without displacing it', () async {
+      final probeCookies = <String?>[];
+      String? loginCookie;
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        final host = options.uri.host;
+        final path = options.uri.path;
+        if (options.uri.toString().contains('newsvr-2025.txt')) {
+          final enc = _encryptPayload(
+            jsonEncode({'Server': ['api1.test', 'api2.test']}),
+            '',
+            secret: JmCrypto.apiDomainServerSecret,
+          );
+          return ResponseBody.fromString(enc, 200);
+        }
+        if (path == '/setting') {
+          probeCookies.add(options.headers['Cookie']?.toString());
+          final enc = _encryptPayload(jsonEncode({}), ts);
+          return ResponseBody.fromString(
+            jsonEncode({'code': 200, 'data': enc}),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+              'set-cookie': ['AVS=guest_init; path=/', '__cflb=guest_cflb; path=/'],
+            },
+          );
+        }
+        if (path == '/login') {
+          loginCookie = options.headers['Cookie']?.toString();
+          if (host == 'api1.test') {
+            return _jsonBody('<html>Blocked</html>', statusCode: 403);
+          }
+          final enc = _encryptPayload(
+            jsonEncode({'uid': '10001', 'username': 'tester', 's': 'login_avs_token'}),
+            ts,
+          );
+          return ResponseBody.fromString(
+            jsonEncode({'code': 200, 'data': enc}),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+              'set-cookie': ['AVS=login_avs_token; path=/', '__cflb=cflb_api2; path=/'],
+            },
+          );
+        }
+        if (path == '/favorite') {
+          final enc = _encryptPayload(
+            jsonEncode({'list': [], 'folder_list': [], 'total': 0, 'count': 20}),
+            ts,
+          );
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        return ResponseBody.fromBytes(Uint8List.fromList([1, 2, 3]), 200);
+      });
+
+      final source1 = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+      await source1.login('tester', 'secret');
+      expect(loginCookie ?? '', isNot(contains('AVS=')));
+      expect(loginCookie ?? '', isNot(contains('__cflb=')));
+
+      probeCookies.clear();
+      await source1.probeDomains();
+      expect(probeCookies, isNotEmpty);
+      expect(probeCookies.every((c) => c == null), isTrue);
+
+      // 模拟清理后台后全新冷启动
+      String? coldFavHost;
+      String? coldFavCookie;
+      final dio2 = Dio();
+      dio2.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.toString().contains('newsvr-2025.txt')) {
+          final enc = _encryptPayload(
+            jsonEncode({'Server': ['api1.test', 'api2.test']}),
+            '',
+            secret: JmCrypto.apiDomainServerSecret,
+          );
+          return ResponseBody.fromString(enc, 200);
+        }
+        if (options.uri.path == '/setting') {
+          final enc = _encryptPayload(jsonEncode({}), ts);
+          return ResponseBody.fromString(
+            jsonEncode({'code': 200, 'data': enc}),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+              'set-cookie': ['AVS=guest_cold; path=/', '__cflb=cflb_wrong; path=/'],
+            },
+          );
+        }
+        if (options.uri.path == '/favorite') {
+          coldFavHost = options.uri.host;
+          coldFavCookie = options.headers['Cookie']?.toString();
+          final enc = _encryptPayload(
+            jsonEncode({'list': [], 'folder_list': [], 'total': 0, 'count': 20}),
+            ts,
+          );
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+      });
+
+      final source2 = DirectJmSource(
+        dio: dio2,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+      await source2.getFavorites();
+      expect(coldFavHost, 'api2.test');
+      expect(coldFavCookie, contains('AVS=login_avs_token'));
+      expect(coldFavCookie, contains('__cflb=cflb_api2'));
+      expect(coldFavCookie, isNot(contains('cflb_wrong')));
+    });
+
+    test('silent relogin via SecureCredentialStore recovers from 401 and coalesces concurrent requests', () async {
+      final credStore = _MemoryCredentialStore();
+      var loginCalls = 0;
+      var activeAvs = 'initial_avs';
+
+      Dio makeDio({required bool failInitialAvs}) {
+        final d = Dio();
+        d.httpClientAdapter = _FakeAdapter((options) async {
+          final path = options.uri.path;
+          if (options.uri.toString().contains('newsvr-2025.txt')) {
+            final enc = _encryptPayload(
+              jsonEncode({'Server': ['api1.test']}),
+              '',
+              secret: JmCrypto.apiDomainServerSecret,
+            );
+            return ResponseBody.fromString(enc, 200);
+          }
+          if (path == '/setting') {
+            final enc = _encryptPayload(jsonEncode({}), ts);
+            return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+          }
+          if (path == '/login') {
+            loginCalls += 1;
+            activeAvs = 'renewed_avs_$loginCalls';
+            final enc = _encryptPayload(
+              jsonEncode({'uid': '10001', 'username': 'tester', 's': activeAvs}),
+              ts,
+            );
+            return ResponseBody.fromString(
+              jsonEncode({'code': 200, 'data': enc}),
+              200,
+              headers: {
+                Headers.contentTypeHeader: [Headers.jsonContentType],
+                'set-cookie': ['AVS=$activeAvs; path=/', '__cflb=cflb_$loginCalls; path=/'],
+              },
+            );
+          }
+          final cookie = options.headers['Cookie']?.toString() ?? '';
+          if (failInitialAvs && cookie.contains('renewed_avs_1')) {
+            return _jsonBody(jsonEncode({'code': 401, 'errorMsg': 'expired'}), statusCode: 401);
+          }
+          if (path == '/favorite') {
+            final enc = _encryptPayload(
+              jsonEncode({'list': [], 'folder_list': [], 'total': 0, 'count': 20}),
+              ts,
+            );
+            return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+          }
+          if (path == '/tags_favorite') {
+            final enc = _encryptPayload(jsonEncode({'list': []}), ts);
+            return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+          }
+          return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+        });
+        return d;
+      }
+
+      // 1. 首次登录：密码写入安全存储，严禁明文写入 SharedPreferences
+      final source1 = DirectJmSource(
+        dio: makeDio(failInitialAvs: false),
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+        credentialStore: credStore,
+      );
+      await source1.login('tester@example.com', 's3cr3t!');
+      expect(loginCalls, 1);
+      expect(credStore.sessionPassword, 's3cr3t!');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('direct_jm_password'), isNull);
+      expect(prefs.getString('direct_jm_username'), 'tester@example.com');
+
+      // 2. 模拟冷启动后旧 AVS 已失效：并发调用收藏与收藏标签应合并为 1 次静默重登并双双恢复成功
+      final source2 = DirectJmSource(
+        dio: makeDio(failInitialAvs: true),
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+        credentialStore: credStore,
+      );
+      final results = await Future.wait<dynamic>([
+        source2.getFavorites(),
+        source2.getFavoriteTags(),
+      ]);
+      expect(results[0], isA<FavoritePageResult>());
+      expect(results[1], isA<List<FavoriteTagItem>>());
+      expect(loginCalls, 2);
+
+      // 3. 退出登录后安全存储中的静默续登密码必须被清除，但不影响单独的记住表单凭据
+      await credStore.saveRememberedCredentials(username: 'tester@example.com', password: 's3cr3t!');
+      await source2.logout();
+      expect(credStore.sessionPassword, isNull);
+      final remembered = await credStore.readRememberedCredentials();
+      expect(remembered.remember, isTrue);
+      expect(remembered.username, 'tester@example.com');
+      expect(remembered.password, 's3cr3t!');
     });
   });
 

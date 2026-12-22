@@ -183,13 +183,19 @@ jobs:
           -keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
           -dontwarn com.google.android.gms.internal.mlkit_vision_barcode.**
 
-          # file_picker, open_filex, share_plus
+          # file_picker, open_filex, share_plus, flutter_secure_storage
           -keep class com.miguelruivo.flutter.plugin.filepicker.** { *; }
           -dontwarn com.miguelruivo.flutter.plugin.filepicker.**
           -keep class com.openfile.** { *; }
           -dontwarn com.openfile.**
           -keep class dev.fluttercommunity.plus.share.** { *; }
           -dontwarn dev.fluttercommunity.plus.share.**
+          -keep class com.it_nomads.fluttersecurestorage.** { *; }
+          -dontwarn com.it_nomads.fluttersecurestorage.**
+          -keep class androidx.security.crypto.** { *; }
+          -dontwarn androidx.security.crypto.**
+          -keep class com.google.crypto.tink.** { *; }
+          -dontwarn com.google.crypto.tink.**
 
           # Preserve BroadcastReceiver / Activity callbacks
           -keepclassmembers class * extends android.content.BroadcastReceiver {

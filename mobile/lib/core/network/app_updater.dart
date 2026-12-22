@@ -18,11 +18,11 @@ const String kReleasesPageUrl =
 /// 由 CI `--dart-define=APP_VERSION=...` 注入；本地直编时默认与 pubspec.yaml 保持同步。
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.8.5',
+  defaultValue: '2.8.6',
 );
 const int kAppBuildNumber = int.fromEnvironment(
   'APP_BUILD',
-  defaultValue: 26,
+  defaultValue: 27,
 );
 
 class AppSemVer implements Comparable<AppSemVer> {
