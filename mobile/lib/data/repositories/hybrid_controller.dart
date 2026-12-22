@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/storage/secure_credential_store.dart';
 import '../../core/utils/opencc_converter.dart';
 import '../models/comic_models.dart';
 import '../sources/comic_data_source.dart';
@@ -314,7 +315,8 @@ class HybridController extends StateNotifier<HybridState> {
   final Set<String> _attemptedEmptyTagIds = <String>{};
   final Set<String> _inflightTagIds = <String>{};
 
-  final DirectJmSource _directSource = DirectJmSource();
+  final SecureCredentialStore _credentialStore = const FlutterSecureCredentialStore();
+  late final DirectJmSource _directSource = DirectJmSource(credentialStore: _credentialStore);
   LanServerSource? _lanSource;
   String? _cachedOfflineRootPath;
   bool _startupUpdateChecked = false;
@@ -926,8 +928,28 @@ class HybridController extends StateNotifier<HybridState> {
     }
   }
 
-  Future<UserAccountStatus> login(String username, String password) async {
+  Future<({bool remember, String username, String password})> loadRememberedLoginCredentials() {
+    return _credentialStore.readRememberedCredentials();
+  }
+
+  Future<void> setRememberLoginCredentials(bool enabled) {
+    return _credentialStore.setRememberCredentialsPreference(enabled);
+  }
+
+  Future<UserAccountStatus> login(
+    String username,
+    String password, {
+    bool? rememberCredentials,
+  }) async {
     final acc = await activeSource.login(username, password);
+    if (rememberCredentials == true) {
+      await _credentialStore.saveRememberedCredentials(
+        username: username,
+        password: password,
+      );
+    } else if (rememberCredentials == false) {
+      await _credentialStore.setRememberCredentialsPreference(false);
+    }
     state = state.copyWith(account: acc);
     unawaited(refreshCloudFavoriteTags(silent: true));
     return acc;

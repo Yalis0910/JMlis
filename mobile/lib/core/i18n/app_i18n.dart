@@ -225,6 +225,8 @@ class AppStrings {
   final String loginChannelTpl;
   final String usernameOrEmail;
   final String password;
+  final String rememberCredentials;
+  final String rememberCredentialsHint;
   final String enterCredentials;
 
   // Home
@@ -964,6 +966,8 @@ class AppStrings {
     required this.loginChannelTpl,
     required this.usernameOrEmail,
     required this.password,
+    required this.rememberCredentials,
+    required this.rememberCredentialsHint,
     required this.enterCredentials,
     required this.modeLan,
     required this.modeDirect,
@@ -1689,6 +1693,8 @@ const AppStrings _zhHans = AppStrings(
   loginChannelTpl: '当前通道：{channel}（支持云端收藏与签到）',
   usernameOrEmail: '用户名或邮箱',
   password: '密码',
+  rememberCredentials: '记住账号密码',
+  rememberCredentialsHint: '加密保存在系统安全存储中，退出登录后免重复填写',
   enterCredentials: '请输入用户名和密码',
   modeLan: '局域网',
   modeDirect: '直连',
@@ -2413,6 +2419,8 @@ const AppStrings _zhHant = AppStrings(
   loginChannelTpl: '目前通道：{channel}（支援雲端收藏與簽到）',
   usernameOrEmail: '使用者名稱或信箱',
   password: '密碼',
+  rememberCredentials: '記住帳號密碼',
+  rememberCredentialsHint: '加密儲存在系統安全儲存空間中，登出後免重複填寫',
   enterCredentials: '請輸入使用者名稱與密碼',
   modeLan: '區域網路',
   modeDirect: '直連',
@@ -3137,6 +3145,8 @@ const AppStrings _en = AppStrings(
   loginChannelTpl: 'Channel: {channel} (cloud favorites & check-in)',
   usernameOrEmail: 'Username or email',
   password: 'Password',
+  rememberCredentials: 'Remember credentials',
+  rememberCredentialsHint: 'Encrypted in system keystore so you don\'t have to re-enter after signing out',
   enterCredentials: 'Enter username and password',
   modeLan: 'LAN',
   modeDirect: 'Direct',

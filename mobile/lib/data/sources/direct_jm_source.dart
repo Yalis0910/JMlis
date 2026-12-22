@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/jm_crypto.dart';
 import '../../core/network/jm_image_decoder.dart';
+import '../../core/storage/secure_credential_store.dart';
 import '../../core/utils/html_cleaner.dart';
 import '../models/comic_models.dart';
 import 'comic_data_source.dart';
@@ -272,8 +273,10 @@ class DirectJmSource implements ComicDataSource {
     Dio? dio,
     DateTime Function()? clock,
     bool enableBackgroundProbe = true,
+    SecureCredentialStore? credentialStore,
   })  : _clock = clock ?? DateTime.now,
         _enableBackgroundProbe = enableBackgroundProbe,
+        _credentialStore = credentialStore ?? const FlutterSecureCredentialStore(),
         _apiHealth = DomainHealthTracker(clock: clock),
         _imageHealth = DomainHealthTracker(clock: clock),
         _dio = dio ??
@@ -316,6 +319,7 @@ class DirectJmSource implements ComicDataSource {
   static const _kLegacyPassword = 'direct_jm_password';
   static const _kAvs = 'direct_jm_avs';
   static const _kCookies = 'direct_jm_cookies';
+  static const _kSessionDomain = 'direct_jm_session_domain';
   static const _kProfile = 'direct_jm_profile';
   static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
   static const _kAlbumTagsCache = 'direct_album_tags_cache_v1';
@@ -330,6 +334,7 @@ class DirectJmSource implements ComicDataSource {
 
   final DateTime Function() _clock;
   final bool _enableBackgroundProbe;
+  final SecureCredentialStore _credentialStore;
   final DomainHealthTracker _apiHealth;
   final DomainHealthTracker _imageHealth;
   final Dio _dio;
@@ -345,16 +350,24 @@ class DirectJmSource implements ComicDataSource {
   DateTime? _lastInitAttempt;
   Future<void>? _readyFuture;
   Future<void>? _sessionLoadFuture;
+  Future<bool>? _reloginFuture;
+  int _authGeneration = 0;
   final Map<String, String> _cookies = {};
+  String _sessionDomain = '';
+  String _username = '';
+  String _password = '';
   final Map<String, ({DateTime fetchedAt, PagedComicsResult result})> _pagedCache = {};
   UserAccountStatus _account = UserAccountStatus.empty;
 
   bool _isHostDemoted(String host) => _imageHealth.isDemoted(host);
 
   List<String> get _orderedApiDomains {
+    final effectivePinned = _pinnedApiDomains.isNotEmpty
+        ? _pinnedApiDomains
+        : (_sessionDomain.isNotEmpty ? [_sessionDomain] : const <String>[]);
     final ordered = _apiHealth.order(
       _apiDomains,
-      pinned: _pinnedApiDomains,
+      pinned: effectivePinned,
       sortUnpinnedByLatency: true,
     );
     return ordered.isNotEmpty ? ordered : List.of(defaultApiDomains);
@@ -420,14 +433,21 @@ class DirectJmSource implements ComicDataSource {
     throw UnsupportedError('直连模式不支持创建服务端下载任务');
   }
 
-  String get _cookieHeader {
+  String _buildCookieHeader({bool excludeSessionAffinity = false}) {
     if (_cookies.isEmpty) return '';
-    return _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    final entries = excludeSessionAffinity
+        ? _cookies.entries.where((e) {
+            final upper = e.key.toUpperCase();
+            return upper != 'AVS' && upper != '__CFLB';
+          })
+        : _cookies.entries;
+    return entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
   void _absorbSetCookies(
     List<String>? setCookies, {
     bool allowOverwriteAvs = false,
+    bool allowOverwriteSessionAffinity = false,
   }) {
     if (setCookies == null) return;
     for (final raw in setCookies) {
@@ -437,11 +457,19 @@ class DirectJmSource implements ComicDataSource {
         final key = pair.substring(0, eq).trim();
         final val = pair.substring(eq + 1).trim();
         if (val.isNotEmpty && val != 'deleted') {
-          final isAvs = key.toUpperCase() == 'AVS';
+          final upper = key.toUpperCase();
+          final isAvs = upper == 'AVS';
           if (isAvs && !allowOverwriteAvs && (_cookies['AVS'] ?? '').isNotEmpty) {
             continue;
           }
-          _cookies[isAvs ? 'AVS' : key] = val;
+          final isAffinity = upper == '__CFLB';
+          if (isAffinity &&
+              !allowOverwriteSessionAffinity &&
+              (_cookies['AVS'] ?? '').isNotEmpty &&
+              (_cookies['__cflb'] ?? '').isNotEmpty) {
+            continue;
+          }
+          _cookies[isAvs ? 'AVS' : (isAffinity ? '__cflb' : key)] = val;
         }
       }
     }
@@ -462,6 +490,9 @@ class DirectJmSource implements ComicDataSource {
   void _applyPinnedDomains() {
     if (_pinnedApiDomains.isNotEmpty) {
       _apiDomains = _mergePinnedFirst(_pinnedApiDomains, _apiDomains);
+    } else if (_sessionDomain.isNotEmpty) {
+      _apiDomains = _mergePinnedFirst([_sessionDomain], _apiDomains);
+      _apiHealth.setPreferredLeader(_sessionDomain);
     }
     if (_pinnedImageDomains.isNotEmpty) {
       _imageDomains = _mergePinnedFirst(_pinnedImageDomains, _imageDomains);
@@ -478,11 +509,20 @@ class DirectJmSource implements ComicDataSource {
         if (prefs.containsKey(_kLegacyPassword)) {
           await prefs.remove(_kLegacyPassword);
         }
+        final savedUsername = (prefs.getString(_kUsername) ?? '').trim();
         final avs = prefs.getString(_kAvs) ?? '';
         final rawCookies = prefs.getString(_kCookies);
+        final rawSessionDomain = (prefs.getString(_kSessionDomain) ?? '')
+            .trim()
+            .replaceFirst(RegExp(r'^https?://'), '')
+            .split('/')
+            .first;
         final rawProfile = prefs.getString(_kProfile);
         _pinnedApiDomains = prefs.getStringList(_kPinnedApiDomains) ?? const [];
         _pinnedImageDomains = prefs.getStringList(_kPinnedImageDomains) ?? const [];
+        _sessionDomain = rawSessionDomain;
+        _username = savedUsername;
+        _password = (await _credentialStore.readDirectSessionPassword()) ?? '';
         _applyPinnedDomains();
         if (rawCookies != null && rawCookies.isNotEmpty) {
           try {
@@ -492,7 +532,11 @@ class DirectJmSource implements ComicDataSource {
                 final key = '$k'.trim();
                 final val = '$v'.trim();
                 if (key.isNotEmpty && val.isNotEmpty && val != 'deleted') {
-                  _cookies[key.toUpperCase() == 'AVS' ? 'AVS' : key] = val;
+                  final upper = key.toUpperCase();
+                  final normKey = upper == 'AVS'
+                      ? 'AVS'
+                      : (upper == '__CFLB' ? '__cflb' : key);
+                  _cookies[normKey] = val;
                 }
               });
             }
@@ -517,14 +561,29 @@ class DirectJmSource implements ComicDataSource {
     return future;
   }
 
-  Future<void> _persistSession(UserAccountStatus account) async {
+  Future<void> _persistSession(
+    UserAccountStatus account, {
+    String? loginUsername,
+    String? loginPassword,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kUsername, account.username);
+    final effectiveUser = (loginUsername ?? _username).trim().isNotEmpty
+        ? (loginUsername ?? _username).trim()
+        : account.username;
+    await prefs.setString(_kUsername, effectiveUser);
     await prefs.remove(_kLegacyPassword);
     final avs = _cookies['AVS'] ?? '';
     await prefs.setString(_kAvs, avs);
     await prefs.setString(_kCookies, jsonEncode(_cookies));
+    if (_sessionDomain.isNotEmpty) {
+      await prefs.setString(_kSessionDomain, _sessionDomain);
+    } else {
+      await prefs.remove(_kSessionDomain);
+    }
     await prefs.setString(_kProfile, jsonEncode(account.toJson()));
+    if (loginPassword != null && loginPassword.isNotEmpty) {
+      await _credentialStore.writeDirectSessionPassword(loginPassword);
+    }
   }
 
   Future<void> _ensureReady() {
@@ -560,7 +619,10 @@ class DirectJmSource implements ComicDataSource {
           final parsed = jsonDecode(decoded) as Map<String, dynamic>;
           final servers = (parsed['Server'] as List?)?.map((e) => '$e').toList();
           if (servers != null && servers.isNotEmpty) {
-            _apiDomains = _mergePinnedFirst(_pinnedApiDomains, servers);
+            final leading = _pinnedApiDomains.isNotEmpty
+                ? _pinnedApiDomains
+                : (_sessionDomain.isNotEmpty ? [_sessionDomain] : const <String>[]);
+            _apiDomains = _mergePinnedFirst(leading, servers);
             gotDomains = true;
             break;
           }
@@ -587,6 +649,7 @@ class DirectJmSource implements ComicDataSource {
   Future<bool> _reqSetting() async {
     final ts = _clock().millisecondsSinceEpoch ~/ 1000;
     final auth = JmCrypto.buildHeadersAuth(ts);
+    final hasSavedSession = (_cookies['AVS'] ?? '').isNotEmpty;
     for (final domain in _orderedApiDomains) {
       final sw = Stopwatch()..start();
       try {
@@ -596,12 +659,14 @@ class DirectJmSource implements ComicDataSource {
             headers: {
               'token': auth.token,
               'tokenparam': auth.tokenparam,
-              if (_cookieHeader.isNotEmpty) 'Cookie': _cookieHeader,
             },
           ),
         );
         sw.stop();
-        _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: false);
+        // 已登录时 /setting 仅用于匿名拉取图床与版本号，不携带也不覆盖登录态 AVS / __cflb 亲和 Cookie
+        if (!hasSavedSession) {
+          _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: false);
+        }
         final bodyStr = resp.data ?? '';
         if (bodyStr.isNotEmpty) {
           final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -646,6 +711,7 @@ class DirectJmSource implements ComicDataSource {
     bool decodeData = true,
     bool Function(dynamic decoded)? validate,
     bool allowAvsUpdate = false,
+    void Function(String domain)? onSuccessDomain,
   }) async {
     await _ensureReady();
     _maybeTriggerBackgroundApiProbe();
@@ -656,10 +722,11 @@ class DirectJmSource implements ComicDataSource {
     for (final domain in _orderedApiDomains) {
       final sw = Stopwatch()..start();
       try {
+        final outgoingCookie = _buildCookieHeader(excludeSessionAffinity: allowAvsUpdate);
         final headers = <String, String>{
           'token': auth.token,
           'tokenparam': auth.tokenparam,
-          if (_cookieHeader.isNotEmpty) 'Cookie': _cookieHeader,
+          if (outgoingCookie.isNotEmpty) 'Cookie': outgoingCookie,
         };
         final Response<String> resp;
         if (get) {
@@ -680,13 +747,28 @@ class DirectJmSource implements ComicDataSource {
           );
         }
         sw.stop();
-        _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: allowAvsUpdate);
         final bodyStr = resp.data ?? '';
         if (bodyStr.isEmpty) {
           throw const FormatException('empty response body');
         }
+        void commitCookies() {
+          if (allowAvsUpdate) {
+            _cookies.clear();
+            _absorbSetCookies(
+              resp.headers['set-cookie'],
+              allowOverwriteAvs: true,
+              allowOverwriteSessionAffinity: true,
+            );
+          } else if ((_cookies['AVS'] ?? '').isEmpty ||
+              _sessionDomain.isEmpty ||
+              domain == _sessionDomain) {
+            _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: false);
+          }
+        }
         if (!decodeData) {
+          commitCookies();
           _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+          onSuccessDomain?.call(domain);
           return bodyStr;
         }
         final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -699,7 +781,9 @@ class DirectJmSource implements ComicDataSource {
           if (validate != null && !validate(const {})) {
             throw const FormatException('empty api payload');
           }
+          commitCookies();
           _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+          onSuccessDomain?.call(domain);
           return {};
         }
         final decoded = JmCrypto.decodeRespData(encoded, '$ts');
@@ -708,13 +792,17 @@ class DirectJmSource implements ComicDataSource {
           parsed = jsonDecode(decoded);
         } on FormatException {
           if (validate != null) rethrow;
+          commitCookies();
           _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+          onSuccessDomain?.call(domain);
           return decoded;
         }
         if (validate != null && !validate(parsed)) {
           throw const FormatException('invalid or incomplete api payload');
         }
+        commitCookies();
         _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+        onSuccessDomain?.call(domain);
         return parsed;
       } on _JmApiBusinessException {
         sw.stop();
@@ -812,7 +900,6 @@ class DirectJmSource implements ComicDataSource {
                 headers: {
                   'token': auth.token,
                   'tokenparam': auth.tokenparam,
-                  if (_cookieHeader.isNotEmpty) 'Cookie': _cookieHeader,
                 },
               ),
             )
@@ -953,6 +1040,7 @@ class DirectJmSource implements ComicDataSource {
     _imageDomains = List.of(defaultImageDomains);
     _apiHealth.clear();
     _imageHealth.clear();
+    _applyPinnedDomains();
     _lastApiProbeAt = null;
     _lastBackgroundProbeAttempt = null;
     _domainsInitialized = false;
@@ -1707,24 +1795,39 @@ class DirectJmSource implements ComicDataSource {
 
   @override
   Future<UserAccountStatus> login(String username, String password) async {
+    final cleanUser = username.trim();
+    final startGen = _authGeneration;
+    var loginDomain = '';
     final res = await _reqApi(
       '/login',
       get: false,
-      formData: {'username': username, 'password': password},
+      formData: {'username': cleanUser, 'password': password},
       allowAvsUpdate: true,
+      onSuccessDomain: (dom) => loginDomain = dom,
     );
     if (res is! Map) {
       throw Exception('登录响应格式异常');
+    }
+    if (_authGeneration != startGen) {
+      _cookies.clear();
+      throw const SessionExpiredException('登录期间账号状态已变更，请重试');
     }
     final data = Map<String, dynamic>.from(res);
     final avs = '${data['s'] ?? ''}'.trim();
     if (avs.isNotEmpty) {
       _cookies['AVS'] = avs;
     }
+    if (loginDomain.isNotEmpty) {
+      _sessionDomain = loginDomain;
+      if (_pinnedApiDomains.isEmpty) {
+        _apiDomains = _mergePinnedFirst([loginDomain], _apiDomains);
+        _apiHealth.setPreferredLeader(loginDomain);
+      }
+    }
     final status = UserAccountStatus(
       isLoggedIn: true,
       uid: '${data['uid'] ?? ''}',
-      username: '${data['username'] ?? username}',
+      username: '${data['username'] ?? cleanUser}',
       levelName: '${data['level_name'] ?? ''}',
       level: parseJsonInt(data['level'], 1),
       coin: parseJsonInt(data['coin']),
@@ -1733,22 +1836,34 @@ class DirectJmSource implements ComicDataSource {
       favoritesCount: parseJsonInt(data['album_favorites']),
       favoritesMax: parseJsonInt(data['album_favorites_max']),
     );
+    _username = cleanUser;
+    _password = password;
     _account = status;
-    await _persistSession(status);
+    await _persistSession(
+      status,
+      loginUsername: cleanUser,
+      loginPassword: password,
+    );
     return status;
   }
 
   @override
   Future<void> logout() async {
     await _ensureSessionLoaded();
+    _authGeneration += 1;
     _cookies.clear();
+    _sessionDomain = '';
+    _username = '';
+    _password = '';
     _account = UserAccountStatus.empty;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kUsername);
     await prefs.remove(_kLegacyPassword);
     await prefs.remove(_kAvs);
     await prefs.remove(_kCookies);
+    await prefs.remove(_kSessionDomain);
     await prefs.remove(_kProfile);
+    await _credentialStore.deleteDirectSessionPassword();
   }
 
   @override
@@ -1757,9 +1872,37 @@ class DirectJmSource implements ComicDataSource {
     return _account;
   }
 
-  Future<bool> _trySilentRelogin() async {
-    // 为避免明文持久化账号密码，不再支持无密码静默重登；会话失效时提示重新登录
-    return false;
+  Future<bool> _trySilentRelogin() {
+    final existing = _reloginFuture;
+    if (existing != null) return existing;
+    final future = () async {
+      await _ensureSessionLoaded();
+      final startGen = _authGeneration;
+      final user = _username.trim().isNotEmpty ? _username.trim() : _account.username.trim();
+      var pass = _password;
+      if (pass.isEmpty) {
+        pass = (await _credentialStore.readDirectSessionPassword()) ?? '';
+        if (_authGeneration == startGen) {
+          _password = pass;
+        }
+      }
+      if (user.isEmpty || pass.isEmpty || _authGeneration != startGen) {
+        return false;
+      }
+      try {
+        await login(user, pass);
+        return _authGeneration == startGen;
+      } catch (_) {
+        return false;
+      }
+    }();
+    _reloginFuture = future;
+    future.whenComplete(() {
+      if (identical(_reloginFuture, future)) {
+        _reloginFuture = null;
+      }
+    });
+    return future;
   }
 
   bool _isAuthError(Object error) {
@@ -1789,7 +1932,14 @@ class DirectJmSource implements ComicDataSource {
     } catch (e) {
       if (_isAuthError(e)) {
         if (!relogged && await _trySilentRelogin()) {
-          return await action();
+          try {
+            return await action();
+          } catch (retryErr) {
+            if (_isAuthError(retryErr)) {
+              throw const SessionExpiredException();
+            }
+            rethrow;
+          }
         }
         throw const SessionExpiredException();
       }
