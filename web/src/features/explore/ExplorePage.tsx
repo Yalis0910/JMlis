@@ -15,6 +15,7 @@ import {
   resolveSubCategories,
 } from '../../utils/categories';
 import { useEnrichedBlockedAlbums } from '../../hooks/useBlockedTagEnrichment';
+import { readSwrCache, writeSwrCache } from '../../utils/swrCache';
 import { useComicGrid } from '../../utils/grid';
 import { useI18n } from '../../i18n/useI18n';
 
@@ -57,7 +58,13 @@ export function ExplorePage() {
 
   const categoriesMetaQuery = useQuery({
     queryKey: ['categoriesMeta'],
-    queryFn: api.getCategoriesMeta,
+    queryFn: async () => {
+      const res = await api.getCategoriesMeta();
+      writeSwrCache('categories_meta', res);
+      return res;
+    },
+    initialData: () => readSwrCache<Awaited<ReturnType<typeof api.getCategoriesMeta>>>('categories_meta'),
+    initialDataUpdatedAt: 0,
     staleTime: 30 * 60 * 1000,
   });
 

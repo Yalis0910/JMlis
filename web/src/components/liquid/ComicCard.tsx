@@ -197,7 +197,11 @@ export function ComicCard({
     );
   }
   return (
-    <Link to={`/album/${album.album_id}`} className={`block h-full ${focusRadiusClass} liquid-focus-ring`}>
+    <Link
+      to={`/album/${album.album_id}`}
+      state={{ summary: album }}
+      className={`block h-full ${focusRadiusClass} liquid-focus-ring`}
+    >
       {inner}
     </Link>
   );

@@ -98,6 +98,11 @@ abstract class ComicDataSource {
     CancelToken? cancelToken,
     bool fastDecode = false,
   });
+  /// 拉取原始压缩图片字节与条带混淆数（供 Skia 原生管线零重编码渲染）。
+  Future<({Uint8List bytes, int scrambleNum})> fetchChapterImageRaw(
+    ChapterImageItem item, {
+    CancelToken? cancelToken,
+  });
 
   Future<UserAccountStatus> login(String username, String password);
   Future<void> logout();

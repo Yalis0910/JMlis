@@ -639,6 +639,47 @@ class AppStrings {
   final String readerBookmarksCountUnitTpl;
   final String readerPreloadCount;
   final String readerPreloadSub;
+  final String readerDragLockTitle;
+  final String readerDragLockSub;
+  final String readerSideInsetPortraitTpl;
+  final String readerSideInsetLandscapeTpl;
+  final String commentBlockedBannerTpl;
+  final String commentBlockedReveal;
+  final String commentReplyBlockedTpl;
+  final String commentBlockActionTitle;
+  final String commentBlockReplyActionTitle;
+  final String commentBlockActionMessage;
+  final String commentBlockContentOption;
+  final String commentBlockExtractOption;
+  final String commentBlockUserOptionTpl;
+  final String commentBlockExtractTitle;
+  final String commentBlockExtractHint;
+  final String commentBlockAddConfirm;
+  final String commentBlockedRehide;
+  final String commentBlockedUnblock;
+  final String commentBlockedRevealedTpl;
+  final String commentBlockAddedHint;
+  final String sectionCommentBlock;
+  final String commentBlockPlaceholder;
+  final String commentBlockEmptyTitle;
+  final String commentBlockEmptySub;
+  final String commentBlockClearConfirmTitle;
+  final String commentBlockClearConfirmMsgTpl;
+  final String sectionAppLock;
+  final String appLockTitle;
+  final String appLockSub;
+  final String appLockTimeoutLabel;
+  final String appLockTimeoutImmediate;
+  final String appLockTimeout30s;
+  final String appLockTimeout1m;
+  final String appLockTimeout5m;
+  final String appLockUnavailableMsg;
+  final String appLockPromptReason;
+  final String appLockVerifyEnableReason;
+  final String appLockVerifyDisableReason;
+  final String appLockScreenTitle;
+  final String appLockScreenSubtitle;
+  final String appLockUnlockBtn;
   final String readerLoadFailed;
   final String readerNextChapterBarTpl;
   final String readerNextChapterRtlTpl;
@@ -760,6 +801,19 @@ class AppStrings {
   final String primaryNodeBadge;
   final String nodeUnreachable;
   final String directDomainsNote;
+  final String refreshOfficialDomainsBtn;
+  final String addCustomDomainBtn;
+  final String customDomainInputTitle;
+  final String customDomainInputHint;
+  final String customDomainTag;
+  final String customDomainAdded;
+  final String customDomainRemoved;
+  final String customDomainInvalid;
+  final String mediaCacheSectionTitle;
+  final String mediaCacheStatsTpl;
+  final String mediaCacheEmpty;
+  final String clearMediaCacheBtn;
+  final String clearMediaCacheDone;
   final String sectionBlockedTags;
   final String blockedTagsPlaceholder;
   final String blockedPlaceholderTag;
@@ -1368,6 +1422,47 @@ class AppStrings {
     required this.readerBookmarksCountUnitTpl,
     required this.readerPreloadCount,
     required this.readerPreloadSub,
+    required this.readerDragLockTitle,
+    required this.readerDragLockSub,
+    required this.readerSideInsetPortraitTpl,
+    required this.readerSideInsetLandscapeTpl,
+    required this.commentBlockedBannerTpl,
+    required this.commentBlockedReveal,
+    required this.commentReplyBlockedTpl,
+    required this.commentBlockActionTitle,
+    required this.commentBlockReplyActionTitle,
+    required this.commentBlockActionMessage,
+    required this.commentBlockContentOption,
+    required this.commentBlockExtractOption,
+    required this.commentBlockUserOptionTpl,
+    required this.commentBlockExtractTitle,
+    required this.commentBlockExtractHint,
+    required this.commentBlockAddConfirm,
+    required this.commentBlockedRehide,
+    required this.commentBlockedUnblock,
+    required this.commentBlockedRevealedTpl,
+    required this.commentBlockAddedHint,
+    required this.sectionCommentBlock,
+    required this.commentBlockPlaceholder,
+    required this.commentBlockEmptyTitle,
+    required this.commentBlockEmptySub,
+    required this.commentBlockClearConfirmTitle,
+    required this.commentBlockClearConfirmMsgTpl,
+    required this.sectionAppLock,
+    required this.appLockTitle,
+    required this.appLockSub,
+    required this.appLockTimeoutLabel,
+    required this.appLockTimeoutImmediate,
+    required this.appLockTimeout30s,
+    required this.appLockTimeout1m,
+    required this.appLockTimeout5m,
+    required this.appLockUnavailableMsg,
+    required this.appLockPromptReason,
+    required this.appLockVerifyEnableReason,
+    required this.appLockVerifyDisableReason,
+    required this.appLockScreenTitle,
+    required this.appLockScreenSubtitle,
+    required this.appLockUnlockBtn,
     required this.readerLoadFailed,
     required this.readerNextChapterBarTpl,
     required this.readerNextChapterRtlTpl,
@@ -1487,6 +1582,19 @@ class AppStrings {
     required this.primaryNodeBadge,
     required this.nodeUnreachable,
     required this.directDomainsNote,
+    required this.refreshOfficialDomainsBtn,
+    required this.addCustomDomainBtn,
+    required this.customDomainInputTitle,
+    required this.customDomainInputHint,
+    required this.customDomainTag,
+    required this.customDomainAdded,
+    required this.customDomainRemoved,
+    required this.customDomainInvalid,
+    required this.mediaCacheSectionTitle,
+    required this.mediaCacheStatsTpl,
+    required this.mediaCacheEmpty,
+    required this.clearMediaCacheBtn,
+    required this.clearMediaCacheDone,
     required this.sectionBlockedTags,
     required this.blockedTagsPlaceholder,
     required this.blockedPlaceholderTag,
@@ -2095,6 +2203,47 @@ const AppStrings _zhHans = AppStrings(
   readerBookmarksCountUnitTpl: '{count} 条',
   readerPreloadCount: '预加载张数',
   readerPreloadSub: '阅读时后台提前解密后续页面',
+  readerDragLockTitle: '拖拽区域锁定',
+  readerDragLockSub: '放大后限制在边界内并锁定单轴拖动，避免拖偏画面',
+  readerSideInsetPortraitTpl: '竖屏左右留白 ({pct}%)',
+  readerSideInsetLandscapeTpl: '横屏左右留白 ({pct}%)',
+  commentBlockedBannerTpl: '已屏蔽评论（命中：{keyword}）',
+  commentBlockedReveal: '临时查看',
+  commentReplyBlockedTpl: '已屏蔽 1 条回复（命中：{keyword}），点击查看',
+  commentBlockActionTitle: '屏蔽评论',
+  commentBlockReplyActionTitle: '屏蔽回复',
+  commentBlockActionMessage: '屏蔽后，该内容及其他相同或相似的刷屏广告将自动折叠。',
+  commentBlockContentOption: '屏蔽此内容（含相同刷屏）',
+  commentBlockExtractOption: '提取关键词屏蔽…',
+  commentBlockUserOptionTpl: '屏蔽该用户（{user}）',
+  commentBlockExtractTitle: '编辑屏蔽关键词',
+  commentBlockExtractHint: '可保留广告词、链接或微信号，屏蔽同类刷屏',
+  commentBlockAddConfirm: '添加屏蔽',
+  commentBlockedRehide: '重新折叠',
+  commentBlockedUnblock: '取消屏蔽',
+  commentBlockedRevealedTpl: '已临时展开 · 命中：{keyword}',
+  commentBlockAddedHint: '已屏蔽并折叠相同刷屏',
+  sectionCommentBlock: '评论关键词屏蔽',
+  commentBlockPlaceholder: '输入剧透、广告或不想看到的关键词...',
+  commentBlockEmptyTitle: '暂未设置评论屏蔽词',
+  commentBlockEmptySub: '命中的评论与楼中楼回复将自动折叠；也可在评论区直接点击屏蔽刷屏广告',
+  commentBlockClearConfirmTitle: '清空评论屏蔽词',
+  commentBlockClearConfirmMsgTpl: '确认清空全部 {count} 个评论屏蔽词吗？',
+  sectionAppLock: '隐私与安全锁',
+  appLockTitle: '生物识别 App 锁',
+  appLockSub: '启用后冷启动及从后台返回超时需验证指纹 / 面容或锁屏密码',
+  appLockTimeoutLabel: '后台自动锁定',
+  appLockTimeoutImmediate: '立即',
+  appLockTimeout30s: '30秒',
+  appLockTimeout1m: '1分钟',
+  appLockTimeout5m: '5分钟',
+  appLockUnavailableMsg: '当前设备未启用指纹、面容或锁屏密码，无法开启 App 锁',
+  appLockPromptReason: '验证身份以解锁 JMlis',
+  appLockVerifyEnableReason: '验证身份以开启生物识别 App 锁',
+  appLockVerifyDisableReason: '验证身份以关闭生物识别 App 锁',
+  appLockScreenTitle: 'JMlis 已锁定',
+  appLockScreenSubtitle: '请使用指纹、面容 ID 或设备锁屏密码解锁继续阅读',
+  appLockUnlockBtn: '解锁进入',
   readerLoadFailed: '未能加载章节图片',
   readerNextChapterBarTpl: '继续阅读下一话：{chapter}',
   readerNextChapterRtlTpl: '← 下一话：第 {index} 话',
@@ -2214,6 +2363,19 @@ const AppStrings _zhHans = AppStrings(
   primaryNodeBadge: '当前优先',
   nodeUnreachable: '不可达',
   directDomainsNote: '仅作用于手机直连模式，置顶顺序会保存在本地；若当前优先节点不可用仍会自动回退备选节点。',
+  refreshOfficialDomainsBtn: '刷新官方分流并测速',
+  addCustomDomainBtn: '添加自定义域名',
+  customDomainInputTitle: '添加自定义节点域名',
+  customDomainInputHint: '例如 www.cdnhth.net',
+  customDomainTag: '自定义',
+  customDomainAdded: '自定义域名已添加并参与调度',
+  customDomainRemoved: '已删除自定义域名',
+  customDomainInvalid: '请输入有效的域名（如 www.cdnhth.net）',
+  mediaCacheSectionTitle: '媒体缓存与首屏快照',
+  mediaCacheStatsTpl: '封面 {covers} 张 · 章节页 {pages} 张 · 共 {mb} MB',
+  mediaCacheEmpty: '暂无缓存文件',
+  clearMediaCacheBtn: '清理缓存与快照',
+  clearMediaCacheDone: '已清理媒体缓存与首屏快照（不影响离线下载）',
   sectionBlockedTags: '黑名单',
   blockedTagsPlaceholder: '输入关键词，如 重口、#NTR...',
   blockedPlaceholderTag: '输入标签名，如 重口、NTR...',
@@ -2821,6 +2983,47 @@ const AppStrings _zhHant = AppStrings(
   readerBookmarksCountUnitTpl: '{count} 條',
   readerPreloadCount: '預載張數',
   readerPreloadSub: '閱讀時背景提前解密後續頁面',
+  readerDragLockTitle: '拖曳區域鎖定',
+  readerDragLockSub: '放大後限制在邊界內並鎖定單軸拖動，避免拖偏畫面',
+  readerSideInsetPortraitTpl: '直向左右留白 ({pct}%)',
+  readerSideInsetLandscapeTpl: '橫向左右留白 ({pct}%)',
+  commentBlockedBannerTpl: '已屏蔽評論（命中：{keyword}）',
+  commentBlockedReveal: '暫時查看',
+  commentReplyBlockedTpl: '已屏蔽 1 則回覆（命中：{keyword}），點擊查看',
+  commentBlockActionTitle: '屏蔽評論',
+  commentBlockReplyActionTitle: '屏蔽回覆',
+  commentBlockActionMessage: '屏蔽後，此內容及其他相同或相似的洗版廣告將自動折疊。',
+  commentBlockContentOption: '屏蔽此內容（含相同洗版）',
+  commentBlockExtractOption: '擷取關鍵詞屏蔽…',
+  commentBlockUserOptionTpl: '屏蔽此使用者（{user}）',
+  commentBlockExtractTitle: '編輯屏蔽關鍵詞',
+  commentBlockExtractHint: '可保留廣告詞、連結或聯絡方式，屏蔽同類洗版',
+  commentBlockAddConfirm: '加入屏蔽',
+  commentBlockedRehide: '重新折疊',
+  commentBlockedUnblock: '取消屏蔽',
+  commentBlockedRevealedTpl: '已暫時展開 · 命中：{keyword}',
+  commentBlockAddedHint: '已屏蔽並折疊相同洗版',
+  sectionCommentBlock: '評論關鍵詞屏蔽',
+  commentBlockPlaceholder: '輸入劇透、廣告或不想看到的關鍵詞...',
+  commentBlockEmptyTitle: '暫未設定評論屏蔽詞',
+  commentBlockEmptySub: '命中的評論與樓中樓回覆將自動折疊；也可在評論區直接點擊屏蔽洗版廣告',
+  commentBlockClearConfirmTitle: '清空評論屏蔽詞',
+  commentBlockClearConfirmMsgTpl: '確認清空全部 {count} 個評論屏蔽詞嗎？',
+  sectionAppLock: '隱私與安全鎖',
+  appLockTitle: '生物辨識 App 鎖',
+  appLockSub: '啟用後冷啟動及從背景返回逾時需驗證指紋 / 臉部或鎖屏密碼',
+  appLockTimeoutLabel: '背景自動鎖定',
+  appLockTimeoutImmediate: '立即',
+  appLockTimeout30s: '30秒',
+  appLockTimeout1m: '1分鐘',
+  appLockTimeout5m: '5分鐘',
+  appLockUnavailableMsg: '目前裝置未啟用指紋、臉部或鎖屏密碼，無法開啟 App 鎖',
+  appLockPromptReason: '驗證身分以解鎖 JMlis',
+  appLockVerifyEnableReason: '驗證身分以開啟生物辨識 App 鎖',
+  appLockVerifyDisableReason: '驗證身分以關閉生物辨識 App 鎖',
+  appLockScreenTitle: 'JMlis 已鎖定',
+  appLockScreenSubtitle: '請使用指紋、Face ID 或裝置鎖屏密碼解鎖繼續閱讀',
+  appLockUnlockBtn: '解鎖進入',
   readerLoadFailed: '未能載入章節圖片',
   readerNextChapterBarTpl: '繼續閱讀下一話：{chapter}',
   readerNextChapterRtlTpl: '← 下一話：第 {index} 話',
@@ -2940,6 +3143,19 @@ const AppStrings _zhHant = AppStrings(
   primaryNodeBadge: '目前優先',
   nodeUnreachable: '不可達',
   directDomainsNote: '僅作用於手機直連模式，置頂順序會儲存在本機；若目前優先節點不可用仍會自動回退備選節點。',
+  refreshOfficialDomainsBtn: '重新整理官方分流並測速',
+  addCustomDomainBtn: '新增自訂網域',
+  customDomainInputTitle: '新增自訂節點網域',
+  customDomainInputHint: '例如 www.cdnhth.net',
+  customDomainTag: '自訂',
+  customDomainAdded: '自訂網域已新增並參與調度',
+  customDomainRemoved: '已刪除自訂網域',
+  customDomainInvalid: '請輸入有效的網域（如 www.cdnhth.net）',
+  mediaCacheSectionTitle: '媒體快取與首屏快照',
+  mediaCacheStatsTpl: '封面 {covers} 張 · 章節頁 {pages} 張 · 共 {mb} MB',
+  mediaCacheEmpty: '暫無快取檔案',
+  clearMediaCacheBtn: '清理快取與快照',
+  clearMediaCacheDone: '已清理媒體快取與首屏快照（不影響離線下載）',
   sectionBlockedTags: '黑名單',
   blockedTagsPlaceholder: '輸入關鍵詞，如 重口、#NTR...',
   blockedPlaceholderTag: '輸入標籤名，如 重口、NTR...',
@@ -3547,6 +3763,47 @@ const AppStrings _en = AppStrings(
   readerBookmarksCountUnitTpl: '{count}',
   readerPreloadCount: 'Preload Pages',
   readerPreloadSub: 'Decrypt upcoming pages in background',
+  readerDragLockTitle: 'Drag Region Lock',
+  readerDragLockSub: 'Keep zoomed images inside bounds and lock pan axis while dragging',
+  readerSideInsetPortraitTpl: 'Portrait Side Inset ({pct}%)',
+  readerSideInsetLandscapeTpl: 'Landscape Side Inset ({pct}%)',
+  commentBlockedBannerTpl: 'Comment hidden (matched: {keyword})',
+  commentBlockedReveal: 'Reveal',
+  commentReplyBlockedTpl: '1 reply hidden (matched: {keyword}), tap to view',
+  commentBlockActionTitle: 'Block Comment',
+  commentBlockReplyActionTitle: 'Block Reply',
+  commentBlockActionMessage: 'This comment and identical or similar spam will be collapsed automatically.',
+  commentBlockContentOption: 'Block content & duplicate spam',
+  commentBlockExtractOption: 'Edit keyword to block…',
+  commentBlockUserOptionTpl: 'Block user ({user})',
+  commentBlockExtractTitle: 'Edit Filter Keyword',
+  commentBlockExtractHint: 'Keep the spam phrase, URL, or handle to block similar spam',
+  commentBlockAddConfirm: 'Add Block',
+  commentBlockedRehide: 'Collapse',
+  commentBlockedUnblock: 'Unblock',
+  commentBlockedRevealedTpl: 'Temporarily shown · Matched: {keyword}',
+  commentBlockAddedHint: 'Blocked content and matching spam',
+  sectionCommentBlock: 'Comment Keyword Filter',
+  commentBlockPlaceholder: 'Add spoiler, spam, or unwanted keywords...',
+  commentBlockEmptyTitle: 'No comment filter keywords',
+  commentBlockEmptySub: 'Matching comments and replies are collapsed; you can also block spam directly in comment sections',
+  commentBlockClearConfirmTitle: 'Clear Comment Keywords',
+  commentBlockClearConfirmMsgTpl: 'Remove all {count} comment filter keywords?',
+  sectionAppLock: 'Privacy & App Lock',
+  appLockTitle: 'Biometric App Lock',
+  appLockSub: 'Require biometrics or device passcode on launch and after background timeout',
+  appLockTimeoutLabel: 'Auto-Lock Delay',
+  appLockTimeoutImmediate: 'Now',
+  appLockTimeout30s: '30s',
+  appLockTimeout1m: '1 min',
+  appLockTimeout5m: '5 min',
+  appLockUnavailableMsg: 'No biometrics or device screen lock is configured on this device',
+  appLockPromptReason: 'Authenticate to unlock JMlis',
+  appLockVerifyEnableReason: 'Authenticate to enable biometric App Lock',
+  appLockVerifyDisableReason: 'Authenticate to disable biometric App Lock',
+  appLockScreenTitle: 'JMlis is Locked',
+  appLockScreenSubtitle: 'Verify with biometrics or your device passcode to continue',
+  appLockUnlockBtn: 'Unlock',
   readerLoadFailed: 'Failed to load chapter images',
   readerNextChapterBarTpl: 'Next Chapter: {chapter}',
   readerNextChapterRtlTpl: '← Next: Ch. {index}',
@@ -3666,6 +3923,19 @@ const AppStrings _en = AppStrings(
   primaryNodeBadge: 'Primary',
   nodeUnreachable: 'Unreachable',
   directDomainsNote: 'Applies to Mobile Direct mode and persists locally; automatic fallback to backup hosts remains active if primary fails.',
+  refreshOfficialDomainsBtn: 'Refresh Official Hosts & Probe',
+  addCustomDomainBtn: 'Add Custom Host',
+  customDomainInputTitle: 'Add Custom Domain',
+  customDomainInputHint: 'e.g. www.cdnhth.net',
+  customDomainTag: 'Custom',
+  customDomainAdded: 'Custom domain added to rotation',
+  customDomainRemoved: 'Custom domain removed',
+  customDomainInvalid: 'Please enter a valid hostname (e.g. www.cdnhth.net)',
+  mediaCacheSectionTitle: 'MEDIA CACHE & SNAPSHOTS',
+  mediaCacheStatsTpl: 'Covers {covers} · Pages {pages} · Total {mb} MB',
+  mediaCacheEmpty: 'No cached media yet',
+  clearMediaCacheBtn: 'Clear Cache & Snapshots',
+  clearMediaCacheDone: 'Media cache & snapshots cleared (offline downloads preserved)',
   sectionBlockedTags: 'BLACKLIST',
   blockedTagsPlaceholder: 'Keyword, e.g. #NTR...',
   blockedPlaceholderTag: 'Tag name, e.g. NTR...',

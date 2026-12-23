@@ -138,6 +138,10 @@ export function ReaderPage() {
     setReaderBrightness,
     pageGap,
     setPageGap,
+    readerDragLock,
+    setReaderDragLock,
+    readerSideInset,
+    setReaderSideInset,
     readerBg,
     setReaderBg,
     autoScrollSpeed,
@@ -163,7 +167,14 @@ export function ReaderPage() {
   const [bookmarkNote, setBookmarkNote] = useState('');
   const [jumpInput, setJumpInput] = useState(String(startPage + 1));
   const [thumbsVisibleCount, setThumbsVisibleCount] = useState(36);
-  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+    lockedAxis: 'x' | 'y' | null;
+  } | null>(null);
   const touchSwipeRef = useRef<{ x: number; y: number; ts: number } | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const prevModeRef = useRef<ReaderMode>(readerMode);
@@ -998,19 +1009,31 @@ export function ReaderPage() {
               origX: panOffset.x,
               origY: panOffset.y,
               moved: false,
+              lockedAxis: null,
             };
           }
         }}
         onPointerMove={(e) => {
           if (!panDragRef.current || readerMode === 'vertical' || zoomScale <= 1) return;
-          const dx = e.clientX - panDragRef.current.startX;
-          const dy = e.clientY - panDragRef.current.startY;
+          let dx = e.clientX - panDragRef.current.startX;
+          let dy = e.clientY - panDragRef.current.startY;
           if (Math.hypot(dx, dy) > 4) {
             panDragRef.current.moved = true;
           }
+          if (readerDragLock) {
+            if (!panDragRef.current.lockedAxis && Math.hypot(dx, dy) > 8) {
+              panDragRef.current.lockedAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+            }
+            if (panDragRef.current.lockedAxis === 'x') {
+              dy = 0;
+            } else if (panDragRef.current.lockedAxis === 'y') {
+              dx = 0;
+            }
+          }
           const stage = stageRef.current;
-          const maxX = stage ? (stage.clientWidth * (zoomScale - 1)) / 2 + 40 : 480;
-          const maxY = stage ? (stage.clientHeight * (zoomScale - 1)) / 2 + 40 : 480;
+          const overshoot = readerDragLock ? 0 : 40;
+          const maxX = stage ? (stage.clientWidth * (zoomScale - 1)) / 2 + overshoot : 480;
+          const maxY = stage ? (stage.clientHeight * (zoomScale - 1)) / 2 + overshoot : 480;
           const nextX = Math.max(-maxX, Math.min(maxX, panDragRef.current.origX + dx));
           const nextY = Math.max(-maxY, Math.min(maxY, panDragRef.current.origY + dy));
           setPanOffset({ x: nextX, y: nextY });
@@ -1076,6 +1099,8 @@ export function ReaderPage() {
               maxWidth: fitWidth ? `${Math.round(920 * zoomScale)}px` : 'none',
               width: zoomScale > 1 ? `${Math.round(zoomScale * 100)}%` : undefined,
               gap: `${pageGap}px`,
+              paddingLeft: readerSideInset > 0 ? `${readerSideInset}%` : undefined,
+              paddingRight: readerSideInset > 0 ? `${readerSideInset}%` : undefined,
             }}
           >
             {pages.map((p) => (
@@ -1124,6 +1149,8 @@ export function ReaderPage() {
             className="h-full w-full flex items-center justify-center gap-1 px-2 py-16 transition-transform duration-150"
             style={{
               transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
+              paddingLeft: readerSideInset > 0 ? `${readerSideInset}%` : undefined,
+              paddingRight: readerSideInset > 0 ? `${readerSideInset}%` : undefined,
             }}
           >
             {doubleSpreadPages.map((pg, idx) => (
@@ -1147,6 +1174,8 @@ export function ReaderPage() {
             className={`${fitWidth ? 'min-h-full w-full py-16' : 'h-full w-full flex items-center justify-center px-2 py-16'} transition-transform duration-150`}
             style={{
               transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
+              paddingLeft: readerSideInset > 0 ? `${readerSideInset}%` : undefined,
+              paddingRight: readerSideInset > 0 ? `${readerSideInset}%` : undefined,
             }}
           >
             <ComicImage
@@ -1405,6 +1434,25 @@ export function ReaderPage() {
                 <span className="text-[13px]" style={{ color: 'var(--liquid-accent)' }}>
                   {t('reader.itemsCount', { count: bookmarksQuery.data?.length || 0 })}
                 </span>
+              }
+            />
+            <InsetRow
+              label={t('reader.dragLock')}
+              sublabel={t('reader.dragLockDesc')}
+              right={<LiquidSwitch checked={readerDragLock} onChange={setReaderDragLock} />}
+            />
+            <InsetRow
+              label={t('reader.sideInset', { val: readerSideInset })}
+              right={
+                <input
+                  type="range"
+                  min={0}
+                  max={30}
+                  step={2}
+                  value={readerSideInset}
+                  onChange={(e) => setReaderSideInset(Number(e.target.value))}
+                  className="w-28 accent-[#557B79]"
+                />
               }
             />
             <InsetRow

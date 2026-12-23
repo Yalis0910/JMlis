@@ -7,7 +7,7 @@ import anyio
 T = TypeVar("T")
 
 # 隔离同步的网络请求（curl-cffi）和图像处理（Pillow），防止阻塞 FastAPI asyncio 事件循环
-_io_limiter = anyio.CapacityLimiter(16)
+_io_limiter = anyio.CapacityLimiter(24)
 _cpu_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="jm-img-cpu")
 
 

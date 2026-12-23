@@ -395,6 +395,16 @@ class LanServerSource implements ComicDataSource {
     return Uint8List.fromList(resp.data ?? const []);
   }
 
+  @override
+  Future<({Uint8List bytes, int scrambleNum})> fetchChapterImageRaw(
+    ChapterImageItem item, {
+    CancelToken? cancelToken,
+  }) async {
+    final bytes = await fetchChapterImageBytes(item, cancelToken: cancelToken);
+    // 局域网服务端已提前反混淆完成，直接零混淆透传
+    return (bytes: bytes, scrambleNum: 0);
+  }
+
   Future<List<HistoryRecord>> mergeHistory(List<HistoryRecord> localItems) async {
     final resp = await _dio.post(
       '/api/v2/sync/history/merge',

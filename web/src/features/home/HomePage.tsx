@@ -10,6 +10,7 @@ import { CoverImage } from '../../components/liquid/CoverImage';
 import { LiquidGlass } from '../../components/liquid/LiquidGlass';
 import { SkeletonCardGrid } from '../../components/liquid/LiquidControls';
 import { extractHotTags } from '../../utils/categories';
+import { readSwrCache, writeSwrCache } from '../../utils/swrCache';
 import { buildCanonicalVariants, filterBlockedAlbums } from '../../utils/filter';
 import { applyCachedTagsToAlbums, useAlbumTagEnrichment } from '../../hooks/useBlockedTagEnrichment';
 import { lookupComicById } from '../../utils/albumJump';
@@ -140,25 +141,49 @@ export function HomePage() {
 
   const { data: promote, isLoading: promoteLoading, error: promoteError, refetch } = useQuery({
     queryKey: ['promote', 1],
-    queryFn: () => api.getPromote(1),
+    queryFn: async () => {
+      const res = await api.getPromote(1);
+      writeSwrCache('promote_1', res);
+      return res;
+    },
+    initialData: () => readSwrCache<Awaited<ReturnType<typeof api.getPromote>>>('promote_1'),
+    initialDataUpdatedAt: 0,
     staleTime: 5 * 60 * 1000,
   });
 
   const { data: latest } = useQuery({
     queryKey: ['latest', 1],
-    queryFn: () => api.getLatest(1),
+    queryFn: async () => {
+      const res = await api.getLatest(1);
+      writeSwrCache('latest_1', res);
+      return res;
+    },
+    initialData: () => readSwrCache<Awaited<ReturnType<typeof api.getLatest>>>('latest_1'),
+    initialDataUpdatedAt: 0,
     staleTime: 5 * 60 * 1000,
   });
 
   const { data: categoriesMeta } = useQuery({
     queryKey: ['categoriesMeta'],
-    queryFn: api.getCategoriesMeta,
+    queryFn: async () => {
+      const res = await api.getCategoriesMeta();
+      writeSwrCache('categories_meta', res);
+      return res;
+    },
+    initialData: () => readSwrCache<Awaited<ReturnType<typeof api.getCategoriesMeta>>>('categories_meta'),
+    initialDataUpdatedAt: 0,
     staleTime: 30 * 60 * 1000,
   });
 
   const { data: hotTagsData } = useQuery({
     queryKey: ['hotTags'],
-    queryFn: api.getHotTags,
+    queryFn: async () => {
+      const res = await api.getHotTags();
+      writeSwrCache('hot_tags', res);
+      return res;
+    },
+    initialData: () => readSwrCache<Awaited<ReturnType<typeof api.getHotTags>>>('hot_tags'),
+    initialDataUpdatedAt: 0,
     staleTime: 10 * 60 * 1000,
   });
 

@@ -285,3 +285,149 @@ def test_fetch_asset_uncached_sync_cdn_fallback(monkeypatch):
     assert len(seen_urls) == 2
     assert "bad-novel-cdn.example" in seen_urls[0]
     assert "good-novel-cdn.example" in seen_urls[1]
+
+
+def test_dns_validation_cache_hits_public_and_never_caches_private(monkeypatch):
+    import socket
+    import pytest
+    from app.services import image_proxy
+
+    image_proxy.clear_dns_validation_cache()
+    calls = {"count": 0}
+
+    def fake_getaddrinfo(host, _port):
+        calls["count"] += 1
+        if host == "private.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.5", 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+    url = "https://pub-cache-test.example/media/albums/1_3x4.jpg"
+    assert image_proxy._validate_remote_http_url(url) == url
+    assert image_proxy._validate_remote_http_url(url) == url
+    assert calls["count"] == 1
+
+    # 私网域名每次都必须拒绝，且绝不进入缓存
+    priv_url = "https://private.example/secret.jpg"
+    with pytest.raises(ValueError):
+        image_proxy._validate_remote_http_url(priv_url)
+    with pytest.raises(ValueError):
+        image_proxy._validate_remote_http_url(priv_url)
+    assert calls["count"] == 3
+
+    image_proxy.clear_dns_validation_cache()
+
+
+def test_photo_detail_reuses_cached_scramble_id(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.jm_adapter import JMProtocolAdapter
+
+    adapter = JMProtocolAdapter()
+    adapter.reset_clients()
+    seen_fetch_flags = []
+
+    class FakeImage:
+        def __init__(self, idx: int):
+            self.index = idx
+            self.filename = f"0000{idx}.webp"
+            self.download_url = f"https://cdn.example/media/photos/100/0000{idx}.webp"
+
+    class FakePhoto:
+        def __init__(self, pid: str, sid):
+            self.photo_id = pid
+            self.album_id = "100"
+            self.name = f"Chapter {pid}"
+            self.sort = 1
+            self.scramble_id = sid
+            self._imgs = [FakeImage(1)]
+
+        def __len__(self):
+            return len(self._imgs)
+
+        def getindex(self, i):
+            return self._imgs[i]
+
+    def fake_fetch(photo_id, client=None, fetch_album=False, fetch_scramble_id=True):
+        seen_fetch_flags.append((str(photo_id), bool(fetch_scramble_id)))
+        return FakePhoto(str(photo_id), "220980" if fetch_scramble_id else None)
+
+    monkeypatch.setattr(adapter, "get_client", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(adapter, "fetch_nonempty_photo_detail", fake_fetch)
+
+    first = adapter.get_photo_detail("101")
+    second = adapter.get_photo_detail("102")
+    assert first["scramble_id"] == "220980"
+    assert second["scramble_id"] == "220980"
+    assert seen_fetch_flags == [("101", True), ("102", False)]
+    assert "scramble_id=220980" in second["images"][0]["proxy_url"]
+
+    adapter.reset_clients()
+    third = adapter.get_photo_detail("103")
+    assert third["scramble_id"] == "220980"
+    assert seen_fetch_flags[-1] == ("103", True)
+
+
+def test_probe_domains_image_head_fallback_and_html_rejection(monkeypatch):
+    from curl_cffi import requests as curl_requests
+    from app.services.jm_adapter import JMProtocolAdapter
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, content_type: str = "image/jpeg", content: bytes = b"", text: str = ""):
+            self.status_code = status_code
+            self.headers = {"content-type": content_type}
+            self.content = content
+            self.text = text
+
+    def fake_head(url, proxies=None, headers=None, impersonate=None, timeout=None):
+        calls.append(("HEAD", url, headers, timeout))
+        if "head-ok.example" in url:
+            return FakeResp(200, "image/jpeg", b"")
+        if "head-405.example" in url:
+            return FakeResp(405, "text/plain", b"")
+        if "head-html.example" in url:
+            return FakeResp(200, "text/html; charset=utf-8", b"<html>blocked</html>")
+        return FakeResp(503, "text/plain", b"")
+
+    def fake_get(url, proxies=None, headers=None, impersonate=None, timeout=None):
+        calls.append(("GET", url, headers, timeout))
+        if "head-405.example" in url:
+            return FakeResp(206, "image/jpeg", b"\xff\xd8\xff")
+        return FakeResp(200, "application/json", b"{}", "{}")
+
+    adapter = JMProtocolAdapter()
+    monkeypatch.setattr(
+        adapter,
+        "test_domains",
+        lambda: {
+            "api_domains": ["api.example"],
+            "html_domains": [],
+            "image_domains": ["head-ok.example", "head-405.example", "head-html.example"],
+        },
+    )
+    monkeypatch.setattr(curl_requests, "head", fake_head)
+    monkeypatch.setattr(curl_requests, "get", fake_get)
+
+    grouped = adapter.probe_domains()
+    by_dom = {item["domain"]: item for item in grouped["image"]}
+
+    assert by_dom["head-ok.example"]["reachable"] is True
+    assert by_dom["head-ok.example"]["status_code"] == 200
+
+    assert by_dom["head-405.example"]["reachable"] is True
+    assert by_dom["head-405.example"]["status_code"] == 206
+
+    assert by_dom["head-html.example"]["reachable"] is False
+    assert by_dom["head-html.example"]["error"] == "Blocked HTML"
+
+    fallback_get = [c for c in calls if c[0] == "GET" and "head-405.example" in c[1]]
+    assert len(fallback_get) == 1
+    assert fallback_get[0][2]["Range"] == "bytes=0-1023"
+    assert fallback_get[0][3] == 8
+
+    api_get = [c for c in calls if c[0] == "GET" and "api.example" in c[1]]
+    assert len(api_get) == 1
+    assert api_get[0][3] == 7
+

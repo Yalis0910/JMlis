@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/storage/swr_snapshot_store.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -39,12 +40,70 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  String _swrScope() {
+    final s = ref.read(hybridControllerProvider);
+    final uid = s.account.isLoggedIn
+        ? (s.account.uid.isNotEmpty ? s.account.uid : s.account.username)
+        : '';
+    return SwrSnapshotStore.scopeKey(s.activeMode.name, uid);
+  }
+
+  Future<void> _hydrateHomeSnapshot() async {
     try {
+      final scope = _swrScope();
+      final snap = await SwrSnapshotStore.instance.readJson(scope, SwrSnapshotStore.slotHome);
+      if (snap == null || !mounted || _sections.isNotEmpty) return;
+      final ctrl = ref.read(hybridControllerProvider.notifier);
+      final isLan = ref.read(hybridControllerProvider).activeMode == ActiveMode.lanServer;
+      final String Function(String)? resolveCover = isLan ? (u) => ctrl.lanSource.resolveMediaUrl(u) : null;
+      final token = ctrl.currentState.settings.panelToken;
+      final Map<String, String> headers = isLan && token.isNotEmpty
+          ? {'X-Panel-Token': token}
+          : const <String, String>{};
+      final sections = ((snap['sections'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => SwrSnapshotStore.promoteSectionFromJson(
+                Map<String, dynamic>.from(e),
+                resolveCoverUrl: resolveCover,
+                coverHeaders: headers,
+              ))
+          .toList();
+      final latest = ((snap['latest'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => SwrSnapshotStore.comicSummaryFromJson(
+                Map<String, dynamic>.from(e),
+                resolveCoverUrl: resolveCover,
+                coverHeaders: headers,
+              ))
+          .toList();
+      final hotTags = ((snap['hot_tags'] as List?) ?? const []).map((e) => '$e').where((e) => e.isNotEmpty).toList();
+      if ((sections.isNotEmpty || latest.isNotEmpty) && mounted) {
+        setState(() {
+          _sections = sections;
+          _latestAlbums = latest;
+          if (hotTags.isNotEmpty) _hotTags = hotTags;
+          _loading = false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _load() async {
+    final hadCachedContent = _sections.isNotEmpty || _latestAlbums.isNotEmpty;
+    if (!hadCachedContent) {
+      await _hydrateHomeSnapshot();
+    }
+    final hasVisible = _sections.isNotEmpty || _latestAlbums.isNotEmpty;
+    if (!hasVisible && mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    } else if (mounted) {
+      setState(() => _error = null);
+    }
+    try {
+      final scope = _swrScope();
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       final promoteFuture = src.getPromoteSections();
       final latestFuture = src.getLatest().catchError((_) => const <ComicSummary>[]);
@@ -52,22 +111,48 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final hotTagsFuture = src.getHotTags().catchError((_) => const <String>[]);
       final results = await Future.wait([promoteFuture, latestFuture, metaFuture, hotTagsFuture]);
       if (mounted) {
+        final sections = results[0] as List<PromoteSection>;
+        final latest = results[1] as List<ComicSummary>;
         final meta = results[2] as CategoryMetaResult;
         final hotTags = results[3] as List<String>;
+        final resolvedHotTags = hotTags.isNotEmpty ? hotTags : meta.hotTags;
         setState(() {
-          _sections = results[0] as List<PromoteSection>;
-          _latestAlbums = results[1] as List<ComicSummary>;
-          _hotTags = hotTags.isNotEmpty ? hotTags : meta.hotTags;
+          _sections = sections;
+          _latestAlbums = latest;
+          _hotTags = resolvedHotTags;
           _loading = false;
         });
+        if (sections.isNotEmpty || latest.isNotEmpty) {
+          unawaited(SwrSnapshotStore.instance.writeJson(
+            scope,
+            SwrSnapshotStore.slotHome,
+            {
+              'sections': sections.map(SwrSnapshotStore.promoteSectionToJson).toList(),
+              'latest': latest.map(SwrSnapshotStore.comicSummaryToJson).toList(),
+              'hot_tags': resolvedHotTags,
+            },
+          ));
+        }
+        if (meta.categories.isNotEmpty) {
+          unawaited(SwrSnapshotStore.instance.writeJson(
+            scope,
+            SwrSnapshotStore.slotCategories,
+            SwrSnapshotStore.categoryMetaToJson(meta),
+          ));
+        }
         _triggerTagEnrichment();
       }
     } catch (e) {
       if (mounted) {
-        setState(() {
-          _error = '$e';
-          _loading = false;
-        });
+        // 本地已有快照时不清空页面，避免弱网/断网白屏报错
+        if (_sections.isEmpty && _latestAlbums.isEmpty) {
+          setState(() {
+            _error = '$e';
+            _loading = false;
+          });
+        } else {
+          setState(() => _loading = false);
+        }
       }
     }
   }
@@ -697,7 +782,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             width: 138,
                             child: ModernComicCard(
                               album: album,
-                              onTap: () => openAlbumDetailScreen(context, album.albumId),
+                              onTap: () => openAlbumDetailScreen(
+                                context,
+                                album.albumId,
+                                initialSummary: album,
+                              ),
                             ),
                           );
                         },
@@ -757,7 +846,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       width: 138,
                       child: ModernComicCard(
                         album: album,
-                        onTap: () => openAlbumDetailScreen(context, album.albumId),
+                        onTap: () => openAlbumDetailScreen(
+                          context,
+                          album.albumId,
+                          initialSummary: album,
+                        ),
                       ),
                     );
                   },

@@ -21,7 +21,11 @@ import {
 import { api, getPanelToken, setPanelToken } from '../../api/client';
 import { useAppStore, type CoverPrivacyMode, type GridDensity, type ReaderMode, type ThemeMode } from '../../stores/useAppStore';
 import { pushBlockedTags, pushLocalFavoriteTags } from '../../utils/tagSync';
-import { formatScopedBlockRule, type BlockRuleScope } from '../../utils/filter';
+import {
+  formatCommentBlockRuleLabel,
+  formatScopedBlockRule,
+  type BlockRuleScope,
+} from '../../utils/filter';
 import { ConfirmSheet, InsetGroup, InsetRow, LiquidSwitch, SegmentedControl } from '../../components/liquid/LiquidControls';
 import { useI18n } from '../../i18n/useI18n';
 import type { AppLanguage, RemoteConversionMode } from '../../utils/opencc';
@@ -100,6 +104,10 @@ export function SettingsPage() {
     removeBlockedTag,
     clearBlockedTags,
     setBlockedTags,
+    commentBlockedKeywords,
+    addCommentBlockedKeyword,
+    removeCommentBlockedKeyword,
+    clearCommentBlockedKeywords,
     enrichBlockedTags,
     setEnrichBlockedTags,
     quickTags,
@@ -136,6 +144,7 @@ export function SettingsPage() {
   const [blockInput, setBlockInput] = useState('');
   const [blockScope, setBlockScope] = useState<BlockRuleScope>('all');
   const [blockExact, setBlockExact] = useState(false);
+  const [commentBlockInput, setCommentBlockInput] = useState('');
   const [localTagInput, setLocalTagInput] = useState('');
   const [qrSvg, setQrSvg] = useState('');
   const [showQr, setShowQr] = useState(false);
@@ -1219,6 +1228,85 @@ export function SettingsPage() {
                     />
                   }
                 />
+              </InsetGroup>
+
+              <InsetGroup
+                title={t('settings.groupCommentBlock')}
+                footer={t('settings.groupCommentBlockFooter')}
+              >
+                <div className="px-5 py-3.5 space-y-3">
+                  <div className="flex items-center justify-end">
+                    {commentBlockedKeywords.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearCommentBlockedKeywords}
+                        className="text-[11.5px] font-medium cursor-pointer opacity-75 hover:opacity-100"
+                        style={{ color: 'var(--liquid-danger)' }}
+                      >
+                        {t('settings.blockedClearAll')}
+                      </button>
+                    )}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = commentBlockInput.trim();
+                      if (clean) {
+                        addCommentBlockedKeyword(clean);
+                        setCommentBlockInput('');
+                      }
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={commentBlockInput}
+                      onChange={(e) => setCommentBlockInput(e.target.value)}
+                      placeholder={t('settings.commentBlockPlaceholder')}
+                      className="flex-1 min-h-[40px] rounded-full px-4 py-1.5 text-[14px] outline-none liquid-focus-ring"
+                      style={{ backgroundColor: 'var(--liquid-fill-soft)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!commentBlockInput.trim()}
+                      className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-40 liquid-tactile"
+                      style={{ backgroundColor: 'var(--liquid-scene)' }}
+                    >
+                      <Plus className="w-4 h-4" /> {t('common.add')}
+                    </button>
+                  </form>
+                  {commentBlockedKeywords.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {commentBlockedKeywords.map((kw) => (
+                        <span
+                          key={kw}
+                          title={kw}
+                          className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 rounded-full text-[12.5px] font-medium max-w-full"
+                          style={{
+                            backgroundColor: 'var(--liquid-fill-soft)',
+                            border: '1px solid var(--liquid-separator)',
+                          }}
+                        >
+                          <EyeOff className="w-3 h-3 opacity-60 shrink-0" />
+                          <span className="truncate max-w-[240px]">
+                            {formatCommentBlockRuleLabel(kw, 32)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeCommentBlockedKeyword(kw)}
+                            className="opacity-65 hover:opacity-100 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[12.5px]" style={{ color: 'var(--liquid-muted)' }}>
+                      {t('settings.commentBlockEmpty')}
+                    </div>
+                  )}
+                </div>
               </InsetGroup>
 
               <InsetGroup

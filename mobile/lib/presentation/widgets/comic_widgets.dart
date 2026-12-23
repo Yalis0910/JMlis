@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/storage/media_disk_cache.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -17,10 +20,15 @@ Future<void> openAlbumDetailScreen(
   BuildContext context,
   String albumId, {
   ComicDetail? initialDetail,
+  ComicSummary? initialSummary,
 }) {
   return Navigator.of(context, rootNavigator: true).push(
     CupertinoPageRoute(
-      builder: (_) => AlbumDetailScreen(albumId: albumId, initialDetail: initialDetail),
+      builder: (_) => AlbumDetailScreen(
+        albumId: albumId,
+        initialDetail: initialDetail,
+        initialSummary: initialSummary,
+      ),
     ),
   );
 }
@@ -92,17 +100,102 @@ class ModernCoverImage extends ConsumerStatefulWidget {
 }
 
 class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
-  int _urlIndex = 0;
+  File? _cachedFile;
+  bool _fetching = false;
+  bool _fetchFailed = false;
+  bool _localFileFailed = false;
+  int _diskDecodeRetryCount = 0;
+  int _fetchSeq = 0;
   bool _tempReveal = false;
   CoverPrivacyMode? _lastPrivacy;
+
+  String get _cacheKey {
+    final urls = _candidates;
+    if (urls.isEmpty) return '';
+    // 保留非 token 查询参数（如 /api/v2/media/asset?url=...），避免不同小说封面或创作者头像碰撞
+    final uri = Uri.tryParse(urls.first);
+    if (uri != null && uri.path.isNotEmpty) {
+      final filtered = Map<String, String>.from(uri.queryParameters)..remove('token');
+      if (filtered.isEmpty) return 'cover|${uri.path}';
+      final keys = filtered.keys.toList()..sort();
+      final queryPart = keys.map((k) => '$k=${filtered[k]}').join('&');
+      return 'cover|${uri.path}?$queryPart';
+    }
+    return 'cover|${urls.first}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncDiskCover();
+  }
 
   @override
   void didUpdateWidget(covariant ModernCoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.coverUrl != widget.coverUrl || oldWidget.localPath != widget.localPath) {
-      _urlIndex = 0;
+    if (oldWidget.coverUrl != widget.coverUrl ||
+        oldWidget.localPath != widget.localPath ||
+        !listEquals(oldWidget.fallbacks, widget.fallbacks) ||
+        !mapEquals(oldWidget.headers, widget.headers)) {
+      _fetchSeq++;
+      _fetching = false;
       _tempReveal = false;
+      _fetchFailed = false;
+      _localFileFailed = false;
+      _diskDecodeRetryCount = 0;
+      _cachedFile = null;
+      _syncDiskCover();
     }
+  }
+
+  void _syncDiskCover({bool ignoreLocal = false}) {
+    if (ref.read(hybridControllerProvider).settings.coverPrivacyMode == CoverPrivacyMode.hide) {
+      return;
+    }
+    if (!ignoreLocal && !_localFileFailed) {
+      final localFilePath = widget.localPath != null && widget.localPath!.isNotEmpty
+          ? widget.localPath!
+          : (widget.coverUrl.startsWith('file://') ? widget.coverUrl.substring(7) : null);
+      if (localFilePath != null && File(localFilePath).existsSync()) {
+        return;
+      }
+    }
+    final key = _cacheKey;
+    final urls = _candidates;
+    if (key.isEmpty || urls.isEmpty) return;
+
+    final syncHit = MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketCovers, key);
+    if (syncHit != null) {
+      _cachedFile = syncHit;
+      return;
+    }
+
+    if (_fetching) return;
+    final seq = ++_fetchSeq;
+    _fetching = true;
+    unawaited(
+      MediaDiskCache.instance
+          .fetchAndCache(
+        bucketName: MediaDiskCache.bucketCovers,
+        key: key,
+        urls: urls,
+        headers: widget.headers,
+      )
+          .then((file) {
+        if (!mounted || seq != _fetchSeq) return;
+        setState(() {
+          _fetching = false;
+          _cachedFile = file;
+          _fetchFailed = file == null;
+        });
+      }).catchError((_) {
+        if (!mounted || seq != _fetchSeq) return;
+        setState(() {
+          _fetching = false;
+          _fetchFailed = true;
+        });
+      }),
+    );
   }
 
   static bool _isHttpUrl(String u) => u.startsWith('http://') || u.startsWith('https://');
@@ -116,6 +209,11 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
     final privacy = ref.watch(hybridControllerProvider.select((s) => s.settings.coverPrivacyMode));
+    if (_lastPrivacy == CoverPrivacyMode.hide && privacy != CoverPrivacyMode.hide) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncDiskCover();
+      });
+    }
     if (_lastPrivacy != null && _lastPrivacy != privacy && _tempReveal) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() => _tempReveal = false);
@@ -144,13 +242,17 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
         ? widget.localPath!
         : (widget.coverUrl.startsWith('file://') ? widget.coverUrl.substring(7) : null);
     final hasLocalFile = localFilePath != null && File(localFilePath).existsSync();
+    final useLocalFile = hasLocalFile && !_localFileFailed;
     final urls = _candidates;
-    final hasImage = hasLocalFile || _urlIndex < urls.length;
+    final hasImage = useLocalFile || urls.isNotEmpty;
     final isBlurred = privacy == CoverPrivacyMode.blur && !_tempReveal && hasImage;
     final showPreviewToggle = widget.allowPreview &&
         (widget.width == null || widget.width! >= 72) &&
         privacy == CoverPrivacyMode.blur &&
         hasImage;
+    final resolvedCacheWidth = (widget.width != null && widget.width!.isFinite)
+        ? (widget.width! * 2.5).round().clamp(160, 600)
+        : 480;
 
     Widget fallbackBox(BuildContext ctx) => Container(
           width: widget.width,
@@ -164,34 +266,62 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
           ),
         );
 
-    Widget buildNetworkChild() => Image.network(
-          urls[_urlIndex],
+    Widget buildDiskOrLoadingChild() {
+      final cached = _cachedFile ??
+          (_cacheKey.isNotEmpty
+              ? MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketCovers, _cacheKey)
+              : null);
+      if (cached != null) {
+        return Image.file(
+          cached,
           width: widget.width,
           height: widget.height,
           fit: widget.fit,
-          cacheWidth: (widget.width != null && widget.width!.isFinite)
-              ? (widget.width! * 2.5).round().clamp(160, 600)
-              : 480,
-          headers: widget.headers.isEmpty ? null : widget.headers,
-          loadingBuilder: (ctx, imgChild, progress) {
-            if (progress == null) return imgChild;
-            return Container(
-              width: widget.width,
-              height: widget.height,
-              color: LiquidTokens.elevated(ctx),
-              alignment: Alignment.center,
-              child: const CupertinoActivityIndicator(radius: 10),
-            );
-          },
+          cacheWidth: resolvedCacheWidth,
+          gaplessPlayback: true,
           errorBuilder: (ctx, _, __) {
-            if (_urlIndex + 1 < urls.length) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) setState(() => _urlIndex++);
-              });
+            final staleKey = _cacheKey;
+            final staleFile = cached;
+            final seq = _fetchSeq;
+            if (!_fetching && !_fetchFailed) {
+              if (_diskDecodeRetryCount < 1 && staleKey.isNotEmpty) {
+                _diskDecodeRetryCount++;
+                WidgetsBinding.instance.addPostFrameCallback((_) async {
+                  if (!mounted || seq != _fetchSeq) return;
+                  await FileImage(staleFile).evict().catchError((_) => false);
+                  await MediaDiskCache.instance.invalidate(MediaDiskCache.bucketCovers, staleKey);
+                  if (!mounted || seq != _fetchSeq) return;
+                  setState(() => _cachedFile = null);
+                  _syncDiskCover(ignoreLocal: true);
+                });
+              } else {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted || seq != _fetchSeq) return;
+                  if (staleKey.isNotEmpty) {
+                    unawaited(MediaDiskCache.instance.invalidate(MediaDiskCache.bucketCovers, staleKey));
+                  }
+                  setState(() {
+                    _cachedFile = null;
+                    _fetchFailed = true;
+                  });
+                });
+              }
             }
             return fallbackBox(ctx);
           },
         );
+      }
+      if (_fetchFailed) {
+        return fallbackBox(context);
+      }
+      return Container(
+        width: widget.width,
+        height: widget.height,
+        color: LiquidTokens.elevated(context),
+        alignment: Alignment.center,
+        child: const CupertinoActivityIndicator(radius: 10),
+      );
+    }
 
     Widget child = !hasImage
         ? Container(
@@ -205,15 +335,13 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
               color: LiquidTokens.muted(context),
             ),
           )
-        : hasLocalFile
+        : useLocalFile
             ? Image.file(
                 File(localFilePath),
                 width: widget.width,
                 height: widget.height,
                 fit: widget.fit,
-                cacheWidth: (widget.width != null && widget.width!.isFinite)
-              ? (widget.width! * 2.5).round().clamp(160, 600)
-              : 480,
+                cacheWidth: resolvedCacheWidth,
                 gaplessPlayback: true,
                 frameBuilder: (ctx, imgChild, frame, wasSynchronouslyLoaded) {
                   if (wasSynchronouslyLoaded || frame != null) return imgChild;
@@ -225,9 +353,26 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
                     child: const CupertinoActivityIndicator(radius: 10),
                   );
                 },
-                errorBuilder: (ctx, _, __) => _urlIndex < urls.length ? buildNetworkChild() : fallbackBox(ctx),
+                errorBuilder: (ctx, _, __) {
+                  if (!_localFileFailed && urls.isNotEmpty) {
+                    final seq = _fetchSeq;
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (!mounted || seq != _fetchSeq) return;
+                      setState(() => _localFileFailed = true);
+                      _syncDiskCover(ignoreLocal: true);
+                    });
+                    return Container(
+                      width: widget.width,
+                      height: widget.height,
+                      color: LiquidTokens.elevated(ctx),
+                      alignment: Alignment.center,
+                      child: const CupertinoActivityIndicator(radius: 10),
+                    );
+                  }
+                  return fallbackBox(ctx);
+                },
               )
-            : buildNetworkChild();
+            : buildDiskOrLoadingChild();
 
     if (isBlurred) {
       child = ImageFiltered(
@@ -657,7 +802,7 @@ class SkeletonGridSliver extends ConsumerWidget {
   }
 }
 
-class CommentCardTile extends ConsumerWidget {
+class CommentCardTile extends ConsumerStatefulWidget {
   final CommentItemModel comment;
   final VoidCallback? onReply;
   final VoidCallback? onOpenAlbum;
@@ -677,11 +822,198 @@ class CommentCardTile extends ConsumerWidget {
   ];
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CommentCardTile> createState() => _CommentCardTileState();
+}
+
+class _CommentCardTileState extends ConsumerState<CommentCardTile> {
+  bool _revealed = false;
+  final Set<String> _revealedReplies = <String>{};
+
+  @override
+  void didUpdateWidget(covariant CommentCardTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.comment.cid != widget.comment.cid) {
+      _revealed = false;
+      _revealedReplies.clear();
+    }
+  }
+
+  String _previewRunes(String text, int maxRunes) {
+    final norm = normalizeHalfWidth(text);
+    if (norm.runes.length <= maxRunes) return norm;
+    return '${String.fromCharCodes(norm.runes.take(maxRunes))}…';
+  }
+
+  Future<void> _openBlockSheet({
+    required BuildContext context,
+    required String content,
+    required String username,
+    required bool isReply,
+    String? replyKey,
+  }) async {
+    final i18n = ref.read(appI18nProvider);
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final normContent = normalizeHalfWidth(content);
+    final cleanUser = normalizeHalfWidth(username);
+    final hasContent = normContent.isNotEmpty;
+    final hasUser = cleanUser.isNotEmpty;
+    if (!hasContent && !hasUser) return;
+
+    final previewText = hasContent ? '「${_previewRunes(normContent, 60)}」\n' : '';
+    final action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(
+          isReply ? i18n.s.commentBlockReplyActionTitle : i18n.s.commentBlockActionTitle,
+        ),
+        message: Text('$previewText${i18n.s.commentBlockActionMessage}'),
+        actions: [
+          if (hasContent)
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(ctx, 'content'),
+              child: Text(i18n.s.commentBlockContentOption),
+            ),
+          if (hasContent)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'extract'),
+              child: Text(i18n.s.commentBlockExtractOption),
+            ),
+          if (hasUser)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'user'),
+              child: Text(
+                i18n.fmt(
+                  i18n.s.commentBlockUserOptionTpl,
+                  {'user': i18n.td(cleanUser)},
+                ),
+              ),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(i18n.s.cancel),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+
+    void collapseTarget() {
+      if (isReply && replyKey != null) {
+        _revealedReplies.remove(replyKey);
+      } else {
+        _revealed = false;
+      }
+    }
+
+    if (action == 'content') {
+      final rule = buildCommentContentBlockRule(content);
+      if (rule.isEmpty) return;
+      await ctrl.addCommentBlockedKeyword(rule);
+      if (!mounted) return;
+      setState(collapseTarget);
+    } else if (action == 'user') {
+      final rule = buildCommentUserBlockRule(cleanUser);
+      if (rule.isEmpty) return;
+      await ctrl.addCommentBlockedKeyword(rule);
+      if (!mounted) return;
+      setState(collapseTarget);
+    } else if (action == 'extract') {
+      if (!context.mounted) return;
+      final initial = normContent.runes.length > 120
+          ? String.fromCharCodes(normContent.runes.take(120))
+          : normContent;
+      final customKeyword = await showCupertinoDialog<String>(
+        context: context,
+        builder: (_) => _CommentKeywordEditDialog(
+          title: i18n.s.commentBlockExtractTitle,
+          hint: i18n.s.commentBlockExtractHint,
+          initialText: initial,
+          confirmLabel: i18n.s.commentBlockAddConfirm,
+          cancelLabel: i18n.s.cancel,
+        ),
+      );
+      if (!mounted || customKeyword == null || customKeyword.isEmpty) return;
+      await ctrl.addCommentBlockedKeyword(customKeyword);
+      if (!mounted) return;
+      setState(collapseTarget);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
-    final c = comment;
+    final blockedKeywords = ref.watch(
+      hybridControllerProvider.select((s) => s.settings.commentBlockedKeywords),
+    );
+    final c = widget.comment;
+    final matchedKeyword = matchCommentBlockedKeyword(
+      c.content,
+      blockedKeywords,
+      username: c.username,
+    );
+    if (matchedKeyword != null && !_revealed) {
+      final label = formatCommentBlockRuleLabel(matchedKeyword);
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        child: LiquidSolidCard(
+          borderRadius: 18,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              Icon(
+                CupertinoIcons.eye_slash,
+                size: 16,
+                color: LiquidTokens.muted(context),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  i18n.fmt(
+                    i18n.s.commentBlockedBannerTpl,
+                    {'keyword': label},
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: LiquidTokens.muted(context),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => setState(() => _revealed = true),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.accentSoft(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    i18n.s.commentBlockedReveal,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.accentStrong(context),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final onReply = widget.onReply;
+    final onOpenAlbum = widget.onOpenAlbum;
     final name = c.username.isEmpty ? i18n.s.anonymousReader : i18n.td(c.username);
-    final avatarColor = _avatarPalette[name.hashCode.abs() % _avatarPalette.length];
+    final avatarColor =
+        CommentCardTile._avatarPalette[name.hashCode.abs() % CommentCardTile._avatarPalette.length];
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -691,6 +1023,69 @@ class CommentCardTile extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (matchedKeyword != null && _revealed) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: LiquidTokens.elevated(context),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(CupertinoIcons.eye_slash, size: 12, color: LiquidTokens.muted(context)),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        i18n.fmt(
+                          i18n.s.commentBlockedRevealedTpl,
+                          {'keyword': formatCommentBlockRuleLabel(matchedKeyword, maxChars: 18)},
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: LiquidTokens.muted(context)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _revealed = false),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        child: Text(
+                          i18n.s.commentBlockedRehide,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: LiquidTokens.muted(context),
+                          ),
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        ref
+                            .read(hybridControllerProvider.notifier)
+                            .removeCommentBlockedKeyword(matchedKeyword);
+                        setState(() => _revealed = false);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        child: Text(
+                          i18n.s.commentBlockedUnblock,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: LiquidTokens.accentStrong(context),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             Row(
               children: [
                 Container(
@@ -780,6 +1175,26 @@ class CommentCardTile extends ConsumerWidget {
                       ],
                     ),
                   ),
+                if (c.content.trim().isNotEmpty || c.username.trim().isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _openBlockSheet(
+                      context: context,
+                      content: c.content,
+                      username: c.username,
+                      isReply: false,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(
+                        CupertinoIcons.eye_slash,
+                        size: 15,
+                        color: LiquidTokens.muted(context).withValues(alpha: 0.78),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 10),
@@ -798,25 +1213,121 @@ class CommentCardTile extends ConsumerWidget {
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: c.replies
-                      .map(
-                        (r) => Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: '${r.username.isEmpty ? i18n.s.anonymous : i18n.td(r.username)}：',
-                                  style: TextStyle(fontWeight: FontWeight.w600, color: LiquidTokens.accentStrong(context)),
-                                ),
-                                TextSpan(text: i18n.td(r.content)),
-                              ],
+                  children: c.replies.asMap().entries.map((entry) {
+                    final r = entry.value;
+                    final repKey = r.cid.isNotEmpty ? r.cid : '${entry.key}';
+                    final repMatch = matchCommentBlockedKeyword(
+                      r.content,
+                      blockedKeywords,
+                      username: r.username,
+                    );
+                    if (repMatch != null && !_revealedReplies.contains(repKey)) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: GestureDetector(
+                          onTap: () => setState(() => _revealedReplies.add(repKey)),
+                          child: Text(
+                            i18n.fmt(
+                              i18n.s.commentReplyBlockedTpl,
+                              {'keyword': formatCommentBlockRuleLabel(repMatch)},
                             ),
-                            style: const TextStyle(fontSize: 12.5, height: 1.45),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontStyle: FontStyle.italic,
+                              color: LiquidTokens.muted(context),
+                            ),
                           ),
                         ),
-                      )
-                      .toList(),
+                      );
+                    }
+                    final repRevealed = repMatch != null && _revealedReplies.contains(repKey);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: [
+                                      TextSpan(
+                                        text: '${r.username.isEmpty ? i18n.s.anonymous : i18n.td(r.username)}：',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          color: LiquidTokens.accentStrong(context),
+                                        ),
+                                      ),
+                                      TextSpan(text: i18n.td(r.content)),
+                                    ],
+                                  ),
+                                  style: const TextStyle(fontSize: 12.5, height: 1.45),
+                                ),
+                              ),
+                              if (r.content.trim().isNotEmpty || r.username.trim().isNotEmpty)
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => _openBlockSheet(
+                                    context: context,
+                                    content: r.content,
+                                    username: r.username,
+                                    isReply: true,
+                                    replyKey: repKey,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
+                                    child: Icon(
+                                      CupertinoIcons.eye_slash,
+                                      size: 13,
+                                      color: LiquidTokens.muted(context).withValues(alpha: 0.65),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (repRevealed)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Row(
+                                children: [
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => setState(() => _revealedReplies.remove(repKey)),
+                                    child: Text(
+                                      i18n.s.commentBlockedRehide,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: LiquidTokens.muted(context),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      ref
+                                          .read(hybridControllerProvider.notifier)
+                                          .removeCommentBlockedKeyword(repMatch);
+                                      setState(() => _revealedReplies.remove(repKey));
+                                    },
+                                    child: Text(
+                                      i18n.s.commentBlockedUnblock,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: LiquidTokens.accentStrong(context),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
                 ),
               ),
             ],
@@ -1500,5 +2011,85 @@ Future<List<String>?> showLocalShelfPickerSheet({
       );
     }
     return null;
+  }
+}
+
+class _CommentKeywordEditDialog extends StatefulWidget {
+  final String title;
+  final String hint;
+  final String initialText;
+  final String confirmLabel;
+  final String cancelLabel;
+
+  const _CommentKeywordEditDialog({
+    required this.title,
+    required this.hint,
+    required this.initialText,
+    required this.confirmLabel,
+    required this.cancelLabel,
+  });
+
+  @override
+  State<_CommentKeywordEditDialog> createState() => _CommentKeywordEditDialogState();
+}
+
+class _CommentKeywordEditDialogState extends State<_CommentKeywordEditDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final clean = normalizeHalfWidth(_controller.text);
+    if (clean.isEmpty) return;
+    Navigator.pop(context, clean);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CupertinoAlertDialog(
+      title: Text(widget.title),
+      content: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              widget.hint,
+              style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+            ),
+            const SizedBox(height: 10),
+            CupertinoTextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 3,
+              minLines: 1,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(context),
+          child: Text(widget.cancelLabel),
+        ),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: _submit,
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
   }
 }

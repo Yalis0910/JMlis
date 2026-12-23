@@ -8,6 +8,9 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/network/jm_image_decoder.dart';
+import '../../core/network/jm_skia_image_provider.dart';
+import '../../core/storage/media_disk_cache.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -185,8 +188,14 @@ class _CachedPageBytes {
   final Uint8List bytes;
   final String pid;
   final int listIndex;
+  final int scrambleNum;
 
-  const _CachedPageBytes(this.bytes, this.pid, this.listIndex);
+  const _CachedPageBytes(
+    this.bytes,
+    this.pid,
+    this.listIndex, {
+    this.scrambleNum = 0,
+  });
 }
 
 class _InFlightBytesLoad {
@@ -211,6 +220,26 @@ class _WarmImageEntry {
   final Object cacheKey;
 
   const _WarmImageEntry(this.provider, this.cacheKey);
+}
+
+/// Computes a boundary-clamped zoom matrix for double-tap zoom so the image
+/// never drifts outside the viewport edges after zooming.
+Matrix4 computeDoubleTapZoomMatrix({
+  required Offset focalPoint,
+  required double viewportWidth,
+  required double viewportHeight,
+  double scale = 2.0,
+}) {
+  if (scale <= 1.0 || viewportWidth <= 0 || viewportHeight <= 0) {
+    return Matrix4.identity();
+  }
+  final tx = (focalPoint.dx * (1.0 - scale))
+      .clamp(viewportWidth * (1.0 - scale), 0.0);
+  final ty = (focalPoint.dy * (1.0 - scale))
+      .clamp(viewportHeight * (1.0 - scale), 0.0);
+  final m = Matrix4.diagonal3Values(scale, scale, 1.0);
+  m.setTranslationRaw(tx, ty, 0.0);
+  return m;
 }
 
 class ReaderScreen extends ConsumerStatefulWidget {
@@ -389,19 +418,31 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       return;
     }
     final pos = _doubleTapLocalPos ?? Offset(stageWidth / 2, stageHeight / 2);
-    final m = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
-    m.setTranslationRaw(-pos.dx, -pos.dy, 0.0);
-    _verticalTransformCtrl.value = m;
+    _verticalTransformCtrl.value = computeDoubleTapZoomMatrix(
+      focalPoint: pos,
+      viewportWidth: stageWidth,
+      viewportHeight: stageHeight,
+      scale: 2.0,
+    );
   }
 
   void _syncLayoutMetrics() {
     if (!mounted) return;
     final mq = MediaQuery.maybeOf(context);
     if (mq == null) return;
-    _lastStageWidth = mq.size.width > 0 ? mq.size.width : _lastStageWidth;
+    final settings = ref.read(hybridControllerProvider).settings;
+    final rawWidth = mq.size.width > 0 ? mq.size.width : _lastStageWidth;
+    final isLandscape = mq.size.width > mq.size.height;
+    final insetPct = isLandscape
+        ? settings.readerSideInsetLandscape
+        : settings.readerSideInsetPortrait;
+    final sideInsetPx =
+        (rawWidth * (insetPct / 100.0)).clamp(0.0, rawWidth * 0.35);
+    final contentWidth = math.max(120.0, rawWidth - sideInsetPx * 2);
+    _lastStageWidth = contentWidth;
     final dpr = mq.devicePixelRatio > 0 ? mq.devicePixelRatio : 2.5;
-    _lastVerticalCacheWidth = (_lastStageWidth * dpr).round().clamp(480, 1600);
-    _lastPagedCacheWidth = (_lastStageWidth * dpr * 1.25).round().clamp(720, 2048);
+    _lastVerticalCacheWidth = (contentWidth * dpr).round().clamp(480, 1600);
+    _lastPagedCacheWidth = (contentWidth * dpr * 1.25).round().clamp(720, 2048);
   }
 
   int _activeCacheWidth() =>
@@ -685,12 +726,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
-  void _putMemCache(String key, Uint8List bytes, String pid, int listIndex) {
+  void _putMemCache(
+    String key,
+    Uint8List bytes,
+    String pid,
+    int listIndex, {
+    int scrambleNum = 0,
+  }) {
     final prev = _memCache.remove(key);
     if (prev != null) {
       _memCacheBytes -= prev.bytes.lengthInBytes;
     }
-    _memCache[key] = _CachedPageBytes(bytes, pid, listIndex);
+    _memCache[key] = _CachedPageBytes(bytes, pid, listIndex, scrambleNum: scrambleNum);
     _memCacheBytes += bytes.lengthInBytes;
     _evictMemCacheIfNeeded();
   }
@@ -729,7 +776,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     return null;
   }
 
-  void _invalidatePageCaches(String pid, int itemIndex, int? cacheWidth) {
+  String _pageDiskCacheKey(String pid, ChapterImageItem item) {
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final mode = ctrl.activeSource.mode;
+    final isLan = mode == ActiveMode.lanServer;
+    final scrambleNum = isLan ? 0 : JmImageDecoder.getNumByUrl(item.scrambleId, item.url);
+    return 'page|${mode.name}|$pid|${item.index}|s$scrambleNum';
+  }
+
+  int _expectedScrambleNum(ChapterImageItem item) {
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    if (ctrl.activeSource.mode == ActiveMode.lanServer) return 0;
+    return JmImageDecoder.getNumByUrl(item.scrambleId, item.url);
+  }
+
+  void _invalidatePageCaches(String pid, int itemIndex, int? cacheWidth, {ChapterImageItem? item}) {
     final pageKey = _pageKey(pid, itemIndex);
     final decodeKey = _decodeKey(pid, itemIndex, cacheWidth);
     final warm = _warmProviders.remove(decodeKey);
@@ -742,6 +803,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _memCacheBytes = math.max(0, _memCacheBytes - removedBytes.bytes.lengthInBytes);
     }
     _localPathCache.remove(pageKey);
+    if (item != null) {
+      unawaited(MediaDiskCache.instance.invalidate(MediaDiskCache.bucketPages, _pageDiskCacheKey(pid, item)));
+    }
   }
 
   Future<Uint8List> _fetchRemoteBytes(
@@ -783,17 +847,35 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           return Uint8List(0);
         }
 
+        final diskKey = _pageDiskCacheKey(pid, item);
+        final diskHit = await MediaDiskCache.instance.getFile(MediaDiskCache.bucketPages, diskKey);
+        if (diskHit != null) {
+          try {
+            final diskBytes = await diskHit.readAsBytes();
+            if (diskBytes.isNotEmpty) {
+              final sNum = _expectedScrambleNum(item);
+              if (mounted && !token.isCancelled && (pid == _photoId || _nextEpisode?.photoId == pid)) {
+                _putMemCache(key, diskBytes, pid, orderIdx, scrambleNum: sNum);
+              }
+              return diskBytes;
+            }
+          } catch (_) {
+            unawaited(MediaDiskCache.instance.invalidate(MediaDiskCache.bucketPages, diskKey));
+          }
+        }
+
         final ctrl = ref.read(hybridControllerProvider.notifier);
-        final bytes = await ctrl.activeSource.fetchChapterImageBytes(
+        final raw = await ctrl.activeSource.fetchChapterImageRaw(
           item,
           cancelToken: token,
-          fastDecode: true,
         );
+        final bytes = raw.bytes;
         if (mounted &&
             !token.isCancelled &&
             bytes.isNotEmpty &&
             (pid == _photoId || _nextEpisode?.photoId == pid)) {
-          _putMemCache(key, bytes, pid, orderIdx);
+          _putMemCache(key, bytes, pid, orderIdx, scrambleNum: raw.scrambleNum);
+          unawaited(MediaDiskCache.instance.putBytes(MediaDiskCache.bucketPages, diskKey, bytes));
         }
         return bytes;
       },
@@ -878,7 +960,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final token = _chapterCancelToken;
 
     if (forceRefresh) {
-      _invalidatePageCaches(pid, item.index, cacheWidth);
+      _invalidatePageCaches(pid, item.index, cacheWidth, item: item);
     } else {
       final warm = _peekWarmProvider(pid, item.index, cacheWidth: cacheWidth);
       if (warm != null) {
@@ -952,17 +1034,39 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             return null;
           }
 
-          final ImageProvider baseProvider;
+          final ImageProvider sizedProvider;
           if (localPath != null) {
-            baseProvider = FileImage(File(localPath));
+            sizedProvider = ResizeImage.resizeIfNeeded(cacheWidth, null, FileImage(File(localPath)));
           } else {
-            final bytes = remoteBytes ?? _memCache[pageKey]?.bytes;
+            final memEntry = _memCache[pageKey];
+            final bytes = remoteBytes ?? memEntry?.bytes;
             if (bytes == null || bytes.isEmpty) return null;
-            baseProvider = MemoryImage(bytes);
+            final scrambleNum = memEntry?.scrambleNum ?? _expectedScrambleNum(item);
+            sizedProvider = JmUnscrambledImageProvider(
+              cacheKey: decodeKey,
+              bytes: bytes,
+              scrambleNum: scrambleNum,
+              targetWidth: cacheWidth,
+            );
           }
 
-          final sizedProvider = ResizeImage.resizeIfNeeded(cacheWidth, null, baseProvider);
-          await _preDecodeAndRecordAspect(sizedProvider, item, decodeKey);
+          try {
+            await _preDecodeAndRecordAspect(sizedProvider, item, decodeKey);
+          } catch (_) {
+            if (localPath == null) {
+              final removed = _memCache.remove(pageKey);
+              if (removed != null) {
+                _memCacheBytes = math.max(0, _memCacheBytes - removed.bytes.lengthInBytes);
+              }
+              unawaited(
+                MediaDiskCache.instance.invalidate(
+                  MediaDiskCache.bucketPages,
+                  _pageDiskCacheKey(pid, item),
+                ),
+              );
+            }
+            rethrow;
+          }
           if (!mounted || token.isCancelled) return null;
           return sizedProvider;
         },
@@ -2014,6 +2118,110 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             ),
                             Container(height: 0.7, color: LiquidTokens.separator(ctx)),
                             CupertinoListTile(
+                              title: Text(i18n.s.readerDragLockTitle),
+                              subtitle: Text(i18n.s.readerDragLockSub),
+                              trailing: CupertinoSwitch(
+                                activeTrackColor: LiquidTokens.accent(ctx),
+                                value: settings.readerDragLock,
+                                onChanged: (v) => ctrl.updateSettings(
+                                  settings.copyWith(readerDragLock: v),
+                                ),
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: Text(
+                                i18n.fmt(
+                                  i18n.s.readerSideInsetPortraitTpl,
+                                  {'pct': settings.readerSideInsetPortrait},
+                                ),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.readerSideInsetPortrait <= 0
+                                        ? null
+                                        : () => ctrl.updateSettings(
+                                              settings.copyWith(
+                                                readerSideInsetPortrait:
+                                                    (settings.readerSideInsetPortrait - 2).clamp(0, 25),
+                                              ),
+                                            ),
+                                    child: const Icon(CupertinoIcons.minus_circle, size: 22),
+                                  ),
+                                  SizedBox(
+                                    width: 36,
+                                    child: Text(
+                                      '${settings.readerSideInsetPortrait}%',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.readerSideInsetPortrait >= 25
+                                        ? null
+                                        : () => ctrl.updateSettings(
+                                              settings.copyWith(
+                                                readerSideInsetPortrait:
+                                                    (settings.readerSideInsetPortrait + 2).clamp(0, 25),
+                                              ),
+                                            ),
+                                    child: const Icon(CupertinoIcons.plus_circle, size: 22),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
+                              title: Text(
+                                i18n.fmt(
+                                  i18n.s.readerSideInsetLandscapeTpl,
+                                  {'pct': settings.readerSideInsetLandscape},
+                                ),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.readerSideInsetLandscape <= 0
+                                        ? null
+                                        : () => ctrl.updateSettings(
+                                              settings.copyWith(
+                                                readerSideInsetLandscape:
+                                                    (settings.readerSideInsetLandscape - 2).clamp(0, 30),
+                                              ),
+                                            ),
+                                    child: const Icon(CupertinoIcons.minus_circle, size: 22),
+                                  ),
+                                  SizedBox(
+                                    width: 36,
+                                    child: Text(
+                                      '${settings.readerSideInsetLandscape}%',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    onPressed: settings.readerSideInsetLandscape >= 30
+                                        ? null
+                                        : () => ctrl.updateSettings(
+                                              settings.copyWith(
+                                                readerSideInsetLandscape:
+                                                    (settings.readerSideInsetLandscape + 2).clamp(0, 30),
+                                              ),
+                                            ),
+                                    child: const Icon(CupertinoIcons.plus_circle, size: 22),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                            CupertinoListTile(
                               title: Text(i18n.fmt(i18n.s.readerPageGapTpl, {'gap': settings.readerPageGap})),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -2152,18 +2360,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       },
     );
 
+    final settings = ref.watch(hybridControllerProvider.select((s) => s.settings));
     final mq = MediaQuery.of(context);
     final topPad = mq.padding.top;
     final bottomPad = mq.padding.bottom;
     final stageWidth = mq.size.width;
+    final isLandscape = mq.size.width > mq.size.height;
+    final insetPct = isLandscape
+        ? settings.readerSideInsetLandscape
+        : settings.readerSideInsetPortrait;
+    final sideInsetPx =
+        (stageWidth * (insetPct / 100.0)).clamp(0.0, stageWidth * 0.35);
+    final contentWidth = math.max(120.0, stageWidth - sideInsetPx * 2);
     final dpr = mq.devicePixelRatio;
-    final verticalCacheWidth = (stageWidth * dpr).round().clamp(480, 1600);
-    final pagedCacheWidth = (stageWidth * dpr * 1.25).round().clamp(720, 2048);
-    if (stageWidth > 0) _lastStageWidth = stageWidth;
+    final verticalCacheWidth = (contentWidth * dpr).round().clamp(480, 1600);
+    final pagedCacheWidth = (contentWidth * dpr * 1.25).round().clamp(720, 2048);
+    if (contentWidth > 0) _lastStageWidth = contentWidth;
     _lastVerticalCacheWidth = verticalCacheWidth;
     _lastPagedCacheWidth = pagedCacheWidth;
 
-    final settings = ref.watch(hybridControllerProvider.select((s) => s.settings));
     final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
     final curEp = _currentEpisode;
     final prevEp = _prevEpisode;
@@ -2235,6 +2450,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               minScale: 1.0,
                               maxScale: 3.5,
                               panEnabled: _verticalZoomed,
+                              boundaryMargin: EdgeInsets.zero,
+                              panAxis: settings.readerDragLock
+                                  ? PanAxis.aligned
+                                  : PanAxis.free,
                               child: Listener(
                                 onPointerDown: (_) => _suppressVerticalScrollSync = false,
                                 onPointerSignal: (_) => _suppressVerticalScrollSync = false,
@@ -2288,7 +2507,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                         }
                                       },
                                       child: Padding(
-                                        padding: EdgeInsets.only(bottom: settings.readerPageGap.toDouble()),
+                                        padding: EdgeInsets.fromLTRB(
+                                          sideInsetPx,
+                                          0,
+                                          sideInsetPx,
+                                          settings.readerPageGap.toDouble(),
+                                        ),
                                         child: _buildReaderPageImage(
                                           key: ValueKey('${_photoId}_${item.index}'),
                                           fit: BoxFit.fitWidth,
@@ -2322,25 +2546,31 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     final ordered = settings.doublePageRtl ? indices.reversed.toList() : indices;
                                     return _ZoomableReaderSlot(
                                       resetSignal: _pagedZoomResetSignal,
+                                      dragLock: settings.readerDragLock,
                                       onZoomChanged: (z) {
                                         if (z != _pagedZoomed && mounted) {
                                           setState(() => _pagedZoomed = z);
                                         }
                                       },
                                       child: SizedBox.expand(
-                                        child: Row(
-                                          children: [
-                                            for (final pIdx in ordered)
-                                              Expanded(
-                                                child: _buildReaderPageImage(
-                                                  key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
-                                                  fit: BoxFit.contain,
-                                                  item: _images[pIdx],
-                                                  listIndex: pIdx,
-                                                  cacheWidth: pagedCacheWidth,
+                                        child: Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: sideInsetPx,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              for (final pIdx in ordered)
+                                                Expanded(
+                                                  child: _buildReaderPageImage(
+                                                    key: ValueKey('dp_${_photoId}_${_images[pIdx].index}'),
+                                                    fit: BoxFit.contain,
+                                                    item: _images[pIdx],
+                                                    listIndex: pIdx,
+                                                    cacheWidth: pagedCacheWidth,
+                                                  ),
                                                 ),
-                                              ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     );
@@ -2357,18 +2587,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                     final item = _images[idx];
                                     return _ZoomableReaderSlot(
                                       resetSignal: _pagedZoomResetSignal,
+                                      dragLock: settings.readerDragLock,
                                       onZoomChanged: (z) {
                                         if (z != _pagedZoomed && mounted) {
                                           setState(() => _pagedZoomed = z);
                                         }
                                       },
                                       child: SizedBox.expand(
-                                        child: _buildReaderPageImage(
-                                          key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
-                                          fit: BoxFit.contain,
-                                          item: item,
-                                          listIndex: idx,
-                                          cacheWidth: pagedCacheWidth,
+                                        child: Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: sideInsetPx,
+                                          ),
+                                          child: _buildReaderPageImage(
+                                            key: ValueKey('${_photoId}_${item.index}_${_mode.name}'),
+                                            fit: BoxFit.contain,
+                                            item: item,
+                                            listIndex: idx,
+                                            cacheWidth: pagedCacheWidth,
+                                          ),
                                         ),
                                       ),
                                     );
@@ -2984,11 +3220,13 @@ class _ReaderPageImageState extends ConsumerState<ReaderPageImage> {
 class _ZoomableReaderSlot extends StatefulWidget {
   final ValueNotifier<int> resetSignal;
   final ValueChanged<bool> onZoomChanged;
+  final bool dragLock;
   final Widget child;
 
   const _ZoomableReaderSlot({
     required this.resetSignal,
     required this.onZoomChanged,
+    this.dragLock = false,
     required this.child,
   });
 
@@ -3045,9 +3283,12 @@ class _ZoomableReaderSlotState extends State<_ZoomableReaderSlot> {
       return;
     }
     final pos = _doubleTapPos ?? Offset(constraints.maxWidth / 2, constraints.maxHeight / 2);
-    final m = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
-    m.setTranslationRaw(-pos.dx, -pos.dy, 0.0);
-    _ctrl.value = m;
+    _ctrl.value = computeDoubleTapZoomMatrix(
+      focalPoint: pos,
+      viewportWidth: constraints.maxWidth,
+      viewportHeight: constraints.maxHeight,
+      scale: 2.0,
+    );
   }
 
   @override
@@ -3061,6 +3302,8 @@ class _ZoomableReaderSlotState extends State<_ZoomableReaderSlot> {
           transformationController: _ctrl,
           minScale: 1.0,
           maxScale: 4.0,
+          boundaryMargin: EdgeInsets.zero,
+          panAxis: widget.dragLock ? PanAxis.aligned : PanAxis.free,
           child: widget.child,
         ),
       ),

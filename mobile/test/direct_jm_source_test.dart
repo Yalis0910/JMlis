@@ -859,6 +859,327 @@ void main() {
       expect(remembered.username, 'tester@example.com');
       expect(remembered.password, 's3cr3t!');
     });
+
+    test('persisted last fast API domain skips blocking cold-start discovery', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_last_fast_api_domains': ['fast.test'],
+      });
+      final hitPaths = <String>[];
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        hitPaths.add('${options.uri.host}${options.uri.path}');
+        final enc = _encryptPayload(jsonEncode([]), ts);
+        return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      final items = await source.getLatest();
+      expect(items, isEmpty);
+      expect(hitPaths, ['fast.test/latest']);
+    });
+
+    test('caches scramble_id and skips chapter_view_template on subsequent chapters', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_last_fast_api_domains': ['api.test'],
+      });
+      var templateCalls = 0;
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path == '/chapter_view_template') {
+          templateCalls++;
+          return ResponseBody.fromString('var scramble_id = 221000;', 200);
+        }
+        if (options.uri.path == '/chapter') {
+          final enc = _encryptPayload(
+            jsonEncode({'images': ['00001.webp', '00002.webp']}),
+            ts,
+          );
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      final ch1 = await source.getChapterImages('5001');
+      final ch2 = await source.getChapterImages('5002');
+      expect(ch1.first.scrambleId, 221000);
+      expect(ch2.first.scrambleId, 221000);
+      expect(templateCalls, 1);
+    });
+
+    test('addCustomDomain and removeCustomDomain validate and persist hosts', () async {
+      final source = DirectJmSource(
+        dio: Dio()..httpClientAdapter = _FakeAdapter((_) async => _jsonBody('{}')),
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      await expectLater(
+        source.addCustomDomain(kind: 'api', host: 'not a host'),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      await source.addCustomDomain(kind: 'api', host: 'https://www.cdnhth.net/foo');
+      await source.addCustomDomain(kind: 'image', host: 'img.custom.example');
+      final custom = await source.getCustomDomains();
+      expect(custom.api, contains('www.cdnhth.net'));
+      expect(custom.image, contains('img.custom.example'));
+
+      final snap = await source.getDomainSnapshot();
+      expect(snap.api.first, 'www.cdnhth.net');
+      expect(snap.image.first, 'img.custom.example');
+
+      await source.removeCustomDomain(kind: 'api', host: 'www.cdnhth.net');
+      final after = await source.getCustomDomains();
+      expect(after.api, isNot(contains('www.cdnhth.net')));
+    });
+
+    test('defaultImageDomains includes newer verified CDN hosts', () {
+      expect(DirectJmSource.defaultImageDomains, contains('cdn-msp2.jmdanjonproxy.vip'));
+      expect(DirectJmSource.defaultImageDomains, contains('cdn-msp3.jmdanjonproxy.vip'));
+      expect(DirectJmSource.defaultImageDomains, contains('cdn-msp.jmdanjonproxy.xyz'));
+      expect(DirectJmSource.defaultImageDomains, contains('cdn-msp3.jmapiproxy1.cc'));
+    });
+
+    test('probeDomains uses HEAD for image CDNs, rejects HTML, and falls back to Range GET on 405/403', () async {
+      final methodsByHost = <String, List<String>>{};
+      final rangeHeaders = <String, String?>{};
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        final host = options.uri.host;
+        if (options.uri.path == '/setting') {
+          return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+        }
+        methodsByHost.putIfAbsent(host, () => <String>[]).add(options.method);
+        if (options.method == 'GET') {
+          rangeHeaders[host] = options.headers['Range']?.toString();
+        }
+        if (host == 'head-ok.test') {
+          return ResponseBody.fromBytes(
+            Uint8List(0),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['image/jpeg'],
+            },
+          );
+        }
+        if (host == 'head-html.test') {
+          return ResponseBody.fromString(
+            '<html>Blocked</html>',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        if (host == 'head-405.test') {
+          if (options.method == 'HEAD') {
+            return ResponseBody.fromBytes(Uint8List(0), 405);
+          }
+          return ResponseBody.fromBytes(
+            Uint8List.fromList([0xFF, 0xD8, 0xFF]),
+            206,
+            headers: {
+              Headers.contentTypeHeader: ['image/jpeg'],
+            },
+          );
+        }
+        if (host == 'head-403.test') {
+          if (options.method == 'HEAD') {
+            return ResponseBody.fromBytes(Uint8List(0), 403);
+          }
+          return ResponseBody.fromBytes(
+            Uint8List.fromList([0xFF, 0xD8, 0xFF]),
+            206,
+            headers: {
+              Headers.contentTypeHeader: ['image/jpeg'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(
+          Uint8List(0),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['image/jpeg'],
+          },
+        );
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+      await source.addCustomDomain(kind: 'image', host: 'head-ok.test');
+      await source.addCustomDomain(kind: 'image', host: 'head-html.test');
+      await source.addCustomDomain(kind: 'image', host: 'head-405.test');
+      await source.addCustomDomain(kind: 'image', host: 'head-403.test');
+
+      final res = await source.probeDomains();
+      final headOk = res.image.firstWhere((e) => e.domain == 'head-ok.test');
+      final headHtml = res.image.firstWhere((e) => e.domain == 'head-html.test');
+      final head405 = res.image.firstWhere((e) => e.domain == 'head-405.test');
+      final head403 = res.image.firstWhere((e) => e.domain == 'head-403.test');
+
+      expect(headOk.reachable, isTrue);
+      expect(methodsByHost['head-ok.test'], ['HEAD']);
+
+      expect(headHtml.reachable, isFalse);
+      expect(headHtml.error, 'Blocked HTML');
+
+      expect(head405.reachable, isTrue);
+      expect(head405.statusCode, 206);
+      expect(methodsByHost['head-405.test'], ['HEAD', 'GET']);
+      expect(rangeHeaders['head-405.test'], 'bytes=0-1023');
+
+      expect(head403.reachable, isTrue);
+      expect(head403.statusCode, 206);
+      expect(methodsByHost['head-403.test'], ['HEAD', 'GET']);
+      expect(rangeHeaders['head-403.test'], 'bytes=0-1023');
+    });
+
+    test('fetchChapterImageRaw rejects HTTP 200 HTML response, demotes host, and falls back', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_last_fast_api_domains': ['api.test'],
+        'direct_jm_last_fast_image_domains': ['html-cdn.test', 'good-cdn.test'],
+      });
+      const validJpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+      final triedHosts = <String>[];
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        triedHosts.add(options.uri.host);
+        if (options.uri.host == 'html-cdn.test') {
+          return ResponseBody.fromString(
+            '<html>blocked</html>',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(
+          validJpeg,
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['image/jpeg'],
+          },
+        );
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+      await source.getDomainSnapshot();
+
+      final res = await source.fetchChapterImageRaw(
+        const ChapterImageItem(
+          index: 1,
+          url: 'https://html-cdn.test/media/photos/100/00001.jpg',
+          scrambleId: 220980,
+        ),
+      );
+
+      expect(triedHosts, ['html-cdn.test', 'good-cdn.test']);
+      expect(res.bytes, equals(validJpeg));
+      final status = await source.getDomainStatus();
+      expect(status.demotedImage, contains('html-cdn.test'));
+    });
+
+    test('removeCustomDomain removes deleted host from last-fast persistence', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_custom_api_domains': ['custom-api.test'],
+        'direct_jm_last_fast_api_domains': ['custom-api.test', 'official.test'],
+        'direct_jm_custom_image_domains': ['custom-img.test'],
+        'direct_jm_last_fast_image_domains': ['custom-img.test', 'official-img.test'],
+      });
+      final dio = Dio()..httpClientAdapter = _FakeAdapter((_) async => _jsonBody('{}'));
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      await source.removeCustomDomain(kind: 'api', host: 'custom-api.test');
+      await source.removeCustomDomain(kind: 'image', host: 'custom-img.test');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('direct_jm_last_fast_api_domains'), isNot(contains('custom-api.test')));
+      expect(prefs.getStringList('direct_jm_last_fast_image_domains'), isNot(contains('custom-img.test')));
+
+      final reloaded = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+      final snap = await reloaded.getDomainSnapshot();
+      expect(snap.api, isNot(contains('custom-api.test')));
+      expect(snap.image, isNot(contains('custom-img.test')));
+      expect(snap.api, contains('official.test'));
+      expect(snap.image, contains('official-img.test'));
+    });
+
+    test('login clears cached album detail so isFavorite refreshes immediately', () async {
+      SharedPreferences.setMockInitialValues({
+        'direct_jm_last_fast_api_domains': ['api.test'],
+      });
+      var loggedIn = false;
+      var albumCalls = 0;
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path == '/album') {
+          albumCalls++;
+          final enc = _encryptPayload(
+            jsonEncode({
+              'id': '422866',
+              'name': 'Demo',
+              'author': ['A'],
+              'tags': ['全彩'],
+              'is_favorite': loggedIn,
+              'series': [],
+            }),
+            ts,
+          );
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        if (options.uri.path == '/login') {
+          loggedIn = true;
+          final enc = _encryptPayload(
+            jsonEncode({'uid': '1', 'username': 'tester', 's': 'avs-tok'}),
+            ts,
+          );
+          return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+        }
+        return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
+      });
+
+      final source = DirectJmSource(
+        dio: dio,
+        clock: () => fixedTime,
+        enableBackgroundProbe: false,
+      );
+
+      final before = await source.getAlbumDetail('422866');
+      expect(before.isFavorite, isFalse);
+      expect(albumCalls, 1);
+
+      await source.login('tester', 'pw');
+
+      final after = await source.getAlbumDetail('422866');
+      expect(after.isFavorite, isTrue);
+      expect(albumCalls, 2);
+    });
   });
 
   test('isSessionExpiredError ignores PIN lock 401 responses', () {

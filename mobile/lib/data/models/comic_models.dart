@@ -316,6 +316,204 @@ bool matchesBlockedTags(ComicSummary album, List<String> blockedTags) {
   return matchBlockedComic(album, blockedTags) != null;
 }
 
+final RegExp _kCommentNonWordRe = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+final RegExp _kCommentUserPrefixRe = RegExp(
+  r'^(?:user|用户|用戶)\s*[:：]\s*',
+  caseSensitive: false,
+);
+final RegExp _kLeadingEqualsRe = RegExp(r'^[=＝]+');
+const int _kCommentRuleMaxRunes = 120;
+const int _kSpamCompactMinLen = 6;
+const int _kSpamFuzzyRuleMinLen = 12;
+const int _kSpamFuzzyCandMinLen = 10;
+const double _kSpamFuzzyMinLenRatio = 0.65;
+const double _kSpamFuzzyDiceThreshold = 0.72;
+
+String _takeRunes(String text, int maxRunes) {
+  if (maxRunes <= 0 || text.isEmpty) return '';
+  final runes = text.runes;
+  if (runes.length <= maxRunes) return text;
+  return String.fromCharCodes(runes.take(maxRunes));
+}
+
+String compactCommentText(String text) {
+  if (text.isEmpty) return '';
+  return text.replaceAll(_kCommentNonWordRe, '');
+}
+
+double commentBigramDiceSimilarity(String a, String b) {
+  final ra = a.runes.toList(growable: false);
+  final rb = b.runes.toList(growable: false);
+  if (ra.length < 2 || rb.length < 2) return 0.0;
+  final counts = <String, int>{};
+  for (var i = 0; i < ra.length - 1; i++) {
+    final key = '${ra[i]}:${ra[i + 1]}';
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  var intersection = 0;
+  for (var i = 0; i < rb.length - 1; i++) {
+    final key = '${rb[i]}:${rb[i + 1]}';
+    final left = counts[key];
+    if (left != null && left > 0) {
+      intersection++;
+      counts[key] = left - 1;
+    }
+  }
+  return (2.0 * intersection) / ((ra.length - 1) + (rb.length - 1));
+}
+
+String buildCommentContentBlockRule(String rawContent) {
+  final norm = normalizeHalfWidth(rawContent);
+  if (norm.isEmpty) return '';
+  final capped = _takeRunes(norm, _kCommentRuleMaxRunes).trim();
+  if (capped.isEmpty) return '';
+  final compactLen = compactCommentText(capped.toLowerCase()).runes.length;
+  if (compactLen < 4) {
+    return '=$capped';
+  }
+  if (_kLeadingEqualsRe.hasMatch(capped)) {
+    final stripped = capped.replaceFirst(_kLeadingEqualsRe, '').trim();
+    if (compactCommentText(stripped.toLowerCase()).runes.length >= 4) {
+      return stripped;
+    }
+    return '=$capped';
+  }
+  if (_kCommentUserPrefixRe.hasMatch(capped)) {
+    final stripped = capped.replaceFirst(_kCommentUserPrefixRe, '').trim();
+    if (compactCommentText(stripped.toLowerCase()).runes.length >= 4) {
+      return stripped;
+    }
+    return '=$capped';
+  }
+  return capped;
+}
+
+String buildCommentUserBlockRule(String rawUsername) {
+  final clean = normalizeHalfWidth(rawUsername);
+  return clean.isEmpty ? '' : 'user:$clean';
+}
+
+String formatCommentBlockRuleLabel(String rule, {int maxChars = 24}) {
+  final clean = normalizeHalfWidth(rule);
+  if (clean.isEmpty) return '';
+  String prefix = '';
+  String body = clean;
+  if (clean.startsWith('=')) {
+    body = clean.substring(1).trim();
+  } else if (_kCommentUserPrefixRe.hasMatch(clean)) {
+    prefix = '@';
+    body = clean.replaceFirst(_kCommentUserPrefixRe, '').trim();
+  }
+  final display = '$prefix$body';
+  if (display.runes.length > maxChars) {
+    return '${_takeRunes(display, maxChars)}…';
+  }
+  return display;
+}
+
+/// Returns the first matching comment-block rule (case-insensitive,
+/// half-width normalized, OpenCC Traditional<->Simplified tolerant,
+/// plus anti-obfuscation compact match and near-duplicate spam detection),
+/// or null.
+String? matchCommentBlockedKeyword(
+  String content,
+  List<String> keywords, {
+  String username = '',
+}) {
+  if (keywords.isEmpty) return null;
+  final contentVariants = _buildBlockTextVariants(content);
+  final userVariants =
+      username.trim().isNotEmpty ? _buildBlockTextVariants(username) : const <String>[];
+  if (contentVariants.isEmpty && userVariants.isEmpty) return null;
+
+  final contentCompacts = contentVariants
+      .map(compactCommentText)
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .toList(growable: false);
+  final userCompacts = userVariants
+      .map(compactCommentText)
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .toList(growable: false);
+
+  for (final raw in keywords) {
+    final clean = normalizeHalfWidth(raw);
+    if (clean.isEmpty) continue;
+
+    // Case 1: Exact content rule (=term)
+    if (clean.startsWith('=')) {
+      final term = clean.substring(1).trim();
+      if (term.isEmpty || contentVariants.isEmpty) continue;
+      final kwVariants = _buildBlockTextVariants(term);
+      final kwCompacts = kwVariants
+          .map(compactCommentText)
+          .where((s) => s.isNotEmpty)
+          .toSet()
+          .toList(growable: false);
+      if (contentVariants.any((cv) => kwVariants.contains(cv)) ||
+          (kwCompacts.isNotEmpty &&
+              contentCompacts.any((cc) => kwCompacts.contains(cc)))) {
+        return clean;
+      }
+      continue;
+    }
+
+    // Case 2: Exact username rule (user:name)
+    if (_kCommentUserPrefixRe.hasMatch(clean)) {
+      final targetUser = clean.replaceFirst(_kCommentUserPrefixRe, '').trim();
+      if (targetUser.isEmpty || userVariants.isEmpty) continue;
+      final kwVariants = _buildBlockTextVariants(targetUser);
+      if (userVariants.any((uv) => kwVariants.contains(uv))) {
+        return clean;
+      }
+      continue;
+    }
+
+    // Case 3: Plain keyword / spam content rule
+    final kwVariants = _buildBlockTextVariants(clean);
+    // Layer 1: direct substring on content or username
+    for (final kv in kwVariants) {
+      if (contentVariants.any((c) => c.contains(kv)) ||
+          userVariants.any((u) => u.contains(kv))) {
+        return clean;
+      }
+    }
+
+    // Layer 2: anti-obfuscation compact substring (strips punctuation/spaces/zero-width)
+    final kwCompacts = kwVariants
+        .map(compactCommentText)
+        .where((s) => s.runes.length >= _kSpamCompactMinLen)
+        .toSet()
+        .toList(growable: false);
+    if (kwCompacts.isEmpty) continue;
+
+    for (final kc in kwCompacts) {
+      if (contentCompacts.any((cc) => cc.contains(kc)) ||
+          userCompacts.any((uc) => uc.contains(kc))) {
+        return clean;
+      }
+    }
+
+    // Layer 3: near-duplicate spam clone detection (bigram Dice similarity on content)
+    for (final kc in kwCompacts) {
+      final kcLen = kc.runes.length;
+      if (kcLen < _kSpamFuzzyRuleMinLen) continue;
+      for (final cc in contentCompacts) {
+        final ccLen = cc.runes.length;
+        if (ccLen < _kSpamFuzzyCandMinLen) continue;
+        final minLen = kcLen < ccLen ? kcLen : ccLen;
+        final maxLen = kcLen > ccLen ? kcLen : ccLen;
+        if (minLen / maxLen < _kSpamFuzzyMinLenRatio) continue;
+        if (commentBigramDiceSimilarity(cc, kc) >= _kSpamFuzzyDiceThreshold) {
+          return clean;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 List<ComicSummary> filterBlockedComics(List<ComicSummary> albums, List<String> blockedTags) {
   if (blockedTags.isEmpty || albums.isEmpty) return albums;
   final rules = compileBlockRules(blockedTags);
