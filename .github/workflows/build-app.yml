@@ -340,12 +340,12 @@ jobs:
               if style_path.exists():
                   stxt = style_path.read_text(encoding="utf-8")
                   stxt = stxt.replace(
-                      'parent="@android:style/Theme.Light.NoTitleBar"',
-                      f'parent="{fallback_theme}"',
+                      "parent=\"@android:style/Theme.Light.NoTitleBar\"",
+                      f"parent=\"{fallback_theme}\"",
                   )
                   stxt = stxt.replace(
-                      'parent="@android:style/Theme.Black.NoTitleBar"',
-                      f'parent="{fallback_theme}"',
+                      "parent=\"@android:style/Theme.Black.NoTitleBar\"",
+                      f"parent=\"{fallback_theme}\"",
                   )
                   style_path.write_text(stxt, encoding="utf-8")
           '
