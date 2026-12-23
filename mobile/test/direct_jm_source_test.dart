@@ -953,6 +953,7 @@ void main() {
 
     test('probeDomains uses HEAD for image CDNs, rejects HTML, and falls back to Range GET on 405/403', () async {
       final methodsByHost = <String, List<String>>{};
+      final pathsByHost = <String, List<String>>{};
       final rangeHeaders = <String, String?>{};
       final dio = Dio();
       dio.httpClientAdapter = _FakeAdapter((options) async {
@@ -961,6 +962,7 @@ void main() {
           return _jsonBody(jsonEncode({'code': 200, 'data': ''}));
         }
         methodsByHost.putIfAbsent(host, () => <String>[]).add(options.method);
+        pathsByHost.putIfAbsent(host, () => <String>[]).add(options.uri.path);
         if (options.method == 'GET') {
           rangeHeaders[host] = options.headers['Range']?.toString();
         }
@@ -1033,6 +1035,7 @@ void main() {
 
       expect(headOk.reachable, isTrue);
       expect(methodsByHost['head-ok.test'], ['HEAD']);
+      expect(pathsByHost['head-ok.test'], ['/media/albums/blank.jpg']);
 
       expect(headHtml.reachable, isFalse);
       expect(headHtml.error, 'Blocked HTML');
@@ -1040,6 +1043,7 @@ void main() {
       expect(head405.reachable, isTrue);
       expect(head405.statusCode, 206);
       expect(methodsByHost['head-405.test'], ['HEAD', 'GET']);
+      expect(pathsByHost['head-405.test'], ['/media/albums/blank.jpg', '/media/albums/blank.jpg']);
       expect(rangeHeaders['head-405.test'], 'bytes=0-1023');
 
       expect(head403.reachable, isTrue);

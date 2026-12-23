@@ -415,6 +415,9 @@ def test_probe_domains_image_head_fallback_and_html_rejection(monkeypatch):
 
     assert by_dom["head-ok.example"]["reachable"] is True
     assert by_dom["head-ok.example"]["status_code"] == 200
+    head_ok_calls = [c for c in calls if c[0] == "HEAD" and "head-ok.example" in c[1]]
+    assert len(head_ok_calls) == 1
+    assert head_ok_calls[0][1].endswith("/media/albums/blank.jpg")
 
     assert by_dom["head-405.example"]["reachable"] is True
     assert by_dom["head-405.example"]["status_code"] == 206

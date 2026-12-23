@@ -183,6 +183,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         self._username: str = ""
         self._password_enc: str = ""
         self._login_time: float = 0.0
+        self._session_domain: str = ""
+        self._avoid_session_domain: str = ""
         self._profile: Dict[str, Any] = {}
         self._paged_cache: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
         self._paged_cache_ttl: float = 60.0
@@ -275,6 +277,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._user_client = None
             self._api_user_client = None
             self._html_user_client = None
+            self._session_domain = ""
+            self._avoid_session_domain = ""
             self._paged_cache.clear()
             self._meta_cache.clear()
             self._cached_scramble_id = None
@@ -314,16 +318,153 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
 
     # ---------- 会话与认证 ----------
 
+    @staticmethod
+    def _is_credential_error(exc: Exception) -> bool:
+        msg = str(exc)
+        return any(
+            k in msg
+            for k in (
+                "密碼",
+                "密码",
+                "帳號",
+                "账号",
+                "驗證碼",
+                "验证码",
+                "不存在",
+                "錯誤",
+                "错误",
+                "封鎖",
+                "封禁",
+            )
+        )
+
+    def _api_login_on_verified_domain(
+        self,
+        client,
+        username: str,
+        password: str,
+        *,
+        prefer_skip_domain: str = "",
+    ) -> Tuple[Any, str]:
+        """在单个域名上执行 APP 端登录并立即校验鉴权接口可用性，避免分片会话错位或半死节点。"""
+        raw_domains = list(getattr(client, "domain_list", None) or [])
+        orig_domains: List[str] = []
+        seen = set()
+        for d in raw_domains:
+            clean = str(d or "").strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                orig_domains.append(clean)
+
+        if not orig_domains or not hasattr(client, "req_api"):
+            resp = client.login(username, password)
+            return resp, (orig_domains[0] if orig_domains else "")
+
+        skip_dom = str(prefer_skip_domain or "").strip()
+        if skip_dom and skip_dom in orig_domains and len(orig_domains) > 1:
+            candidates = [d for d in orig_domains if d != skip_dom] + [skip_dom]
+        else:
+            candidates = list(orig_domains)
+
+        orig_retry = getattr(client, "retry_times", None)
+        last_exc: Optional[Exception] = None
+        fallback_result: Optional[Tuple[Any, str, Dict[str, str]]] = None
+
+        try:
+            for dom in candidates:
+                client.domain_list = [dom]
+                if orig_retry is not None:
+                    client.retry_times = 0
+                try:
+                    client["cookies"] = {}
+                except Exception:
+                    pass
+
+                try:
+                    resp = client.login(username, password)
+                except Exception as exc:
+                    if self._is_credential_error(exc):
+                        raise
+                    logger.warning("JM APP 登录节点 %s 失败: %s", dom, exc)
+                    last_exc = exc
+                    continue
+
+                login_cookies: Dict[str, str] = {}
+                try:
+                    raw_ck = client["cookies"]
+                    if raw_ck:
+                        login_cookies = dict(raw_ck)
+                except Exception:
+                    login_cookies = {}
+                if fallback_result is None:
+                    fallback_result = (resp, dom, login_cookies)
+
+                verified = False
+                check_info = ""
+                try:
+                    check = client.req_api(
+                        "/favorite",
+                        params={"page": 1, "folder_id": "0", "o": "mr"},
+                        require_success=False,
+                    )
+                    http_code = int(getattr(check, "http_code", 0) or 0)
+                    payload: Any = None
+                    raw_text = getattr(check, "text", "")
+                    if isinstance(raw_text, str) and raw_text.strip():
+                        try:
+                            payload = json.loads(raw_text)
+                        except Exception:
+                            payload = None
+                    if payload is None:
+                        payload = getattr(check, "model_data", None)
+                    if (
+                        200 <= http_code < 300
+                        and isinstance(payload, dict)
+                        and payload.get("code") in (200, 0, None)
+                    ):
+                        verified = True
+                    else:
+                        code_val = payload.get("code") if isinstance(payload, dict) else None
+                        check_info = f"http={http_code} code={code_val}"
+                except Exception as check_exc:
+                    check_info = str(check_exc)
+
+                if verified:
+                    client.domain_list = [dom] + [d for d in orig_domains if d != dom]
+                    fail_map = getattr(client, "_domain_fail_count", None)
+                    if isinstance(fail_map, dict):
+                        fail_map.pop(dom, None)
+                    return resp, dom
+
+                logger.warning("JM APP 登录节点 %s 鉴权校验未通过 (%s)，尝试下一节点", dom, check_info)
+
+            if fallback_result is not None:
+                fb_resp, fb_dom, fb_cookies = fallback_result
+                try:
+                    client["cookies"] = dict(fb_cookies)
+                except Exception:
+                    pass
+                client.domain_list = [fb_dom] + [d for d in orig_domains if d != fb_dom]
+                return fb_resp, fb_dom
+
+            if last_exc is not None:
+                raise last_exc
+            raise RuntimeError("所有 JM API 节点均无法完成登录")
+        finally:
+            if orig_retry is not None:
+                client.retry_times = orig_retry
+
     def login(self, username: str, password: str, impl: str = "api") -> Dict[str, Any]:
         # 在锁内快照代际，网络登录放锁外执行，避免慢登录/风控冻结全局 _lock
         with self._lock:
             start_gen = int(getattr(self, "_auth_generation", 0))
         opt = self._build_option(impl=impl)
         client = opt.new_jm_client()
+        session_domain = ""
         if impl == "html":
             resp = self._html_login_with_redirect(client, username, password)
         else:
-            resp = client.login(username=username, password=password)
+            resp, session_domain = self._api_login_on_verified_domain(client, username, password)
 
         profile: Dict[str, Any] = {"username": username}
         if impl == "api" and hasattr(resp, "res_data") and isinstance(resp.res_data, dict):
@@ -351,6 +492,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._api_user_client = client if impl == "api" else None
             self._html_user_client = client if impl == "html" else None
             self._user_impl = impl
+            self._session_domain = session_domain
+            self._avoid_session_domain = ""
             self._username = profile.get("username") or username
             self._password_enc = encrypt_secret(password)
             self._login_time = time.time()
@@ -368,6 +511,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._user_client = None
             self._api_user_client = None
             self._html_user_client = None
+            self._session_domain = ""
+            self._avoid_session_domain = ""
             self._username = ""
             self._password_enc = ""
             self._login_time = 0.0
@@ -383,6 +528,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         wait_event: Optional[threading.Event] = None
         result_box: Dict[str, bool] = {"ok": False}
         is_leader = False
+        avoid_domain = ""
         with self._lock:
             if not self._username or not self._password_enc:
                 return False
@@ -397,6 +543,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 username = self._username
                 password_enc = self._password_enc
                 user_impl = self._user_impl
+                avoid_domain = getattr(self, "_avoid_session_domain", "") or ""
+                self._avoid_session_domain = ""
                 start_gen = int(getattr(self, "_auth_generation", 0))
 
         if not is_leader:
@@ -409,10 +557,16 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             password = decrypt_secret(password_enc)
             opt = self._build_option(impl=user_impl)
             client = opt.new_jm_client()
+            session_domain = ""
             if user_impl == "html":
                 self._html_login_with_redirect(client, username, password)
             else:
-                client.login(username=username, password=password)
+                _, session_domain = self._api_login_on_verified_domain(
+                    client,
+                    username,
+                    password,
+                    prefer_skip_domain=avoid_domain,
+                )
             with self._lock:
                 # 若刷新期间发生 logout / login / reset_clients，丢弃过期结果避免覆盖
                 if int(getattr(self, "_auth_generation", 0)) != start_gen:
@@ -423,6 +577,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 self._user_client = client
                 self._api_user_client = client if user_impl == "api" else None
                 self._html_user_client = client if user_impl == "html" else None
+                self._session_domain = session_domain
                 self._login_time = time.time()
                 self._save_session()
             result_box["ok"] = True
@@ -459,6 +614,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 "cookies": cookies,
                 "password_enc": self._password_enc,
                 "login_time": self._login_time,
+                "session_domain": getattr(self, "_session_domain", "") or "",
                 "profile": self._profile,
             }
             config_manager.session_path.parent.mkdir(parents=True, exist_ok=True)
@@ -480,8 +636,15 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                 return
             impl = data.get("impl", "api")
             opt = self._build_option(impl=impl, cookies=cookies)
-            self._user_client = opt.new_jm_client()
+            client = opt.new_jm_client()
+            session_domain = str(data.get("session_domain") or "").strip()
+            if session_domain:
+                cur_domains = list(getattr(client, "domain_list", None) or [])
+                if cur_domains:
+                    client.domain_list = [session_domain] + [d for d in cur_domains if d != session_domain]
+            self._user_client = client
             self._user_impl = impl
+            self._session_domain = session_domain
             self._username = data.get("username", "")
             self._password_enc = data.get("password_enc", "")
             self._login_time = float(data.get("login_time", 0.0))
@@ -1795,11 +1958,14 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         try:
             return fn(client)
         except Exception as exc:
-            if self._is_auth_exc(exc) and self.refresh_session():
+            if self._is_auth_exc(exc):
                 with self._lock:
-                    if getattr(self, "_user_impl", "api") != "html":
-                        self._html_user_client = None
-                return fn(self._require_auth_client())
+                    self._avoid_session_domain = getattr(self, "_session_domain", "") or ""
+                if self.refresh_session():
+                    with self._lock:
+                        if getattr(self, "_user_impl", "api") != "html":
+                            self._html_user_client = None
+                    return fn(self._require_auth_client())
             raise
 
     def _resolve_html_client_domain(self, html_client) -> None:
@@ -2120,7 +2286,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             start_gen = int(getattr(self, "_auth_generation", 0))
         opt = self._build_option(impl="api")
         api_client = opt.new_jm_client()
-        api_client.login(username, decrypt_secret(password_enc))
+        self._api_login_on_verified_domain(api_client, username, decrypt_secret(password_enc))
         with self._lock:
             if int(getattr(self, "_auth_generation", 0)) == start_gen:
                 self._api_user_client = api_client
@@ -2134,6 +2300,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         except Exception as exc:
             if self._is_auth_exc(exc):
                 if getattr(self, "_user_impl", "api") == "api":
+                    with self._lock:
+                        self._avoid_session_domain = getattr(self, "_session_domain", "") or ""
                     if self.refresh_session():
                         return fn(self._get_api_auth_client())
                 elif getattr(self, "_username", "") and getattr(self, "_password_enc", ""):
@@ -2442,7 +2610,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                     url = f"https://{clean_dom}/"
                 else:
                     headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
-                    url = f"https://{clean_dom}/media/albums/220980_3x4.jpg"
+                    url = f"https://{clean_dom}/media/albums/blank.jpg"
 
                 if kind == "image":
                     resp = curl_requests.head(

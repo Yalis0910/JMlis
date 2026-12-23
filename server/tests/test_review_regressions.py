@@ -660,3 +660,87 @@ def test_fetch_raw_page_sync_blocks_unresolved_unknown_domain_without_request(tm
             "220980",
         )
     assert called == []
+
+
+def test_api_login_skips_auth_broken_domain_and_pins_verified_session_domain(tmp_path: Path, monkeypatch):
+    import json
+
+    config_manager.configure_data_dir(tmp_path / "data")
+    adapter = JMProtocolAdapter()
+
+    login_attempts = []
+    fav_attempts = []
+
+    class FakeApiClient:
+        def __init__(self, initial_domains=None, cookies=None):
+            self.domain_list = list(initial_domains or ["broken.example", "healthy.example", "backup.example"])
+            self.retry_times = 5
+            self._meta = {"cookies": dict(cookies or {})}
+            self._domain_fail_count = {"healthy.example": 2}
+
+        def __getitem__(self, key):
+            return self._meta[key]
+
+        def __setitem__(self, key, value):
+            self._meta[key] = value
+
+        def login(self, username, password):
+            dom = self.domain_list[0]
+            login_attempts.append(dom)
+            if password == "wrong":
+                raise RuntimeError("帳號或密碼錯誤")
+            self._meta["cookies"] = {"AVS": f"avs-{dom}", "__cflb": f"lb-{dom}"}
+            return SimpleNamespace(res_data={"username": username, "uid": "42"})
+
+        def req_api(self, path, params=None, require_success=True, **kwargs):
+            dom = self.domain_list[0]
+            fav_attempts.append((dom, path, dict(self._meta["cookies"])))
+            if dom == "broken.example":
+                return SimpleNamespace(http_code=403, text="", model_data=None)
+            return SimpleNamespace(
+                http_code=200,
+                text='{"code":200,"data":"ok"}',
+                model_data={"code": 200},
+            )
+
+    monkeypatch.setattr(
+        adapter,
+        "_build_option",
+        lambda impl="api", cookies=None: SimpleNamespace(
+            new_jm_client=lambda: FakeApiClient(cookies=cookies)
+        ),
+    )
+
+    status = adapter.login("alice", "secret", impl="api")
+    assert status["is_logged_in"] is True
+    assert login_attempts == ["broken.example", "healthy.example"]
+    assert [a[0] for a in fav_attempts] == ["broken.example", "healthy.example"]
+    assert adapter._session_domain == "healthy.example"
+    assert adapter._user_client.domain_list[0] == "healthy.example"
+    assert adapter._user_client.retry_times == 5
+    assert "healthy.example" not in adapter._user_client._domain_fail_count
+    assert adapter._user_client["cookies"]["AVS"] == "avs-healthy.example"
+
+    saved = json.loads(config_manager.session_path.read_text(encoding="utf-8"))
+    assert saved["session_domain"] == "healthy.example"
+
+    # 重建适配器后应从 session.json 恢复并置顶 session_domain
+    restored = JMProtocolAdapter()
+    monkeypatch.setattr(
+        restored,
+        "_build_option",
+        lambda impl="api", cookies=None: SimpleNamespace(
+            new_jm_client=lambda: FakeApiClient(cookies=cookies)
+        ),
+    )
+    restored._restore_session()
+    assert restored._session_domain == "healthy.example"
+    assert restored._user_client.domain_list[0] == "healthy.example"
+
+    # 密码错误必须在首个节点立即失败，不得遍历剩余节点
+    login_attempts.clear()
+    fav_attempts.clear()
+    with pytest.raises(RuntimeError, match="帳號或密碼錯誤"):
+        adapter.login("alice", "wrong", impl="api")
+    assert login_attempts == ["broken.example"]
+    assert fav_attempts == []
