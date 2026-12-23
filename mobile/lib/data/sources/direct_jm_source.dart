@@ -1,14 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
-import 'package:dio_http2_adapter/dio_http2_adapter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../core/network/app_proxy.dart';
 import '../../core/network/jm_crypto.dart';
 import '../../core/network/jm_image_decoder.dart';
 import '../../core/storage/secure_credential_store.dart';
@@ -300,12 +299,14 @@ class DirectJmSource implements ComicDataSource {
   }
 
   static HttpClientAdapter _buildOptimalAdapter() {
-    if (AppProxyManager.instance.isProxyActive) {
-      return IOHttpClientAdapter();
-    }
-    return Http2Adapter(
-      ConnectionManager(idleTimeout: const Duration(seconds: 30)),
-      fallbackAdapter: IOHttpClientAdapter(),
+    return IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        client.idleTimeout = const Duration(seconds: 30);
+        client.maxConnectionsPerHost = 12;
+        client.autoUncompress = true;
+        return client;
+      },
     );
   }
   static const List<String> defaultApiDomains = [
@@ -1120,7 +1121,7 @@ class DirectJmSource implements ComicDataSource {
 
     Future<DirectDomainProbeResult> probeImage(String dom) async {
       final clean = dom.trim().split('/').first;
-      final url = 'https://$clean/media/albums/220980_3x4.jpg';
+      final url = 'https://$clean/media/albums/blank.jpg';
       final sw = Stopwatch()..start();
       try {
         final resp = await _dio
