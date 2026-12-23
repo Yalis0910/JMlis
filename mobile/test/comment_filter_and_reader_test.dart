@@ -1,9 +1,17 @@
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jmlis/core/utils/opencc_converter.dart';
 import 'package:jmlis/data/models/comic_models.dart';
 import 'package:jmlis/presentation/reader/reader_screen.dart';
 
 void main() {
+  setUpAll(() {
+    final raw = File('assets/opencc/tw2sp.json').readAsStringSync();
+    OpenCcManager.instance.loadFromJsonStringForTest(raw);
+  });
+
   group('matchCommentBlockedKeyword', () {
     test('returns null when keywords are empty or no match', () {
       expect(matchCommentBlockedKeyword('好看', const []), isNull);
