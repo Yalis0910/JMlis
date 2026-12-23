@@ -5,6 +5,9 @@ import '../../core/i18n/app_i18n.dart';
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
 import '../../core/network/pairing_uri.dart';
+import '../../core/security/app_lock_service.dart';
+import '../../core/storage/media_disk_cache.dart';
+import '../../core/storage/swr_snapshot_store.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -29,12 +32,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late TextEditingController _proxyUserCtrl;
   late TextEditingController _proxyPassCtrl;
   late TextEditingController _blockTagCtrl;
+  late TextEditingController _commentBlockCtrl;
   late TextEditingController _localFavTagCtrl;
   bool _obscureProxyPass = true;
   bool _testingProxy = false;
   bool _probingDomains = false;
   bool _checkingIn = false;
+  bool _clearingCache = false;
+  bool _appLockBusy = false;
   bool _hasCustomDomainState = false;
+  MediaCacheStats? _mediaCacheStats;
+  ({List<String> api, List<String> image}) _customDomains = (api: const [], image: const []);
   ({List<String> api, List<String> image})? _domainSnapshot;
   ({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})? _domainProbe;
   String _tab = 'account';
@@ -42,18 +50,106 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _blockExact = false;
   BlockRuleScope? _blockFilterScope;
 
+  void _showNotice(String message) {
+    if (!mounted) return;
+    final i18n = ref.read(appI18nProvider);
+    showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        content: Text(message),
+        actions: [
+          CupertinoDialogAction(
+            child: Text(i18n.s.ok),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _refreshDirectDomains() async {
     final direct = ref.read(hybridControllerProvider.notifier).directSource;
     final snap = await direct.getDomainSnapshot();
     final status = await direct.getDomainStatus();
+    final custom = await direct.getCustomDomains();
+    final cacheStats = await MediaDiskCache.instance.getStats();
     if (mounted) {
       setState(() {
         _domainSnapshot = snap;
+        _customDomains = custom;
+        _mediaCacheStats = cacheStats;
         _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
             status.pinnedImage.isNotEmpty ||
             status.demotedApi.isNotEmpty ||
-            status.demotedImage.isNotEmpty;
+            status.demotedImage.isNotEmpty ||
+            custom.api.isNotEmpty ||
+            custom.image.isNotEmpty;
       });
+    }
+  }
+
+  Future<void> _promptAddCustomDomain() async {
+    final i18n = ref.read(appI18nProvider);
+    final inputCtrl = TextEditingController();
+    var kind = 'api';
+    final submitted = await showCupertinoDialog<({String kind, String host})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => CupertinoAlertDialog(
+          title: Text(i18n.s.customDomainInputTitle),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CupertinoSlidingSegmentedControl<String>(
+                  groupValue: kind,
+                  children: {
+                    'api': Text('API', style: const TextStyle(fontSize: 12)),
+                    'image': Text('CDN', style: const TextStyle(fontSize: 12)),
+                  },
+                  onValueChanged: (v) {
+                    if (v != null) setDialogState(() => kind = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                CupertinoTextField(
+                  controller: inputCtrl,
+                  placeholder: i18n.s.customDomainInputHint,
+                  autocorrect: false,
+                  textInputAction: TextInputAction.done,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(i18n.s.cancel),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.pop(ctx, (kind: kind, host: inputCtrl.text.trim())),
+              child: Text(i18n.s.ok),
+            ),
+          ],
+        ),
+      ),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 400), inputCtrl.dispose);
+    if (submitted == null || submitted.host.isEmpty || !mounted) return;
+    try {
+      final direct = ref.read(hybridControllerProvider.notifier).directSource;
+      await direct.addCustomDomain(kind: submitted.kind, host: submitted.host);
+      await _refreshDirectDomains();
+      if (!mounted) return;
+      _showNotice(i18n.s.customDomainAdded);
+    } on ArgumentError {
+      if (!mounted) return;
+      _showNotice(i18n.s.customDomainInvalid);
+    } catch (e) {
+      if (!mounted) return;
+      _showNotice('$e');
     }
   }
 
@@ -67,6 +163,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _proxyUserCtrl = TextEditingController(text: s.proxyUsername);
     _proxyPassCtrl = TextEditingController(text: s.proxyPassword);
     _blockTagCtrl = TextEditingController();
+    _commentBlockCtrl = TextEditingController();
     _localFavTagCtrl = TextEditingController();
     Future.microtask(_refreshDirectDomains);
   }
@@ -79,6 +176,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _proxyUserCtrl.dispose();
     _proxyPassCtrl.dispose();
     _blockTagCtrl.dispose();
+    _commentBlockCtrl.dispose();
     _localFavTagCtrl.dispose();
     super.dispose();
   }
@@ -1033,6 +1131,78 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _localFavTagCtrl.clear();
   }
 
+  void _submitCommentBlockKeyword(HybridController ctrl) {
+    final clean = _commentBlockCtrl.text.trim();
+    if (clean.isEmpty) return;
+    ctrl.addCommentBlockedKeyword(clean);
+    _commentBlockCtrl.clear();
+  }
+
+  Future<void> _confirmClearCommentBlockedKeywords(
+    BuildContext context,
+    AppI18n i18n,
+    HybridController ctrl,
+    int count,
+  ) async {
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(i18n.s.commentBlockClearConfirmTitle),
+        content: Text(
+          i18n.fmt(i18n.s.commentBlockClearConfirmMsgTpl, {'count': count}),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: Text(i18n.s.cancel),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            child: Text(i18n.s.blockedClearAll),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await ctrl.clearCommentBlockedKeywords();
+    }
+  }
+
+  Future<void> _toggleAppLock(
+    bool nextEnabled,
+    HybridState state,
+    AppI18n i18n,
+    HybridController ctrl,
+  ) async {
+    if (_appLockBusy) return;
+    setState(() => _appLockBusy = true);
+    try {
+      final available = await AppLockService.instance.isAvailable();
+      if (nextEnabled) {
+        if (!available) {
+          if (mounted) _showNotice(i18n.s.appLockUnavailableMsg);
+          return;
+        }
+        final ok = await AppLockService.instance.authenticate(
+          localizedReason: i18n.s.appLockVerifyEnableReason,
+        );
+        if (!ok || !mounted) return;
+        await ctrl.updateSettings(state.settings.copyWith(appLockEnabled: true));
+      } else {
+        if (available) {
+          final ok = await AppLockService.instance.authenticate(
+            localizedReason: i18n.s.appLockVerifyDisableReason,
+          );
+          if (!ok || !mounted) return;
+        }
+        await ctrl.updateSettings(state.settings.copyWith(appLockEnabled: false));
+      }
+    } finally {
+      if (mounted) setState(() => _appLockBusy = false);
+    }
+  }
+
   Future<void> _confirmClearBlockedTags(
     BuildContext context,
     AppI18n i18n,
@@ -1337,6 +1507,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final visibleEntries = activeFilter == null
         ? parsedEntries
         : parsedEntries.where((e) => (e.parsed?.scope ?? BlockRuleScope.all) == activeFilter).toList();
+    final commentKeywords = state.settings.commentBlockedKeywords;
     final localTags = state.settings.localFavoriteTags;
 
     return Column(
@@ -1595,6 +1766,122 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Text(
             i18n.s.blockedSyntaxHint,
             style: TextStyle(fontSize: 11.5, height: 1.45, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Padding(
+          padding: const EdgeInsets.only(left: 12, right: 8, bottom: 8),
+          child: Row(
+            children: [
+              Text(
+                i18n.s.sectionCommentBlock,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+              ),
+              if (commentKeywords.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '${commentKeywords.length}',
+                  style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context).withValues(alpha: 0.78)),
+                ),
+              ],
+              const Spacer(),
+              if (commentKeywords.isNotEmpty)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  minimumSize: const Size(24, 22),
+                  onPressed: () => _confirmClearCommentBlockedKeywords(
+                    context,
+                    i18n,
+                    ctrl,
+                    commentKeywords.length,
+                  ),
+                  child: Text(
+                    i18n.s.blockedClearAll,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.isDark(context) ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        LiquidSolidCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                child: _buildInlineInputBar(
+                  context: context,
+                  controller: _commentBlockCtrl,
+                  placeholder: i18n.s.commentBlockPlaceholder,
+                  leadingIcon: CupertinoIcons.chat_bubble_text,
+                  buttonLabel: i18n.s.add,
+                  onSubmit: () => _submitCommentBlockKeyword(ctrl),
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                child: commentKeywords.isEmpty
+                    ? _buildEmptyTagBanner(
+                        context,
+                        icon: CupertinoIcons.eye_slash,
+                        title: i18n.s.commentBlockEmptyTitle,
+                        subtitle: i18n.s.commentBlockEmptySub,
+                      )
+                    : Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final kw in commentKeywords)
+                            Container(
+                              padding: const EdgeInsets.fromLTRB(10, 5.5, 6, 5.5),
+                              decoration: BoxDecoration(
+                                color: LiquidTokens.elevated(context),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: LiquidTokens.separator(context)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(CupertinoIcons.eye_slash, size: 12, color: LiquidTokens.muted(context)),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      formatCommentBlockRuleLabel(kw, maxChars: 28),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: LiquidTokens.ink(context),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => ctrl.removeCommentBlockedKeyword(kw),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(3),
+                                      child: Icon(
+                                        CupertinoIcons.xmark,
+                                        size: 11.5,
+                                        color: LiquidTokens.muted(context),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 22),
@@ -1909,6 +2196,60 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        Padding(
+          padding: const EdgeInsets.only(left: 12, bottom: 8),
+          child: Text(
+            i18n.s.sectionAppLock,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        LiquidSolidCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              CupertinoListTile(
+                title: Text(i18n.s.appLockTitle),
+                subtitle: Text(i18n.s.appLockSub),
+                trailing: CupertinoSwitch(
+                  activeTrackColor: LiquidTokens.accent(context),
+                  value: state.settings.appLockEnabled,
+                  onChanged: _appLockBusy
+                      ? null
+                      : (v) => _toggleAppLock(v, state, i18n, ctrl),
+                ),
+              ),
+              if (state.settings.appLockEnabled) ...[
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        i18n.s.appLockTimeoutLabel,
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                      ),
+                      const SizedBox(height: 8),
+                      LiquidSegmentedPill<int>(
+                        value: state.settings.appLockTimeoutSeconds,
+                        items: [
+                          (value: 0, label: i18n.s.appLockTimeoutImmediate),
+                          (value: 30, label: i18n.s.appLockTimeout30s),
+                          (value: 60, label: i18n.s.appLockTimeout1m),
+                          (value: 300, label: i18n.s.appLockTimeout5m),
+                        ],
+                        onChanged: (sec) => ctrl.updateSettings(
+                          state.settings.copyWith(appLockTimeoutSeconds: sec),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -2422,6 +2763,104 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               Container(height: 0.7, color: LiquidTokens.separator(context)),
               CupertinoListTile(
                 title: Text(
+                  i18n.s.refreshOfficialDomainsBtn,
+                  style: TextStyle(color: LiquidTokens.accentStrong(context)),
+                ),
+                onTap: _probingDomains
+                    ? null
+                    : () async {
+                        setState(() => _probingDomains = true);
+                        try {
+                          final direct = ctrl.directSource;
+                          final res = await direct.refreshOfficialDomains();
+                          final snap = await direct.getDomainSnapshot();
+                          final status = await direct.getDomainStatus();
+                          final custom = await direct.getCustomDomains();
+                          if (mounted) {
+                            setState(() {
+                              _domainProbe = res;
+                              _domainSnapshot = snap;
+                              _customDomains = custom;
+                              _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                  status.pinnedImage.isNotEmpty ||
+                                  status.demotedApi.isNotEmpty ||
+                                  status.demotedImage.isNotEmpty ||
+                                  custom.api.isNotEmpty ||
+                                  custom.image.isNotEmpty;
+                            });
+                          }
+                        } finally {
+                          if (mounted) setState(() => _probingDomains = false);
+                        }
+                      },
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              CupertinoListTile(
+                title: Text(
+                  i18n.s.addCustomDomainBtn,
+                  style: TextStyle(color: LiquidTokens.accentStrong(context)),
+                ),
+                trailing: Icon(CupertinoIcons.add_circled, size: 18, color: LiquidTokens.accentStrong(context)),
+                onTap: _probingDomains ? null : _promptAddCustomDomain,
+              ),
+              if (_customDomains.api.isNotEmpty || _customDomains.image.isNotEmpty) ...[
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                for (final entry in [
+                  ..._customDomains.api.map((h) => (kind: 'api', host: h)),
+                  ..._customDomains.image.map((h) => (kind: 'image', host: h)),
+                ])
+                  CupertinoListTile(
+                    title: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.accentSoft(context),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${entry.kind == 'api' ? 'API' : 'CDN'} · ${i18n.s.customDomainTag}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.accentStrong(context),
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            entry.host,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                    trailing: CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(28, 28),
+                      onPressed: () async {
+                        await ctrl.directSource.removeCustomDomain(
+                          kind: entry.kind,
+                          host: entry.host,
+                        );
+                        await _refreshDirectDomains();
+                        if (!mounted) return;
+                        _showNotice(i18n.s.customDomainRemoved);
+                      },
+                      child: const Icon(
+                        CupertinoIcons.trash,
+                        size: 16,
+                        color: CupertinoColors.destructiveRed,
+                      ),
+                    ),
+                  ),
+              ],
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              CupertinoListTile(
+                title: Text(
                   i18n.s.resetDirectDomainsBtn,
                   style: TextStyle(
                     color: _hasCustomDomainState
@@ -2628,6 +3067,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Text(
             i18n.s.directDomainsNote,
             style: TextStyle(fontSize: 11.5, height: 1.45, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Padding(
+          padding: const EdgeInsets.only(left: 12, bottom: 8),
+          child: Text(
+            i18n.s.mediaCacheSectionTitle,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        LiquidSolidCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              CupertinoListTile(
+                title: Text(
+                  _mediaCacheStats == null || _mediaCacheStats!.totalFiles == 0
+                      ? i18n.s.mediaCacheEmpty
+                      : i18n.fmt(i18n.s.mediaCacheStatsTpl, {
+                          'covers': _mediaCacheStats!.coverFiles,
+                          'pages': _mediaCacheStats!.pageFiles,
+                          'mb': (_mediaCacheStats!.totalBytes / (1024 * 1024)).toStringAsFixed(1),
+                        }),
+                  style: const TextStyle(fontSize: 13.5),
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              CupertinoListTile(
+                title: Text(
+                  i18n.s.clearMediaCacheBtn,
+                  style: const TextStyle(
+                    color: CupertinoColors.destructiveRed,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                trailing: _clearingCache ? const CupertinoActivityIndicator() : null,
+                onTap: _clearingCache
+                    ? null
+                    : () async {
+                        setState(() => _clearingCache = true);
+                        try {
+                          await MediaDiskCache.instance.clearAll();
+                          await SwrSnapshotStore.instance.clearAll();
+                          PaintingBinding.instance.imageCache.clear();
+                          final stats = await MediaDiskCache.instance.getStats();
+                          if (mounted) {
+                            setState(() => _mediaCacheStats = stats);
+                            _showNotice(i18n.s.clearMediaCacheDone);
+                          }
+                        } finally {
+                          if (mounted) setState(() => _clearingCache = false);
+                        }
+                      },
+              ),
+            ],
           ),
         ),
       ],

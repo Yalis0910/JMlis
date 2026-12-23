@@ -1537,10 +1537,11 @@ def test_domain_probe_and_pin(tmp_path: Path, monkeypatch):
         if "html-one" in url:
             return SimpleNamespace(status_code=200, text="<html>ok</html>", content=b"<html>ok</html>")
         if "slow-cdn" in url:
-            return SimpleNamespace(status_code=503, text="err", content=b"")
-        return SimpleNamespace(status_code=200, text="", content=b"img-bytes")
+            return SimpleNamespace(status_code=503, text="err", content=b"", headers={"content-type": "text/plain"})
+        return SimpleNamespace(status_code=200, text="", content=b"img-bytes", headers={"content-type": "image/jpeg"})
 
     monkeypatch.setattr(curl_requests, "get", fake_get)
+    monkeypatch.setattr(curl_requests, "head", fake_get)
 
     with TestClient(app) as client:
         r_probe = client.post("/api/v2/system/domains/probe")

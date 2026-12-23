@@ -1,8 +1,9 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { api, ApiError } from './api/client';
+import { api, ApiError, getPanelToken } from './api/client';
 import { useAppStore } from './stores/useAppStore';
+import { clearSwrCache } from './utils/swrCache';
 import { syncPreferencesOnBoot } from './utils/tagSync';
 import { LiquidLayout } from './components/liquid/LiquidLayout';
 import { LiquidGlass } from './components/liquid/LiquidGlass';
@@ -26,8 +27,11 @@ import { CreatorWorkDetailPage } from './features/creator/CreatorWorkDetailPage'
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      staleTime: 2 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
       retry: (count, err) => {
         if (err instanceof ApiError && err.status === 401) {
+          clearSwrCache();
           useAppStore.getState().setPinRequired(true);
           return false;
         }
@@ -93,20 +97,24 @@ function GlobalToastViewport() {
 function AppShell() {
   const { pinRequired, setPinRequired } = useAppStore();
 
-  const { data: health } = useQuery({
+  const { data: health, isPending: healthPending, isError: healthError } = useQuery({
     queryKey: ['health'],
     queryFn: api.health,
   });
 
+  const hasToken = Boolean(getPanelToken());
+  const needsPinGate = pinRequired || Boolean(health?.pin_enabled && !hasToken);
+
   useEffect(() => {
-    if (health?.pin_enabled && !localStorage.getItem('jm_panel_token')) {
+    if (health?.pin_enabled && !hasToken) {
+      clearSwrCache();
       setPinRequired(true);
     } else if (health) {
       void syncPreferencesOnBoot();
     }
-  }, [health, setPinRequired]);
+  }, [health, hasToken, setPinRequired]);
 
-  if (pinRequired) {
+  if (needsPinGate) {
     return (
       <PinLockScreen
         onUnlocked={() => {
@@ -115,6 +123,10 @@ function AppShell() {
         }}
       />
     );
+  }
+
+  if (!hasToken && healthPending && !healthError) {
+    return <div className="min-h-screen" style={{ backgroundColor: 'var(--liquid-canvas)' }} />;
   }
 
   return (

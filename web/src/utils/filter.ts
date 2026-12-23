@@ -293,3 +293,198 @@ export function filterBlockedNovels<
   }
   return { visible, hiddenCount };
 }
+
+const COMMENT_NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
+const COMMENT_USER_PREFIX_RE = /^(?:user|用户|用戶)\s*[:：]\s*/i;
+const LEADING_EQUALS_RE = /^[=＝]+/;
+const COMMENT_RULE_MAX_RUNES = 120;
+const SPAM_COMPACT_MIN_LEN = 6;
+const SPAM_FUZZY_RULE_MIN_LEN = 12;
+const SPAM_FUZZY_CAND_MIN_LEN = 10;
+const SPAM_FUZZY_MIN_LEN_RATIO = 0.65;
+const SPAM_FUZZY_DICE_THRESHOLD = 0.72;
+
+function takeRunes(text: string, maxRunes: number): string {
+  if (maxRunes <= 0 || !text) return '';
+  const chars = Array.from(text);
+  if (chars.length <= maxRunes) return text;
+  return chars.slice(0, maxRunes).join('');
+}
+
+function runeLength(text: string): number {
+  return text ? Array.from(text).length : 0;
+}
+
+export function compactCommentText(text: string): string {
+  if (!text) return '';
+  return text.replace(COMMENT_NON_WORD_RE, '');
+}
+
+export function commentBigramDiceSimilarity(a: string, b: string): number {
+  const ra = Array.from(a);
+  const rb = Array.from(b);
+  if (ra.length < 2 || rb.length < 2) return 0;
+  const counts = new Map<string, number>();
+  for (let i = 0; i < ra.length - 1; i += 1) {
+    const key = `${ra[i]}\u0000${ra[i + 1]}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let intersection = 0;
+  for (let i = 0; i < rb.length - 1; i += 1) {
+    const key = `${rb[i]}\u0000${rb[i + 1]}`;
+    const left = counts.get(key) ?? 0;
+    if (left > 0) {
+      intersection += 1;
+      counts.set(key, left - 1);
+    }
+  }
+  return (2 * intersection) / ((ra.length - 1) + (rb.length - 1));
+}
+
+export function buildCommentContentBlockRule(rawContent: string): string {
+  const norm = normalizeHalfWidth(rawContent);
+  if (!norm) return '';
+  const capped = takeRunes(norm, COMMENT_RULE_MAX_RUNES).trim();
+  if (!capped) return '';
+  const compactLen = runeLength(compactCommentText(capped.toLowerCase()));
+  if (compactLen < 4) {
+    return `=${capped}`;
+  }
+  if (LEADING_EQUALS_RE.test(capped)) {
+    const stripped = capped.replace(LEADING_EQUALS_RE, '').trim();
+    if (runeLength(compactCommentText(stripped.toLowerCase())) >= 4) {
+      return stripped;
+    }
+    return `=${capped}`;
+  }
+  if (COMMENT_USER_PREFIX_RE.test(capped)) {
+    const stripped = capped.replace(COMMENT_USER_PREFIX_RE, '').trim();
+    if (runeLength(compactCommentText(stripped.toLowerCase())) >= 4) {
+      return stripped;
+    }
+    return `=${capped}`;
+  }
+  return capped;
+}
+
+export function buildCommentUserBlockRule(rawUsername: string): string {
+  const clean = normalizeHalfWidth(rawUsername);
+  return clean ? `user:${clean}` : '';
+}
+
+export function formatCommentBlockRuleLabel(rule: string, maxChars = 24): string {
+  const clean = normalizeHalfWidth(rule);
+  if (!clean) return '';
+  let prefix = '';
+  let body = clean;
+  if (clean.startsWith('=')) {
+    body = clean.slice(1).trim();
+  } else if (COMMENT_USER_PREFIX_RE.test(clean)) {
+    prefix = '@';
+    body = clean.replace(COMMENT_USER_PREFIX_RE, '').trim();
+  }
+  const display = `${prefix}${body}`;
+  if (runeLength(display) > maxChars) {
+    return `${takeRunes(display, maxChars)}…`;
+  }
+  return display;
+}
+
+/**
+ * Returns the first matching comment filter rule (case-insensitive,
+ * half-width normalized, OpenCC Traditional<->Simplified tolerant,
+ * plus anti-obfuscation compact match and near-duplicate spam detection),
+ * or null.
+ */
+export function matchCommentBlockedKeyword(
+  content: string,
+  keywords: string[],
+  username = ''
+): string | null {
+  if (!keywords || keywords.length === 0) return null;
+  const contentVariants = buildTextVariants(content);
+  const userVariants = username && username.trim() ? buildTextVariants(username) : [];
+  if (contentVariants.length === 0 && userVariants.length === 0) return null;
+
+  const contentCompacts = Array.from(
+    new Set(contentVariants.map(compactCommentText).filter(Boolean))
+  );
+  const userCompacts = Array.from(
+    new Set(userVariants.map(compactCommentText).filter(Boolean))
+  );
+
+  for (const raw of keywords) {
+    const clean = normalizeHalfWidth(raw);
+    if (!clean) continue;
+
+    // Case 1: Exact content rule (=term)
+    if (clean.startsWith('=')) {
+      const term = clean.slice(1).trim();
+      if (!term || contentVariants.length === 0) continue;
+      const kwVariants = buildTextVariants(term);
+      const kwCompacts = Array.from(
+        new Set(kwVariants.map(compactCommentText).filter(Boolean))
+      );
+      if (
+        contentVariants.some((cv) => kwVariants.includes(cv)) ||
+        (kwCompacts.length > 0 && contentCompacts.some((cc) => kwCompacts.includes(cc)))
+      ) {
+        return clean;
+      }
+      continue;
+    }
+
+    // Case 2: Exact username rule (user:name)
+    if (COMMENT_USER_PREFIX_RE.test(clean)) {
+      const targetUser = clean.replace(COMMENT_USER_PREFIX_RE, '').trim();
+      if (!targetUser || userVariants.length === 0) continue;
+      const kwVariants = buildTextVariants(targetUser);
+      if (userVariants.some((uv) => kwVariants.includes(uv))) {
+        return clean;
+      }
+      continue;
+    }
+
+    // Case 3: Plain keyword / spam content rule
+    const kwVariants = buildTextVariants(clean);
+    // Layer 1: direct substring on content or username
+    for (const kv of kwVariants) {
+      if (contentVariants.some((c) => c.includes(kv)) || userVariants.some((u) => u.includes(kv))) {
+        return clean;
+      }
+    }
+
+    // Layer 2: anti-obfuscation compact substring (strips punctuation/spaces/zero-width)
+    const kwCompacts = Array.from(
+      new Set(
+        kwVariants
+          .map(compactCommentText)
+          .filter((s) => runeLength(s) >= SPAM_COMPACT_MIN_LEN)
+      )
+    );
+    if (kwCompacts.length === 0) continue;
+
+    for (const kc of kwCompacts) {
+      if (contentCompacts.some((cc) => cc.includes(kc)) || userCompacts.some((uc) => uc.includes(kc))) {
+        return clean;
+      }
+    }
+
+    // Layer 3: near-duplicate spam clone detection (bigram Dice similarity on content)
+    for (const kc of kwCompacts) {
+      const kcLen = runeLength(kc);
+      if (kcLen < SPAM_FUZZY_RULE_MIN_LEN) continue;
+      for (const cc of contentCompacts) {
+        const ccLen = runeLength(cc);
+        if (ccLen < SPAM_FUZZY_CAND_MIN_LEN) continue;
+        const minLen = Math.min(kcLen, ccLen);
+        const maxLen = Math.max(kcLen, ccLen);
+        if (minLen / maxLen < SPAM_FUZZY_MIN_LEN_RATIO) continue;
+        if (commentBigramDiceSimilarity(cc, kc) >= SPAM_FUZZY_DICE_THRESHOLD) {
+          return clean;
+        }
+      }
+    }
+  }
+  return null;
+}

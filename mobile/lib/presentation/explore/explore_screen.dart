@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/storage/swr_snapshot_store.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
@@ -81,7 +82,32 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     super.dispose();
   }
 
+  String _swrScope() {
+    final s = ref.read(hybridControllerProvider);
+    final uid = s.account.isLoggedIn
+        ? (s.account.uid.isNotEmpty ? s.account.uid : s.account.username)
+        : '';
+    return SwrSnapshotStore.scopeKey(s.activeMode.name, uid);
+  }
+
   Future<void> _loadCategoriesMeta() async {
+    final scope = _swrScope();
+    // SWR：先渲染本地分类元数据快照，随后后台静默刷新
+    try {
+      final cachedMeta = await SwrSnapshotStore.instance.readJson(scope, SwrSnapshotStore.slotCategories);
+      if (cachedMeta != null && mounted) {
+        final meta = SwrSnapshotStore.categoryMetaFromJson(cachedMeta);
+        if (meta.categories.isNotEmpty) {
+          setState(() {
+            _categories = meta.categories;
+            if (meta.subCategories.isNotEmpty) _subCategoriesMap = meta.subCategories;
+            if (meta.blocks.isNotEmpty) _tagBlocks = meta.blocks;
+            if (_hotTags.isEmpty && meta.hotTags.isNotEmpty) _hotTags = meta.hotTags;
+          });
+        }
+      }
+    } catch (_) {}
+
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       final metaFuture = src.getCategoriesMeta();
@@ -101,6 +127,13 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
           _hotTags = hot.isNotEmpty ? hot : meta.hotTags;
         });
       }
+      if (meta.categories.isNotEmpty) {
+        unawaited(SwrSnapshotStore.instance.writeJson(
+          scope,
+          SwrSnapshotStore.slotCategories,
+          SwrSnapshotStore.categoryMetaToJson(meta),
+        ));
+      }
     } catch (_) {}
   }
 
@@ -109,10 +142,47 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       return _doSearch(_query, page: _page);
     }
     final seq = ++_requestSeq;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    final scope = _swrScope();
+    final isDefaultRankingFirstPage =
+        _tab == 'ranking' && _rankType == 'latest' && _category == '0' && _page == 1;
+
+    if (isDefaultRankingFirstPage && _items.isEmpty) {
+      try {
+        final snap = await SwrSnapshotStore.instance.readJson(scope, SwrSnapshotStore.slotExploreDefault);
+        if (snap != null && mounted && seq == _requestSeq) {
+          final ctrl = ref.read(hybridControllerProvider.notifier);
+          final isLan = ref.read(hybridControllerProvider).activeMode == ActiveMode.lanServer;
+          final String Function(String)? resolveCover = isLan ? (u) => ctrl.lanSource.resolveMediaUrl(u) : null;
+          final token = ctrl.currentState.settings.panelToken;
+          final Map<String, String> headers = isLan && token.isNotEmpty
+              ? {'X-Panel-Token': token}
+              : const <String, String>{};
+          final albums = ((snap['albums'] as List?) ?? const [])
+              .whereType<Map>()
+              .map((e) => SwrSnapshotStore.comicSummaryFromJson(
+                    Map<String, dynamic>.from(e),
+                    resolveCoverUrl: resolveCover,
+                    coverHeaders: headers,
+                  ))
+              .toList();
+          if (albums.isNotEmpty) {
+            setState(() {
+              _items = albums;
+              _pageCount = (snap['page_count'] is num) ? (snap['page_count'] as num).toInt() : 1;
+              _pageSize = (snap['page_size'] is num) ? (snap['page_size'] as num).toInt() : 40;
+              _loading = false;
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (mounted && seq == _requestSeq) {
+      setState(() {
+        _loading = !(isDefaultRankingFirstPage && _items.isNotEmpty);
+        _error = null;
+      });
+    }
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       if (_tab == 'ranking') {
@@ -123,6 +193,17 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
             _pageCount = res.pageCount;
             _pageSize = res.pageSize;
           });
+          if (isDefaultRankingFirstPage && res.albums.isNotEmpty) {
+            unawaited(SwrSnapshotStore.instance.writeJson(
+              scope,
+              SwrSnapshotStore.slotExploreDefault,
+              {
+                'albums': res.albums.map(SwrSnapshotStore.comicSummaryToJson).toList(),
+                'page_count': res.pageCount,
+                'page_size': res.pageSize,
+              },
+            ));
+          }
           _triggerTagEnrichment();
         }
       } else if (_tab == 'filter') {
@@ -172,7 +253,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         }
       }
     } catch (e) {
-      if (mounted && seq == _requestSeq) setState(() => _error = '$e');
+      if (mounted && seq == _requestSeq) {
+        if (!(isDefaultRankingFirstPage && _items.isNotEmpty)) {
+          setState(() => _error = '$e');
+        }
+      }
     } finally {
       if (mounted && seq == _requestSeq) setState(() => _loading = false);
     }
@@ -1031,7 +1116,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       return ModernComicCard(
                         album: a,
                         rank: (_query.isEmpty && _tab == 'ranking') ? (_page - 1) * _pageSize + idx + 1 : null,
-                        onTap: () => openAlbumDetailScreen(context, a.albumId),
+                        onTap: () => openAlbumDetailScreen(context, a.albumId, initialSummary: a),
                       );
                     },
                     childCount: visibleItems.length,

@@ -197,6 +197,12 @@ jobs:
           -keep class com.google.crypto.tink.** { *; }
           -dontwarn com.google.crypto.tink.**
 
+          # local_auth / AndroidX Biometric
+          -keep class androidx.biometric.** { *; }
+          -dontwarn androidx.biometric.**
+          -keep class androidx.fragment.app.** { *; }
+          -dontwarn androidx.fragment.app.**
+
           # Preserve BroadcastReceiver / Activity callbacks
           -keepclassmembers class * extends android.content.BroadcastReceiver {
               public void onReceive(android.content.Context, android.content.Intent);
@@ -263,6 +269,8 @@ jobs:
               text = text.replace("<application", "<uses-permission android:name=\"android.permission.CAMERA\"/>\n    <application", 1)
           if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
               text = text.replace("<application", "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>\n    <application", 1)
+          if "android.permission.USE_BIOMETRIC" not in text:
+              text = text.replace("<application", "<uses-permission android:name=\"android.permission.USE_BIOMETRIC\"/>\n    <application", 1)
           if "<queries>" not in text:
               queries_block = (
                   "    <queries>\n"
@@ -277,6 +285,69 @@ jobs:
           if "usesCleartextTraffic" not in text:
               text = text.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"", 1)
           manifest.write_text(text, encoding="utf-8")
+
+          # Patch MainActivity to extend FlutterFragmentActivity (required by local_auth BiometricPrompt)
+          main_src_root = Path("android/app/src/main")
+          patched_activity = False
+          for kt in main_src_root.rglob("MainActivity.kt"):
+              src = kt.read_text(encoding="utf-8")
+              if "FlutterFragmentActivity" not in src:
+                  if "import io.flutter.embedding.android.FlutterActivity" in src:
+                      src = src.replace(
+                          "import io.flutter.embedding.android.FlutterActivity",
+                          "import io.flutter.embedding.android.FlutterFragmentActivity",
+                      )
+                  else:
+                      src = re.sub(
+                          r"(package\s+[^\n]+\n)",
+                          r"\1\nimport io.flutter.embedding.android.FlutterFragmentActivity\n",
+                          src,
+                          count=1,
+                      )
+                  src = re.sub(r"\bFlutterActivity\s*\(\s*\)", "FlutterFragmentActivity()", src)
+                  if "FlutterFragmentActivity" not in src:
+                      raise SystemExit(f"Failed to patch {kt} to FlutterFragmentActivity")
+                  kt.write_text(src, encoding="utf-8")
+              patched_activity = True
+          for jv in main_src_root.rglob("MainActivity.java"):
+              src = jv.read_text(encoding="utf-8")
+              if "FlutterFragmentActivity" not in src:
+                  if "import io.flutter.embedding.android.FlutterActivity;" in src:
+                      src = src.replace(
+                          "import io.flutter.embedding.android.FlutterActivity;",
+                          "import io.flutter.embedding.android.FlutterFragmentActivity;",
+                      )
+                  else:
+                      src = re.sub(
+                          r"(package\s+[^;]+;\n)",
+                          r"\1\nimport io.flutter.embedding.android.FlutterFragmentActivity;\n",
+                          src,
+                          count=1,
+                      )
+                  src = re.sub(r"\bextends\s+FlutterActivity\b", "extends FlutterFragmentActivity", src)
+                  if "FlutterFragmentActivity" not in src:
+                      raise SystemExit(f"Failed to patch {jv} to FlutterFragmentActivity")
+                  jv.write_text(src, encoding="utf-8")
+              patched_activity = True
+          if not patched_activity:
+              raise SystemExit("Could not locate MainActivity.kt or MainActivity.java under android/app/src/main")
+
+          # Patch styles.xml to inherit from Theme.AppCompat so BiometricPrompt/fallback never crashes
+          for style_path, fallback_theme in [
+              (Path("android/app/src/main/res/values/styles.xml"), "Theme.AppCompat.Light.NoActionBar"),
+              (Path("android/app/src/main/res/values-night/styles.xml"), "Theme.AppCompat.NoActionBar"),
+          ]:
+              if style_path.exists():
+                  stxt = style_path.read_text(encoding="utf-8")
+                  stxt = stxt.replace(
+                      'parent="@android:style/Theme.Light.NoTitleBar"',
+                      f'parent="{fallback_theme}"',
+                  )
+                  stxt = stxt.replace(
+                      'parent="@android:style/Theme.Black.NoTitleBar"',
+                      f'parent="{fallback_theme}"',
+                  )
+                  style_path.write_text(stxt, encoding="utf-8")
           '
       - name: Install Flutter packages
         working-directory: mobile

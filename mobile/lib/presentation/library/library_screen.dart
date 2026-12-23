@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/storage/swr_snapshot_store.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/repositories/offline_archive_helper.dart';
@@ -101,6 +102,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   String _favCacheKey(ActiveMode mode) => '${mode.name}|$_folderId|$_orderBy|$_page';
 
+  String _swrScope(HybridState s) {
+    final uid = s.account.isLoggedIn
+        ? (s.account.uid.isNotEmpty ? s.account.uid : s.account.username)
+        : '';
+    return SwrSnapshotStore.scopeKey(s.activeMode.name, uid);
+  }
+
   Future<void> _loadFavorites({bool forceRefresh = false}) async {
     if (!mounted) return;
     final hybrid = ref.read(hybridControllerProvider);
@@ -122,7 +130,42 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
 
     final reqId = ++_favRequestSeq;
-    if (mounted) {
+    final scope = _swrScope(hybrid);
+    final isDefaultFavFirstPage =
+        _folderId == '0' && _orderBy == 'mr' && _page == 1 && !forceRefresh;
+    var hydratedFromDisk = false;
+
+    if (isDefaultFavFirstPage && _favResult == null) {
+      try {
+        final snap = await SwrSnapshotStore.instance.readJson(scope, SwrSnapshotStore.slotFavoritesDefault);
+        if (snap != null && mounted && reqId == _favRequestSeq) {
+          final ctrl = ref.read(hybridControllerProvider.notifier);
+          final isLan = hybrid.activeMode == ActiveMode.lanServer;
+          final String Function(String)? resolveCover = isLan ? (u) => ctrl.lanSource.resolveMediaUrl(u) : null;
+          final token = ctrl.currentState.settings.panelToken;
+          final Map<String, String> headers = isLan && token.isNotEmpty
+              ? {'X-Panel-Token': token}
+              : const <String, String>{};
+          final restored = SwrSnapshotStore.favoritePageFromJson(
+            snap,
+            resolveCoverUrl: resolveCover,
+            coverHeaders: headers,
+          );
+          if (restored.albums.isNotEmpty || restored.folders.isNotEmpty) {
+            hydratedFromDisk = true;
+            setState(() {
+              _favResult = restored;
+              if (restored.folders.isNotEmpty) _folders = restored.folders;
+              _favLoading = false;
+              _favError = null;
+              _favAuthExpired = false;
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (mounted && reqId == _favRequestSeq && !hydratedFromDisk) {
       setState(() {
         _favLoading = true;
         _favError = null;
@@ -141,16 +184,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           if (res.folders.isNotEmpty || _folderId == '0') {
             _folders = res.folders;
           }
+          _favError = null;
+          _favAuthExpired = false;
         });
+        if (isDefaultFavFirstPage) {
+          unawaited(SwrSnapshotStore.instance.writeJson(
+            scope,
+            SwrSnapshotStore.slotFavoritesDefault,
+            SwrSnapshotStore.favoritePageToJson(res),
+          ));
+        }
       }
     } catch (e) {
       if (mounted && reqId == _favRequestSeq) {
         final expired = isSessionExpiredError(e);
-        final i18n = ref.read(appI18nProvider);
-        setState(() {
-          _favAuthExpired = expired;
-          _favError = expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '');
-        });
+        if (!hydratedFromDisk || expired) {
+          final i18n = ref.read(appI18nProvider);
+          setState(() {
+            _favAuthExpired = expired;
+            _favError = expired ? i18n.s.sessionExpiredMessage : '$e'.replaceFirst('Exception: ', '');
+          });
+        }
       }
     } finally {
       if (mounted && reqId == _favRequestSeq) {
@@ -1638,7 +1692,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                     child: ModernComicCard(
                       album: a,
-                      onTap: () => openAlbumDetailScreen(context, a.albumId),
+                      onTap: () => openAlbumDetailScreen(context, a.albumId, initialSummary: a),
                     ),
                   );
                 },

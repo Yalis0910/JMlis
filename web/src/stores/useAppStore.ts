@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { normalizeHalfWidth } from '../utils/filter';
 import type { AppLanguage, RemoteConversionMode } from '../utils/opencc';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -45,6 +46,10 @@ interface AppStore {
   setReaderBrightness: (v: number) => void;
   pageGap: number;
   setPageGap: (px: number) => void;
+  readerDragLock: boolean;
+  setReaderDragLock: (v: boolean) => void;
+  readerSideInset: number;
+  setReaderSideInset: (pct: number) => void;
   readerBg: ReaderBackdropMode;
   setReaderBg: (bg: ReaderBackdropMode) => void;
   novelReaderBg: ReaderBackdropMode;
@@ -61,6 +66,10 @@ interface AppStore {
   addBlockedTag: (tag: string) => void;
   removeBlockedTag: (tag: string) => void;
   clearBlockedTags: () => void;
+  commentBlockedKeywords: string[];
+  addCommentBlockedKeyword: (keyword: string) => void;
+  removeCommentBlockedKeyword: (keyword: string) => void;
+  clearCommentBlockedKeywords: () => void;
 
   recentSearches: string[];
   addRecentSearch: (q: string) => void;
@@ -119,6 +128,11 @@ export const useAppStore = create<AppStore>()(
         set({ readerBrightness: Math.max(40, Math.min(100, readerBrightness)) }),
       pageGap: 8,
       setPageGap: (pageGap) => set({ pageGap }),
+      readerDragLock: false,
+      setReaderDragLock: (readerDragLock) => set({ readerDragLock }),
+      readerSideInset: 0,
+      setReaderSideInset: (readerSideInset) =>
+        set({ readerSideInset: Math.max(0, Math.min(30, Math.round(readerSideInset))) }),
       readerBg: 'obsidian',
       setReaderBg: (readerBg) => set({ readerBg }),
       novelReaderBg: 'paper',
@@ -168,6 +182,27 @@ export const useAppStore = create<AppStore>()(
           blockedTags: [],
           blockedTagsUpdatedAt: Date.now(),
         }),
+      commentBlockedKeywords: [],
+      addCommentBlockedKeyword: (keyword) => {
+        const clean = normalizeHalfWidth(keyword);
+        if (!clean) return;
+        const lower = clean.toLowerCase();
+        const exists = get().commentBlockedKeywords.some(
+          (k) => normalizeHalfWidth(k).toLowerCase() === lower
+        );
+        if (!exists) {
+          set({ commentBlockedKeywords: [...get().commentBlockedKeywords, clean] });
+        }
+      },
+      removeCommentBlockedKeyword: (keyword) => {
+        const targetLower = normalizeHalfWidth(keyword).toLowerCase();
+        set({
+          commentBlockedKeywords: get().commentBlockedKeywords.filter(
+            (k) => k !== keyword && normalizeHalfWidth(k).toLowerCase() !== targetLower
+          ),
+        });
+      },
+      clearCommentBlockedKeywords: () => set({ commentBlockedKeywords: [] }),
 
       recentSearches: [],
       addRecentSearch: (q) => {
@@ -246,12 +281,15 @@ export const useAppStore = create<AppStore>()(
         doublePageCoverOffset: state.doublePageCoverOffset,
         readerBrightness: state.readerBrightness,
         pageGap: state.pageGap,
+        readerDragLock: state.readerDragLock,
+        readerSideInset: state.readerSideInset,
         readerBg: state.readerBg,
         novelReaderBg: state.novelReaderBg,
         autoScrollSpeed: state.autoScrollSpeed,
         downloadNotifications: state.downloadNotifications,
         blockedTags: state.blockedTags,
         blockedTagsUpdatedAt: state.blockedTagsUpdatedAt,
+        commentBlockedKeywords: state.commentBlockedKeywords,
         enrichBlockedTags: state.enrichBlockedTags,
         recentSearches: state.recentSearches,
         quickTags: state.quickTags,

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -22,7 +22,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, withPanelToken, type CommentItem, type DownloadTask } from '../../api/client';
+import { api, withPanelToken, type AlbumSummary, type CommentItem, type DownloadTask } from '../../api/client';
 import { useAppStore } from '../../stores/useAppStore';
 import { BottomSheet, InsetGroup, InsetRow, PaginationBar } from '../../components/liquid/LiquidControls';
 import { ComicCard } from '../../components/liquid/ComicCard';
@@ -49,6 +49,9 @@ import { useI18n } from '../../i18n/useI18n';
 export function AlbumDetailPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeSummary = (location.state as { summary?: AlbumSummary } | null)?.summary;
+  const previewSummary = routeSummary && routeSummary.album_id === id ? routeSummary : null;
   const queryClient = useQueryClient();
   const { t, td } = useI18n();
   const { gridClass } = useComicGrid();
@@ -355,6 +358,73 @@ export function AlbumDetailPage() {
   }, [album, epReverse]);
 
   if (isLoading) {
+    if (previewSummary) {
+      const previewTitle = td(previewSummary.title) || `JM${previewSummary.album_id}`;
+      const previewAuthor = td(previewSummary.author);
+      return (
+        <div className="space-y-6">
+          <section className="relative overflow-hidden rounded-[28px] liquid-scene-stage text-white shadow-[0_20px_50px_-20px_rgba(19,37,41,0.45)]">
+            {canShowBackdrop && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 opacity-30 blur-3xl scale-125 bg-cover bg-center"
+                style={{ backgroundImage: `url(${withPanelToken(previewSummary.cover_url)})` }}
+              />
+            )}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(125deg, rgba(23, 43, 50, 0.88) 16%, rgba(37, 65, 74, 0.62) 68%, rgba(23, 43, 50, 0.84) 100%)',
+              }}
+            />
+            <div className="relative z-10 p-5 sm:p-8 space-y-6">
+              <LiquidGlass variant="clear" tone="dark" radius={999} interactive className="inline-block">
+                <button
+                  type="button"
+                  onClick={() => navigate(-1)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13.5px] font-medium text-white cursor-pointer liquid-focus-ring"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  {t('common.back')}
+                </button>
+              </LiquidGlass>
+              <div className="flex flex-col sm:flex-row gap-6 items-center sm:items-start">
+                <div className="w-40 sm:w-48 aspect-[3/4] rounded-[18px] overflow-hidden shrink-0 shadow-xl">
+                  <CoverImage src={previewSummary.cover_url} alt={previewTitle} fallbackTitle={previewTitle} />
+                </div>
+                <div className="flex-1 min-w-0 space-y-3 text-center sm:text-left">
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[12px] font-medium bg-white/15 tabular-nums">
+                    JM{previewSummary.album_id}
+                  </div>
+                  <h1 className="text-[22px] sm:text-[26px] font-bold leading-snug">{previewTitle}</h1>
+                  {previewAuthor && <p className="text-[14px] text-white/80">{previewAuthor}</p>}
+                  {previewSummary.tags && previewSummary.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 justify-center sm:justify-start pt-1">
+                      {previewSummary.tags.slice(0, 8).map((tag) => (
+                        <span key={tag} className="px-2.5 py-0.5 rounded-full text-[11.5px] bg-white/12 text-white/90">
+                          #{td(tag)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="h-10 w-44 rounded-full bg-white/15 animate-pulse mx-auto sm:mx-0 mt-3" />
+                </div>
+              </div>
+            </div>
+          </section>
+          <div className="liquid-solid-card p-6 space-y-3">
+            <div className="h-5 w-32 rounded-full skeleton-shimmer" />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-11 rounded-2xl skeleton-shimmer" />
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="space-y-6">
         <div className="liquid-solid-card p-6 flex flex-col sm:flex-row gap-6">

@@ -311,7 +311,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                     final album = visibleItems[idx];
                     return ModernComicCard(
                       album: album,
-                      onTap: () => openAlbumDetailScreen(context, album.albumId),
+                      onTap: () => openAlbumDetailScreen(context, album.albumId, initialSummary: album),
                     );
                   },
                   childCount: visibleItems.length,

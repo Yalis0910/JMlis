@@ -87,4 +87,144 @@ void main() {
     final restoredBmp = img.decodeImage(bmpBytes)!;
     expect(restoredBmp.getPixel(10, 4).r > 200, isTrue);
   });
+
+  test('decodeStripsSync row-copy matches reference algorithm for RGBA odd height', () {
+    const w = 17;
+    const h = 73; // odd height not divisible by num=6
+    const num = 6;
+    final orig = img.Image(width: w, height: h, numChannels: 4, format: img.Format.uint8);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        orig.setPixelRgba(x, y, (x * 13) % 256, (y * 3) % 256, ((x + y) * 5) % 256, 255);
+      }
+    }
+
+    final scrambled = img.Image(width: w, height: h, numChannels: 4, format: img.Format.uint8);
+    final over = h % num;
+    final baseMove = h ~/ num;
+    for (var i = 0; i < num; i++) {
+      final ySrc = baseMove * i + (i == 0 ? 0 : over);
+      final yDst = h - (baseMove * (i + 1)) - over;
+      final sliceH = i == 0 ? baseMove + over : baseMove;
+      final crop = img.copyCrop(orig, x: 0, y: ySrc, width: w, height: sliceH);
+      img.compositeImage(scrambled, crop, dstX: 0, dstY: yDst);
+    }
+
+    final restoredBmpBytes = JmImageDecoder.decodeStripsSync(
+      Uint8List.fromList(img.encodePng(scrambled)),
+      num,
+      fastBmp: true,
+    );
+    final restored = img.decodeImage(restoredBmpBytes)!;
+    expect(restored.width, w);
+    expect(restored.height, h);
+    for (var y = 0; y < h; y += 5) {
+      for (var x = 0; x < w; x += 4) {
+        final pOrig = orig.getPixel(x, y);
+        final pRest = restored.getPixel(x, y);
+        expect(pRest.r, pOrig.r);
+        expect(pRest.g, pOrig.g);
+        expect(pRest.b, pOrig.b);
+      }
+    }
+  });
+
+  group('isSupportedImageBytes', () {
+    test('accepts JPEG, PNG, GIF, WebP, BMP, AVIF/HEIF, and ICO headers', () {
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+          contentType: 'image/jpeg',
+        ),
+        isTrue,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+          contentType: 'image/png',
+        ),
+        isTrue,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList('GIF89a'.codeUnits),
+          contentType: 'image/gif',
+        ),
+        isTrue,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList('RIFF\x00\x00\x00\x00WEBP'.codeUnits),
+          contentType: 'image/webp',
+        ),
+        isTrue,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0x42, 0x4D, 0x00, 0x00]),
+        ),
+        isTrue,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([
+            0x00, 0x00, 0x00, 0x18,
+            0x66, 0x74, 0x79, 0x70,
+            0x61, 0x76, 0x69, 0x66,
+          ]),
+          contentType: 'image/avif',
+        ),
+        isTrue,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0x00, 0x00, 0x01, 0x00]),
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects HTML, disallowed content types, and truncated garbage', () {
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList('<html>blocked</html>'.codeUnits),
+        ),
+        isFalse,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+          contentType: 'text/html; charset=utf-8',
+        ),
+        isFalse,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+          contentType: 'application/json',
+        ),
+        isFalse,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+          contentType: 'text/plain',
+        ),
+        isFalse,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0xFF, 0xD8, 0xFF]),
+        ),
+        isFalse,
+      );
+      expect(
+        JmImageDecoder.isSupportedImageBytes(
+          Uint8List.fromList([0x01, 0x02, 0x03, 0x04]),
+          contentType: 'application/octet-stream',
+        ),
+        isFalse,
+      );
+    });
+  });
 }

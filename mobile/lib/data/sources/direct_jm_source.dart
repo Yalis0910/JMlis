@@ -5,8 +5,10 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:dio_http2_adapter/dio_http2_adapter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/network/app_proxy.dart';
 import '../../core/network/jm_crypto.dart';
 import '../../core/network/jm_image_decoder.dart';
 import '../../core/storage/secure_credential_store.dart';
@@ -279,6 +281,7 @@ class DirectJmSource implements ComicDataSource {
         _credentialStore = credentialStore ?? const FlutterSecureCredentialStore(),
         _apiHealth = DomainHealthTracker(clock: clock),
         _imageHealth = DomainHealthTracker(clock: clock),
+        _ownsDio = dio == null,
         _dio = dio ??
             Dio(
               BaseOptions(
@@ -290,7 +293,21 @@ class DirectJmSource implements ComicDataSource {
                       'Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36',
                 },
               ),
-            );
+            ) {
+    if (_ownsDio) {
+      _dio.httpClientAdapter = _buildOptimalAdapter();
+    }
+  }
+
+  static HttpClientAdapter _buildOptimalAdapter() {
+    if (AppProxyManager.instance.isProxyActive) {
+      return IOHttpClientAdapter();
+    }
+    return Http2Adapter(
+      ConnectionManager(idleTimeout: const Duration(seconds: 30)),
+      fallbackAdapter: IOHttpClientAdapter(),
+    );
+  }
   static const List<String> defaultApiDomains = [
     'www.cdnbtd.cc',
     'www.cdnutc.cc',
@@ -298,10 +315,16 @@ class DirectJmSource implements ComicDataSource {
     'www.cdngwc.net',
     'www.cdngwc.club',
     'www.cdnhjk.net',
+    'www.cdnbtd.net',
   ];
 
   static const List<String> defaultImageDomains = [
+    'cdn-msp2.jmdanjonproxy.vip',
+    'cdn-msp3.jmdanjonproxy.vip',
+    'cdn-msp.jmdanjonproxy.xyz',
+    'cdn-msp3.jmapiproxy1.cc',
     'cdn-msp2.jmapiproxy3.cc',
+    'cdn-msp3.jmapiproxy3.cc',
     'cdn-msp.jmapiproxy1.cc',
     'cdn-msp.jmapiproxy2.cc',
     'cdn-msp2.jmapiproxy2.cc',
@@ -322,14 +345,23 @@ class DirectJmSource implements ComicDataSource {
   static const _kSessionDomain = 'direct_jm_session_domain';
   static const _kProfile = 'direct_jm_profile';
   static const _kPinnedApiDomains = 'direct_jm_pinned_api_domains';
+  static const _kCustomApiDomains = 'direct_jm_custom_api_domains';
+  static const _kCustomImageDomains = 'direct_jm_custom_image_domains';
+  static const _kLastFastApiDomains = 'direct_jm_last_fast_api_domains';
+  static const _kLastFastImageDomains = 'direct_jm_last_fast_image_domains';
+  static const _kCachedScrambleId = 'direct_jm_cached_scramble_id';
+  static const _kCachedScrambleIdAt = 'direct_jm_cached_scramble_id_at';
   static const _kAlbumTagsCache = 'direct_album_tags_cache_v1';
 
   static const _autoProbeInterval = Duration(minutes: 10);
   static const _minReprobeGap = Duration(minutes: 2);
+  static const _scrambleIdTtl = Duration(hours: 24);
 
   final Map<String, List<String>> _albumTagsMemCache = <String, List<String>>{};
   Future<void>? _albumTagsLoadFuture;
+  Timer? _albumTagsSaveTimer;
   DateTime _tagEnrichBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  int _activeForegroundRequests = 0;
   static const _kPinnedImageDomains = 'direct_jm_pinned_image_domains';
 
   final DateTime Function() _clock;
@@ -337,12 +369,19 @@ class DirectJmSource implements ComicDataSource {
   final SecureCredentialStore _credentialStore;
   final DomainHealthTracker _apiHealth;
   final DomainHealthTracker _imageHealth;
+  final bool _ownsDio;
   final Dio _dio;
 
   List<String> _apiDomains = List.of(defaultApiDomains);
   List<String> _imageDomains = List.of(defaultImageDomains);
   List<String> _pinnedApiDomains = const [];
   List<String> _pinnedImageDomains = const [];
+  List<String> _customApiDomains = const [];
+  List<String> _customImageDomains = const [];
+  bool _hasSavedFastDomains = false;
+  int? _cachedScrambleId;
+  DateTime? _cachedScrambleIdAt;
+  bool _backgroundRefreshInFlight = false;
   DateTime? _lastApiProbeAt;
   DateTime? _lastBackgroundProbeAttempt;
   bool _apiProbeInFlight = false;
@@ -357,6 +396,10 @@ class DirectJmSource implements ComicDataSource {
   String _username = '';
   String _password = '';
   final Map<String, ({DateTime fetchedAt, PagedComicsResult result})> _pagedCache = {};
+  ({DateTime fetchedAt, List<PromoteSection> data})? _promoteCache;
+  ({DateTime fetchedAt, CategoryMetaResult data})? _categoriesMetaCache;
+  ({DateTime fetchedAt, List<String> data})? _hotTagsCache;
+  final Map<String, ({DateTime fetchedAt, ComicDetail data})> _albumDetailCache = {};
   UserAccountStatus _account = UserAccountStatus.empty;
 
   bool _isHostDemoted(String host) => _imageHealth.isDemoted(host);
@@ -407,8 +450,9 @@ class DirectJmSource implements ComicDataSource {
 
   /// 代理开关或地址变更后重建连接池，使新路由立即生效。
   void resetHttpClient() {
+    if (!_ownsDio) return;
     _dio.httpClientAdapter.close(force: true);
-    _dio.httpClientAdapter = IOHttpClientAdapter();
+    _dio.httpClientAdapter = _buildOptimalAdapter();
   }
 
   @override
@@ -520,6 +564,29 @@ class DirectJmSource implements ComicDataSource {
         final rawProfile = prefs.getString(_kProfile);
         _pinnedApiDomains = prefs.getStringList(_kPinnedApiDomains) ?? const [];
         _pinnedImageDomains = prefs.getStringList(_kPinnedImageDomains) ?? const [];
+        _customApiDomains = prefs.getStringList(_kCustomApiDomains) ?? const [];
+        _customImageDomains = prefs.getStringList(_kCustomImageDomains) ?? const [];
+        final lastFastApi = prefs.getStringList(_kLastFastApiDomains) ?? const [];
+        final lastFastImg = prefs.getStringList(_kLastFastImageDomains) ?? const [];
+        if (lastFastApi.isNotEmpty) {
+          _apiDomains = _mergePinnedFirst(lastFastApi, _apiDomains);
+          _hasSavedFastDomains = true;
+        }
+        if (lastFastImg.isNotEmpty) {
+          _imageDomains = _mergePinnedFirst(lastFastImg, _imageDomains);
+        }
+        if (_customApiDomains.isNotEmpty) {
+          _apiDomains = _mergePinnedFirst(_apiDomains, _customApiDomains);
+        }
+        if (_customImageDomains.isNotEmpty) {
+          _imageDomains = _mergePinnedFirst(_imageDomains, _customImageDomains);
+        }
+        final savedSid = prefs.getInt(_kCachedScrambleId);
+        final savedSidAtMs = prefs.getInt(_kCachedScrambleIdAt);
+        if (savedSid != null && savedSid > 0 && savedSidAtMs != null) {
+          _cachedScrambleId = savedSid;
+          _cachedScrambleIdAt = DateTime.fromMillisecondsSinceEpoch(savedSidAtMs);
+        }
         _sessionDomain = rawSessionDomain;
         _username = savedUsername;
         _password = (await _credentialStore.readDirectSessionPassword()) ?? '';
@@ -586,11 +653,76 @@ class DirectJmSource implements ComicDataSource {
     }
   }
 
-  Future<void> _ensureReady() {
+  void _persistFastDomainsAsync() {
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList(_kLastFastApiDomains, _orderedApiDomains.take(6).toList());
+        await prefs.setStringList(_kLastFastImageDomains, _orderedImageDomains.take(6).toList());
+      } catch (_) {}
+    }());
+  }
+
+  Future<void> _fetchDomainServersAndSetting() async {
+    for (final url in domainServers) {
+      try {
+        final resp = await _dio.get<String>(
+          url,
+          options: Options(
+            sendTimeout: const Duration(seconds: 4),
+            receiveTimeout: const Duration(seconds: 4),
+          ),
+        );
+        var text = (resp.data ?? '').trim();
+        while (text.isNotEmpty && text.codeUnitAt(0) > 127) {
+          text = text.substring(1);
+        }
+        final decoded = JmCrypto.decodeRespData(
+          text,
+          '',
+          secret: JmCrypto.apiDomainServerSecret,
+        );
+        final parsed = jsonDecode(decoded) as Map<String, dynamic>;
+        final servers = (parsed['Server'] as List?)?.map((e) => '$e').toList();
+        if (servers != null && servers.isNotEmpty) {
+          final leading = _pinnedApiDomains.isNotEmpty
+              ? _pinnedApiDomains
+              : (_sessionDomain.isNotEmpty ? [_sessionDomain] : const <String>[]);
+          _apiDomains = _mergePinnedFirst(leading, [...servers, ..._customApiDomains]);
+          break;
+        }
+      } catch (_) {}
+    }
+    try {
+      await _reqSetting();
+    } catch (_) {}
+  }
+
+  void _triggerBackgroundDomainRefresh() {
+    if (_backgroundRefreshInFlight) return;
+    _backgroundRefreshInFlight = true;
+    unawaited(
+      _fetchDomainServersAndSetting().whenComplete(() {
+        _backgroundRefreshInFlight = false;
+      }),
+    );
+  }
+
+  Future<void> _ensureReady() async {
     if (_domainsInitialized) return _ensureSessionLoaded();
+    await _ensureSessionLoaded();
+    // 已持久化的上次可用节点直接放行首个业务请求，探测放到后台静默完成，消除冷启动阻塞
+    if (_hasSavedFastDomains) {
+      _domainsInitialized = true;
+      _lastInitAttempt = _clock();
+      if (_enableBackgroundProbe) {
+        _triggerBackgroundDomainRefresh();
+      }
+      return;
+    }
     final lastTry = _lastInitAttempt;
     if (lastTry != null && DateTime.now().difference(lastTry) < const Duration(seconds: 20)) {
-      return _ensureSessionLoaded();
+      return;
     }
     final existing = _readyFuture;
     if (existing != null) return existing;
@@ -622,7 +754,7 @@ class DirectJmSource implements ComicDataSource {
             final leading = _pinnedApiDomains.isNotEmpty
                 ? _pinnedApiDomains
                 : (_sessionDomain.isNotEmpty ? [_sessionDomain] : const <String>[]);
-            _apiDomains = _mergePinnedFirst(leading, servers);
+            _apiDomains = _mergePinnedFirst(leading, [...servers, ..._customApiDomains]);
             gotDomains = true;
             break;
           }
@@ -687,10 +819,12 @@ class DirectJmSource implements ComicDataSource {
               if (jm3Ver.isNotEmpty) {
                 JmCrypto.appVersion = jm3Ver;
               }
+              _persistFastDomainsAsync();
               return true;
             }
           }
           _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+          _persistFastDomainsAsync();
           return true;
         }
         _apiHealth.recordFailure(domain);
@@ -711,6 +845,7 @@ class DirectJmSource implements ComicDataSource {
     bool decodeData = true,
     bool Function(dynamic decoded)? validate,
     bool allowAvsUpdate = false,
+    bool isBackground = false,
     void Function(String domain)? onSuccessDomain,
   }) async {
     await _ensureReady();
@@ -718,117 +853,124 @@ class DirectJmSource implements ComicDataSource {
     final ts = _clock().millisecondsSinceEpoch ~/ 1000;
     final auth = JmCrypto.buildHeadersAuth(ts, secret: secret);
 
-    Object? lastErr;
-    for (final domain in _orderedApiDomains) {
-      final sw = Stopwatch()..start();
-      try {
-        final outgoingCookie = _buildCookieHeader(excludeSessionAffinity: allowAvsUpdate);
-        final headers = <String, String>{
-          'token': auth.token,
-          'tokenparam': auth.tokenparam,
-          if (outgoingCookie.isNotEmpty) 'Cookie': outgoingCookie,
-        };
-        final Response<String> resp;
-        if (get) {
-          resp = await _dio.get<String>(
-            'https://$domain$path',
-            queryParameters: query,
-            options: Options(headers: headers),
-          );
-        } else {
-          resp = await _dio.post<String>(
-            'https://$domain$path',
-            queryParameters: query,
-            data: formData,
-            options: Options(
-              headers: headers,
-              contentType: Headers.formUrlEncodedContentType,
-            ),
-          );
-        }
-        sw.stop();
-        final bodyStr = resp.data ?? '';
-        if (bodyStr.isEmpty) {
-          throw const FormatException('empty response body');
-        }
-        void commitCookies() {
-          if (allowAvsUpdate) {
-            _cookies.clear();
-            _absorbSetCookies(
-              resp.headers['set-cookie'],
-              allowOverwriteAvs: true,
-              allowOverwriteSessionAffinity: true,
-            );
-          } else if ((_cookies['AVS'] ?? '').isEmpty ||
-              _sessionDomain.isEmpty ||
-              domain == _sessionDomain) {
-            _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: false);
-          }
-        }
-        if (!decodeData) {
-          commitCookies();
-          _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
-          onSuccessDomain?.call(domain);
-          return bodyStr;
-        }
-        final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
-        final code = jsonMap['code'];
-        if (code != null && code != 200 && code != 0) {
-          throw _JmApiBusinessException('${jsonMap['errorMsg'] ?? jsonMap['msg'] ?? 'API code=$code'}');
-        }
-        final encoded = '${jsonMap['data'] ?? ''}';
-        if (encoded.isEmpty) {
-          if (validate != null && !validate(const {})) {
-            throw const FormatException('empty api payload');
-          }
-          commitCookies();
-          _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
-          onSuccessDomain?.call(domain);
-          return {};
-        }
-        final decoded = JmCrypto.decodeRespData(encoded, '$ts');
-        dynamic parsed;
+    if (!isBackground) _activeForegroundRequests++;
+    try {
+      Object? lastErr;
+      for (final domain in _orderedApiDomains) {
+        final sw = Stopwatch()..start();
         try {
-          parsed = jsonDecode(decoded);
-        } on FormatException {
-          if (validate != null) rethrow;
+          final outgoingCookie = _buildCookieHeader(excludeSessionAffinity: allowAvsUpdate);
+          final headers = <String, String>{
+            'token': auth.token,
+            'tokenparam': auth.tokenparam,
+            if (outgoingCookie.isNotEmpty) 'Cookie': outgoingCookie,
+          };
+          final Response<String> resp;
+          if (get) {
+            resp = await _dio.get<String>(
+              'https://$domain$path',
+              queryParameters: query,
+              options: Options(headers: headers),
+            );
+          } else {
+            resp = await _dio.post<String>(
+              'https://$domain$path',
+              queryParameters: query,
+              data: formData,
+              options: Options(
+                headers: headers,
+                contentType: Headers.formUrlEncodedContentType,
+              ),
+            );
+          }
+          sw.stop();
+          final bodyStr = resp.data ?? '';
+          if (bodyStr.isEmpty) {
+            throw const FormatException('empty response body');
+          }
+          void commitCookies() {
+            if (allowAvsUpdate) {
+              _cookies.clear();
+              _absorbSetCookies(
+                resp.headers['set-cookie'],
+                allowOverwriteAvs: true,
+                allowOverwriteSessionAffinity: true,
+              );
+            } else if ((_cookies['AVS'] ?? '').isEmpty ||
+                _sessionDomain.isEmpty ||
+                domain == _sessionDomain) {
+              _absorbSetCookies(resp.headers['set-cookie'], allowOverwriteAvs: false);
+            }
+          }
+          if (!decodeData) {
+            commitCookies();
+            _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+            onSuccessDomain?.call(domain);
+            return bodyStr;
+          }
+          final jsonMap = jsonDecode(bodyStr) as Map<String, dynamic>;
+          final code = jsonMap['code'];
+          if (code != null && code != 200 && code != 0) {
+            throw _JmApiBusinessException('${jsonMap['errorMsg'] ?? jsonMap['msg'] ?? 'API code=$code'}');
+          }
+          final encoded = '${jsonMap['data'] ?? ''}';
+          if (encoded.isEmpty) {
+            if (validate != null && !validate(const {})) {
+              throw const FormatException('empty api payload');
+            }
+            commitCookies();
+            _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+            onSuccessDomain?.call(domain);
+            return {};
+          }
+          final decoded = JmCrypto.decodeRespData(encoded, '$ts');
+          dynamic parsed;
+          try {
+            parsed = jsonDecode(decoded);
+          } on FormatException {
+            if (validate != null) rethrow;
+            commitCookies();
+            _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
+            onSuccessDomain?.call(domain);
+            return decoded;
+          }
+          if (validate != null && !validate(parsed)) {
+            throw const FormatException('invalid or incomplete api payload');
+          }
           commitCookies();
           _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
           onSuccessDomain?.call(domain);
-          return decoded;
-        }
-        if (validate != null && !validate(parsed)) {
-          throw const FormatException('invalid or incomplete api payload');
-        }
-        commitCookies();
-        _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
-        onSuccessDomain?.call(domain);
-        return parsed;
-      } on _JmApiBusinessException {
-        sw.stop();
-        // 业务错误不代表节点不可用，避免误冷却全部 API 节点
-        rethrow;
-      } on DioException catch (e) {
-        sw.stop();
-        if (CancelToken.isCancel(e)) rethrow;
-        final sc = e.response?.statusCode;
-        // 401 代表会话/账号未授权，交给 _runAuthed 静默重登，不误降级健康节点
-        if (sc == 401) {
+          return parsed;
+        } on _JmApiBusinessException {
+          sw.stop();
+          // 业务错误不代表节点不可用，避免误冷却全部 API 节点
           rethrow;
+        } on DioException catch (e) {
+          sw.stop();
+          if (CancelToken.isCancel(e)) rethrow;
+          final sc = e.response?.statusCode;
+          // 401 代表会话/账号未授权，交给 _runAuthed 静默重登，不误降级健康节点
+          if (sc == 401) {
+            rethrow;
+          }
+          // 403 多为单节点 WAF/Cloudflare/地区封禁，记入冷却并继续回退备用节点
+          _apiHealth.recordFailure(domain);
+          lastErr = e;
+        } catch (e) {
+          sw.stop();
+          _apiHealth.recordFailure(domain);
+          lastErr = e;
         }
-        // 403 多为单节点 WAF/Cloudflare/地区封禁，记入冷却并继续回退备用节点
-        _apiHealth.recordFailure(domain);
-        lastErr = e;
-      } catch (e) {
-        sw.stop();
-        _apiHealth.recordFailure(domain);
-        lastErr = e;
+      }
+      if (lastErr is DioException && lastErr.response?.statusCode == 403) {
+        throw lastErr;
+      }
+      throw Exception('直连禁漫 API 失败: $lastErr');
+    } finally {
+      if (!isBackground && _activeForegroundRequests > 0) {
+        _activeForegroundRequests--;
       }
     }
-    if (lastErr is DioException && lastErr.response?.statusCode == 403) {
-      throw lastErr;
-    }
-    throw Exception('直连禁漫 API 失败: $lastErr');
   }
 
   List<String> _coverUrls(String albumId) {
@@ -884,11 +1026,32 @@ class DirectJmSource implements ComicDataSource {
     }
   }
 
+  static Future<List<R>> _mapWithConcurrency<T, R>(
+    List<T> items,
+    int maxConcurrency,
+    Future<R> Function(T item) task,
+  ) async {
+    if (items.isEmpty) return <R>[];
+    final results = List<R?>.filled(items.length, null);
+    var nextIndex = 0;
+    final workerCount = min(max(1, maxConcurrency), items.length);
+    Future<void> worker() async {
+      while (true) {
+        final idx = nextIndex++;
+        if (idx >= items.length) break;
+        results[idx] = await task(items[idx]);
+      }
+    }
+
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+    return [for (final item in results) item as R];
+  }
+
   Future<List<DirectDomainProbeResult>> _probeApiDomainsOnly() async {
     await _ensureSessionLoaded();
     final ts = _clock().millisecondsSinceEpoch ~/ 1000;
     final auth = JmCrypto.buildHeadersAuth(ts);
-    final raw = await Future.wait(_apiDomains.map((dom) async {
+    final raw = await _mapWithConcurrency(_apiDomains, 4, (dom) async {
       final clean = dom.trim().split('/').first;
       final sw = Stopwatch()..start();
       try {
@@ -896,14 +1059,15 @@ class DirectJmSource implements ComicDataSource {
             .get<String>(
               'https://$clean/setting',
               options: Options(
-                receiveTimeout: const Duration(seconds: 5),
+                sendTimeout: const Duration(seconds: 5),
+                receiveTimeout: const Duration(seconds: 7),
                 headers: {
                   'token': auth.token,
                   'tokenparam': auth.tokenparam,
                 },
               ),
             )
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 8));
         sw.stop();
         final status = resp.statusCode ?? 0;
         final body = (resp.data ?? '').trim();
@@ -936,7 +1100,7 @@ class DirectJmSource implements ComicDataSource {
           error: e is DioException ? (e.message ?? 'Timeout') : '$e',
         );
       }
-    }));
+    });
     final sorted = List<DirectDomainProbeResult>.of(raw)..sort(_compareProbeResults);
     _applyProbeResults(_apiHealth, sorted);
     _lastApiProbeAt = _clock();
@@ -946,32 +1110,78 @@ class DirectJmSource implements ComicDataSource {
   Future<({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})> probeDomains() async {
     await _ensureSessionLoaded();
 
+    // 先测 API 再测图床，避免弱网下十几路请求同时争抢带宽与握手，并确保 Referer 使用最新最快可用 API 节点
+    final apiRes = await _probeApiDomainsOnly();
+    final refererHost = _orderedApiDomains.isNotEmpty ? _orderedApiDomains.first : defaultApiDomains.first;
+    final probeHeaders = <String, String>{
+      'X-Requested-With': 'com.JMComic3.app',
+      'Referer': 'https://$refererHost',
+    };
+
     Future<DirectDomainProbeResult> probeImage(String dom) async {
       final clean = dom.trim().split('/').first;
+      final url = 'https://$clean/media/albums/220980_3x4.jpg';
       final sw = Stopwatch()..start();
       try {
         final resp = await _dio
-            .get<List<int>>(
-              'https://$clean/media/albums/220980_3x4.jpg',
+            .head<void>(
+              url,
               options: Options(
-                responseType: ResponseType.bytes,
-                receiveTimeout: const Duration(seconds: 5),
-                headers: {
-                  'X-Requested-With': 'com.JMComic3.app',
-                  'Referer': 'https://${_orderedApiDomains.first}',
-                },
+                sendTimeout: const Duration(seconds: 5),
+                receiveTimeout: const Duration(seconds: 8),
+                validateStatus: (s) => s != null && s < 600,
+                headers: probeHeaders,
               ),
             )
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 9));
         sw.stop();
         final status = resp.statusCode ?? 0;
-        final ok = status >= 200 && status < 400 && (resp.data?.isNotEmpty ?? false);
+        final contentType = (resp.headers.value(Headers.contentTypeHeader) ?? '').toLowerCase();
+
+        if (status == 405 || status == 501 || status == 403) {
+          sw
+            ..reset()
+            ..start();
+          final fbResp = await _dio
+              .get<List<int>>(
+                url,
+                options: Options(
+                  responseType: ResponseType.bytes,
+                  sendTimeout: const Duration(seconds: 5),
+                  receiveTimeout: const Duration(seconds: 8),
+                  validateStatus: (s) => s != null && s < 600,
+                  headers: {
+                    ...probeHeaders,
+                    'Range': 'bytes=0-1023',
+                  },
+                ),
+              )
+              .timeout(const Duration(seconds: 9));
+          sw.stop();
+          final fbStatus = fbResp.statusCode ?? 0;
+          final fbContentType = (fbResp.headers.value(Headers.contentTypeHeader) ?? '').toLowerCase();
+          final isHtml = fbContentType.contains('text/html');
+          final hasBytes = fbResp.data?.isNotEmpty ?? false;
+          final ok = fbStatus >= 200 && fbStatus < 400 && hasBytes && !isHtml;
+          final error = ok ? '' : (isHtml ? 'Blocked HTML' : (hasBytes ? 'HTTP $fbStatus' : 'Empty body'));
+          return DirectDomainProbeResult(
+            domain: clean,
+            reachable: ok,
+            latencyMs: ok ? sw.elapsedMilliseconds : null,
+            statusCode: fbStatus,
+            error: error,
+          );
+        }
+
+        final isHtml = contentType.contains('text/html');
+        final ok = status >= 200 && status < 400 && !isHtml;
+        final error = ok ? '' : (isHtml ? 'Blocked HTML' : 'HTTP $status');
         return DirectDomainProbeResult(
           domain: clean,
           reachable: ok,
           latencyMs: ok ? sw.elapsedMilliseconds : null,
           statusCode: status,
-          error: ok ? '' : 'HTTP $status',
+          error: error,
         );
       } catch (e) {
         sw.stop();
@@ -983,14 +1193,113 @@ class DirectJmSource implements ComicDataSource {
       }
     }
 
-    final results = await Future.wait([
-      _probeApiDomainsOnly(),
-      Future.wait(_imageDomains.map(probeImage)),
-    ]);
-    final apiRes = results[0];
-    final imgRes = List<DirectDomainProbeResult>.of(results[1])..sort(_compareProbeResults);
+    final rawImg = await _mapWithConcurrency(_imageDomains, 4, probeImage);
+    final imgRes = List<DirectDomainProbeResult>.of(rawImg)..sort(_compareProbeResults);
     _applyProbeResults(_imageHealth, imgRes);
+    _persistFastDomainsAsync();
     return (api: apiRes, image: imgRes);
+  }
+
+  static String _normalizeDomainInput(String raw) {
+    var clean = raw.trim().toLowerCase();
+    clean = clean.replaceFirst(RegExp(r'^https?://'), '');
+    clean = clean.split('/').first.split('?').first.split('#').first.trim();
+    return clean;
+  }
+
+  static bool _isValidCustomHost(String host) {
+    if (host.isEmpty || host.length > 253) return false;
+    if (host.contains(' ') || host.contains('@') || host.contains(':')) return false;
+    return RegExp(r'^[a-z0-9.-]+\.[a-z]{2,}$').hasMatch(host);
+  }
+
+  Future<({List<String> api, List<String> image})> getCustomDomains() async {
+    await _ensureSessionLoaded();
+    return (
+      api: List<String>.unmodifiable(_customApiDomains),
+      image: List<String>.unmodifiable(_customImageDomains),
+    );
+  }
+
+  Future<({List<String> api, List<String> image})> addCustomDomain({
+    required String kind,
+    required String host,
+  }) async {
+    await _ensureSessionLoaded();
+    final clean = _normalizeDomainInput(host);
+    if (!_isValidCustomHost(clean)) {
+      throw ArgumentError('请输入有效的域名（如 www.cdnhth.net）');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (kind == 'api') {
+      _customApiDomains = _mergePinnedFirst([clean], _customApiDomains);
+      _apiDomains = _mergePinnedFirst([clean], _apiDomains);
+      _apiHealth.clearHostCooldown(clean);
+      _domainsInitialized = true;
+      await prefs.setStringList(_kCustomApiDomains, _customApiDomains);
+    } else if (kind == 'image') {
+      _customImageDomains = _mergePinnedFirst([clean], _customImageDomains);
+      _imageDomains = _mergePinnedFirst([clean], _imageDomains);
+      _imageHealth.clearHostCooldown(clean);
+      await prefs.setStringList(_kCustomImageDomains, _customImageDomains);
+    } else {
+      throw ArgumentError('不支持的域名类型: $kind');
+    }
+    return getDomainSnapshot();
+  }
+
+  Future<({List<String> api, List<String> image})> removeCustomDomain({
+    required String kind,
+    required String host,
+  }) async {
+    await _ensureSessionLoaded();
+    final clean = _normalizeDomainInput(host);
+    final prefs = await SharedPreferences.getInstance();
+    if (kind == 'api') {
+      _customApiDomains = _customApiDomains.where((d) => d != clean).toList();
+      _pinnedApiDomains = _pinnedApiDomains.where((d) => d != clean).toList();
+      _apiDomains = _mergePinnedFirst(
+        _pinnedApiDomains,
+        [..._apiDomains.where((d) => d != clean), ...defaultApiDomains, ..._customApiDomains],
+      );
+      await prefs.setStringList(_kCustomApiDomains, _customApiDomains);
+      await prefs.setStringList(_kPinnedApiDomains, _pinnedApiDomains);
+      final prevFastApi = prefs.getStringList(_kLastFastApiDomains);
+      if (prevFastApi != null) {
+        final filteredFastApi = prevFastApi.where((d) => d != clean).toList();
+        if (filteredFastApi.isEmpty) {
+          await prefs.remove(_kLastFastApiDomains);
+          _hasSavedFastDomains = false;
+        } else {
+          await prefs.setStringList(_kLastFastApiDomains, filteredFastApi);
+        }
+      }
+    } else if (kind == 'image') {
+      _customImageDomains = _customImageDomains.where((d) => d != clean).toList();
+      _pinnedImageDomains = _pinnedImageDomains.where((d) => d != clean).toList();
+      _imageDomains = _mergePinnedFirst(
+        _pinnedImageDomains,
+        [..._imageDomains.where((d) => d != clean), ...defaultImageDomains, ..._customImageDomains],
+      );
+      await prefs.setStringList(_kCustomImageDomains, _customImageDomains);
+      await prefs.setStringList(_kPinnedImageDomains, _pinnedImageDomains);
+      final prevFastImg = prefs.getStringList(_kLastFastImageDomains);
+      if (prevFastImg != null) {
+        final filteredFastImg = prevFastImg.where((d) => d != clean).toList();
+        if (filteredFastImg.isEmpty) {
+          await prefs.remove(_kLastFastImageDomains);
+        } else {
+          await prefs.setStringList(_kLastFastImageDomains, filteredFastImg);
+        }
+      }
+    }
+    return getDomainSnapshot();
+  }
+
+  Future<({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})> refreshOfficialDomains() async {
+    await _ensureSessionLoaded();
+    await _fetchDomainServersAndSetting();
+    return probeDomains();
   }
 
   Future<({List<String> api, List<String> image})> pinDomains({
@@ -1036,8 +1345,9 @@ class DirectJmSource implements ComicDataSource {
     final prefs = await SharedPreferences.getInstance();
     _pinnedApiDomains = const [];
     _pinnedImageDomains = const [];
-    _apiDomains = List.of(defaultApiDomains);
-    _imageDomains = List.of(defaultImageDomains);
+    _apiDomains = _mergePinnedFirst(const [], [...defaultApiDomains, ..._customApiDomains]);
+    _imageDomains = _mergePinnedFirst(const [], [...defaultImageDomains, ..._customImageDomains]);
+    _hasSavedFastDomains = false;
     _apiHealth.clear();
     _imageHealth.clear();
     _applyPinnedDomains();
@@ -1047,6 +1357,8 @@ class DirectJmSource implements ComicDataSource {
     _lastInitAttempt = null;
     await prefs.remove(_kPinnedApiDomains);
     await prefs.remove(_kPinnedImageDomains);
+    await prefs.remove(_kLastFastApiDomains);
+    await prefs.remove(_kLastFastImageDomains);
     return getDomainSnapshot();
   }
 
@@ -1165,9 +1477,14 @@ class DirectJmSource implements ComicDataSource {
 
   @override
   Future<List<PromoteSection>> getPromoteSections() async {
+    final now = _clock();
+    final cached = _promoteCache;
+    if (cached != null && now.difference(cached.fetchedAt) < const Duration(seconds: 120)) {
+      return cached.data;
+    }
     final raw = await _reqApi('/promote', query: {'page': 1});
     if (raw is! List) return const [];
-    return raw.whereType<Map>().map((sec) {
+    final sections = raw.whereType<Map>().map((sec) {
       final m = Map<String, dynamic>.from(sec);
       final list = (m['content'] as List?) ?? const [];
       return PromoteSection(
@@ -1179,6 +1496,10 @@ class DirectJmSource implements ComicDataSource {
         albums: list.map((a) => _parseRawAlbum(Map<String, dynamic>.from(a))).toList(),
       );
     }).toList();
+    if (sections.isNotEmpty) {
+      _promoteCache = (fetchedAt: now, data: sections);
+    }
+    return sections;
   }
 
   @override
@@ -1220,6 +1541,11 @@ class DirectJmSource implements ComicDataSource {
 
   @override
   Future<CategoryMetaResult> getCategoriesMeta() async {
+    final now = _clock();
+    final cached = _categoriesMetaCache;
+    if (cached != null && now.difference(cached.fetchedAt) < const Duration(minutes: 30)) {
+      return cached.data;
+    }
     final raw = await _reqApi('/categories');
     final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
     final catMap = <String, CategoryOptionItem>{
@@ -1292,16 +1618,25 @@ class DirectJmSource implements ComicDataSource {
         blocks.add(CategoryBlockItem(title: blockTitle, tags: blockTags));
       }
     }
-    return CategoryMetaResult(
+    final meta = CategoryMetaResult(
       categories: catMap.values.toList(),
       hotTags: hotTags,
       subCategories: subMap,
       blocks: blocks,
     );
+    if (meta.categories.isNotEmpty) {
+      _categoriesMetaCache = (fetchedAt: now, data: meta);
+    }
+    return meta;
   }
 
   @override
   Future<List<String>> getHotTags() async {
+    final now = _clock();
+    final cached = _hotTagsCache;
+    if (cached != null && now.difference(cached.fetchedAt) < const Duration(minutes: 10)) {
+      return cached.data;
+    }
     final tags = <String>[];
     final seen = <String>{};
     void addEntry(dynamic entry) {
@@ -1331,6 +1666,7 @@ class DirectJmSource implements ComicDataSource {
       final meta = await getCategoriesMeta();
       return meta.hotTags;
     }
+    _hotTagsCache = (fetchedAt: now, data: tags);
     return tags;
   }
 
@@ -1480,10 +1816,18 @@ class DirectJmSource implements ComicDataSource {
   Future<ComicDetail> _fetchAlbumDetailInternal(
     String albumId, {
     bool persistTagCache = true,
+    bool isBackground = false,
   }) async {
+    final cleanId = albumId.trim();
+    if (!isBackground && cleanId.isNotEmpty) {
+      final hit = _albumDetailCache[cleanId];
+      if (hit != null && _clock().difference(hit.fetchedAt) < const Duration(seconds: 120)) {
+        return hit.data;
+      }
+    }
     dynamic raw;
     try {
-      raw = await _reqApi('/album', query: {'id': albumId});
+      raw = await _reqApi('/album', query: {'id': albumId}, isBackground: isBackground);
     } catch (e) {
       final msg = '$e';
       if (RegExp(r'不存在|未找到|not\s*found|invalid\s*album|404', caseSensitive: false).hasMatch(msg)) {
@@ -1536,8 +1880,12 @@ class DirectJmSource implements ComicDataSource {
       isFavorite: d['is_favorite'] == true,
       liked: d['liked'] == true,
     );
+    if (_albumDetailCache.length >= 80) {
+      _albumDetailCache.remove(_albumDetailCache.keys.first);
+    }
+    _albumDetailCache[detail.albumId] = (fetchedAt: _clock(), data: detail);
     if (persistTagCache) {
-      await _saveAlbumTagsCache({detail.albumId: detail.tags});
+      unawaited(_saveAlbumTagsCache({detail.albumId: detail.tags}));
     } else {
       await _ensureAlbumTagsCacheLoaded();
       _albumTagsMemCache.remove(detail.albumId);
@@ -1579,10 +1927,16 @@ class DirectJmSource implements ComicDataSource {
     while (_albumTagsMemCache.length > 1000) {
       _albumTagsMemCache.remove(_albumTagsMemCache.keys.first);
     }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kAlbumTagsCache, jsonEncode(_albumTagsMemCache));
-    } catch (_) {}
+    // 2 秒防抖异步写盘，避免每次打开详情都同步编码整张千条缓存表阻塞返回
+    _albumTagsSaveTimer?.cancel();
+    _albumTagsSaveTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(() async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(_kAlbumTagsCache, jsonEncode(_albumTagsMemCache));
+        } catch (_) {}
+      }());
+    });
   }
 
   @override
@@ -1613,28 +1967,31 @@ class DirectJmSource implements ComicDataSource {
     final fetched = <String, List<String>>{};
     var consecutiveFails = 0;
 
-    for (var i = 0; i < targets.length; i += 2) {
+    for (final aid in targets) {
       if (DateTime.now().isBefore(_tagEnrichBlockedUntil)) break;
-      final batch = targets.skip(i).take(2).toList();
-      await Future.wait(
-        batch.map((aid) async {
-          try {
-            final detail = await _fetchAlbumDetailInternal(aid, persistTagCache: false);
-            fetched[aid] = detail.tags;
-            result[aid] = detail.tags;
-            consecutiveFails = 0;
-          } catch (_) {
-            consecutiveFails += 1;
-            if (consecutiveFails >= 3) {
-              _tagEnrichBlockedUntil = DateTime.now().add(const Duration(seconds: 60));
-            }
-          }
-        }),
-      );
+      // 前台有活跃请求时主动让路，避免后台补全标签抢占连接与限流配额
+      if (_activeForegroundRequests > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      try {
+        final detail = await _fetchAlbumDetailInternal(
+          aid,
+          persistTagCache: false,
+          isBackground: true,
+        );
+        fetched[aid] = detail.tags;
+        result[aid] = detail.tags;
+        consecutiveFails = 0;
+      } catch (_) {
+        consecutiveFails += 1;
+        if (consecutiveFails >= 3) {
+          _tagEnrichBlockedUntil = DateTime.now().add(const Duration(seconds: 60));
+        }
+      }
     }
 
     if (fetched.isNotEmpty) {
-      await _saveAlbumTagsCache(fetched);
+      unawaited(_saveAlbumTagsCache(fetched));
     }
     return result;
   }
@@ -1649,27 +2006,58 @@ class DirectJmSource implements ComicDataSource {
     return const [];
   }
 
+  Future<int?> _fetchAndCacheScrambleId(String photoId) async {
+    try {
+      final html = await _reqApi(
+        '/chapter_view_template',
+        query: {
+          'id': photoId,
+          'mode': 'vertical',
+          'page': '0',
+          'app_img_shunt': '1',
+          'express': 'off',
+          'v': _clock().millisecondsSinceEpoch ~/ 1000,
+        },
+        secret: JmCrypto.appTokenSecret2,
+        decodeData: false,
+        isBackground: true,
+      );
+      final match = RegExp(r'var scramble_id = (\d+);').firstMatch('$html');
+      final parsed = int.tryParse(match?.group(1) ?? '');
+      if (parsed != null && parsed > 0) {
+        _cachedScrambleId = parsed;
+        _cachedScrambleIdAt = _clock();
+        unawaited(() async {
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setInt(_kCachedScrambleId, parsed);
+            await prefs.setInt(_kCachedScrambleIdAt, _cachedScrambleIdAt!.millisecondsSinceEpoch);
+          } catch (_) {}
+        }());
+        return parsed;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   @override
   Future<List<ChapterImageItem>> getChapterImages(String photoId) async {
+    await _ensureSessionLoaded();
     Future<dynamic> fetchValidatedChapter() => _reqApi(
           '/chapter',
           query: {'id': photoId},
           validate: (decoded) => decoded is Map && _extractImageNames(decoded['images']).isNotEmpty,
         );
 
-    final scrambleFuture = _reqApi(
-      '/chapter_view_template',
-      query: {
-        'id': photoId,
-        'mode': 'vertical',
-        'page': '0',
-        'app_img_shunt': '1',
-        'express': 'off',
-        'v': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      },
-      secret: JmCrypto.appTokenSecret2,
-      decodeData: false,
-    ).catchError((_) => '');
+    final now = _clock();
+    final hasValidCachedSid = _cachedScrambleId != null &&
+        _cachedScrambleId! > 0 &&
+        _cachedScrambleIdAt != null &&
+        now.difference(_cachedScrambleIdAt!) < _scrambleIdTtl;
+
+    final Future<int?>? scrambleFuture = hasValidCachedSid
+        ? null
+        : _fetchAndCacheScrambleId(photoId);
 
     dynamic rawChapter;
     try {
@@ -1689,9 +2077,16 @@ class DirectJmSource implements ComicDataSource {
       throw Exception('章节数据为空 (photoId=$photoId)');
     }
     final d = Map<String, dynamic>.from(rawChapter);
-    final scrambleHtml = await scrambleFuture;
-    final match = RegExp(r'var scramble_id = (\d+);').firstMatch('$scrambleHtml');
-    final scrambleId = int.tryParse(match?.group(1) ?? '') ?? 220980;
+    final int scrambleId;
+    if (hasValidCachedSid) {
+      scrambleId = _cachedScrambleId!;
+    } else if (_cachedScrambleId != null && _cachedScrambleId! > 0) {
+      // 存在过期缓存时先直接放行首图加载，让模板刷新在后台完成
+      scrambleId = _cachedScrambleId!;
+      if (scrambleFuture != null) unawaited(scrambleFuture);
+    } else {
+      scrambleId = (await scrambleFuture) ?? 220980;
+    }
     final hosts = _orderedImageDomains;
     final imgHost = (_pinnedImageDomains.isNotEmpty && hosts.isNotEmpty && !_isHostDemoted(hosts.first))
         ? hosts.first
@@ -1719,10 +2114,9 @@ class DirectJmSource implements ComicDataSource {
   }
 
   @override
-  Future<Uint8List> fetchChapterImageBytes(
+  Future<({Uint8List bytes, int scrambleNum})> fetchChapterImageRaw(
     ChapterImageItem item, {
     CancelToken? cancelToken,
-    bool fastDecode = false,
   }) async {
     final uri = Uri.tryParse(item.url);
     final candidateUrls = <String>[];
@@ -1766,16 +2160,17 @@ class DirectJmSource implements ComicDataSource {
         );
         sw.stop();
         final raw = Uint8List.fromList(resp.data ?? const []);
-        if (raw.isEmpty) {
+        final contentType = resp.headers.value(Headers.contentTypeHeader);
+        if (raw.isEmpty || !JmImageDecoder.isSupportedImageBytes(raw, contentType: contentType)) {
           _demoteImageHost(host);
+          lastErr = 'Invalid image payload (${contentType ?? 'unknown'}, ${raw.length}B) from $host';
           continue;
         }
         _imageHealth.recordSuccess(host, latencyMs: sw.elapsedMilliseconds);
         final num = JmImageDecoder.getNumByUrl(item.scrambleId, targetUrl);
-        return await JmImageDecoder.decodeStrips(raw, num, fastBmp: fastDecode);
+        return (bytes: raw, scrambleNum: num);
       } on _JmApiBusinessException {
         sw.stop();
-        // 业务错误不代表节点不可用，避免误冷却全部 API 节点
         rethrow;
       } on DioException catch (e) {
         sw.stop();
@@ -1789,6 +2184,16 @@ class DirectJmSource implements ComicDataSource {
       }
     }
     throw Exception('图片加载失败: $lastErr');
+  }
+
+  @override
+  Future<Uint8List> fetchChapterImageBytes(
+    ChapterImageItem item, {
+    CancelToken? cancelToken,
+    bool fastDecode = false,
+  }) async {
+    final res = await fetchChapterImageRaw(item, cancelToken: cancelToken);
+    return JmImageDecoder.decodeStrips(res.bytes, res.scrambleNum, fastBmp: fastDecode);
   }
 
   // ---------- 账号认证 / 收藏 / 每日签到（直连 APP 端协议） ----------
@@ -1839,6 +2244,8 @@ class DirectJmSource implements ComicDataSource {
     _username = cleanUser;
     _password = password;
     _account = status;
+    _albumDetailCache.clear();
+    _pagedCache.clear();
     await _persistSession(
       status,
       loginUsername: cleanUser,
@@ -1856,6 +2263,8 @@ class DirectJmSource implements ComicDataSource {
     _username = '';
     _password = '';
     _account = UserAccountStatus.empty;
+    _albumDetailCache.clear();
+    _pagedCache.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kUsername);
     await prefs.remove(_kLegacyPassword);
@@ -2044,18 +2453,20 @@ class DirectJmSource implements ComicDataSource {
   }
 
   @override
-  Future<void> addFavorite(String albumId, {String folderId = '0'}) {
-    return _toggleFavorite(
+  Future<void> addFavorite(String albumId, {String folderId = '0'}) async {
+    await _toggleFavorite(
       albumId,
       expectedType: 'add',
       folderId: folderId,
       allowMoveToFolder: true,
     );
+    _albumDetailCache.remove(albumId.trim());
   }
 
   @override
-  Future<void> removeFavorite(String albumId) {
-    return _toggleFavorite(albumId, expectedType: 'remove');
+  Future<void> removeFavorite(String albumId) async {
+    await _toggleFavorite(albumId, expectedType: 'remove');
+    _albumDetailCache.remove(albumId.trim());
   }
 
   void _checkFolderOpResponse(dynamic res, String fallbackMsg) {
@@ -2113,6 +2524,9 @@ class DirectJmSource implements ComicDataSource {
         },
       );
       _checkFolderOpResponse(res, '收藏夹操作失败');
+      if (albumId != null && albumId.trim().isNotEmpty) {
+        _albumDetailCache.remove(albumId.trim());
+      }
     });
   }
 

@@ -526,6 +526,16 @@ async def fetch_cover_async(album_id: str, size: str = "") -> Tuple[bytes, str, 
 _BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost")
 _MAX_ASSET_BYTES = 20 * 1024 * 1024
 _MAX_ASSET_REDIRECTS = 3
+_DNS_CACHE_TTL_SECONDS = 300.0
+_DNS_CACHE_MAX_SIZE = 512
+_DNS_CACHE_LOCK = threading.Lock()
+_DNS_VERIFIED_CACHE: "OrderedDict[str, float]" = OrderedDict()
+
+
+def clear_dns_validation_cache() -> None:
+    """清空 SSRF 公网域名 DNS 校验缓存（主要用于测试隔离）。"""
+    with _DNS_CACHE_LOCK:
+        _DNS_VERIFIED_CACHE.clear()
 
 
 def _is_disallowed_ip(ip_obj: ipaddress._BaseAddress) -> bool:
@@ -595,6 +605,14 @@ def _validate_remote_http_url(raw_url: str, *, allow_unresolved_dns: bool = Fals
     except ValueError as exc:
         if "拒绝访问" in str(exc):
             raise
+        now_mono = time.monotonic()
+        with _DNS_CACHE_LOCK:
+            cached_exp = _DNS_VERIFIED_CACHE.get(host)
+            if cached_exp is not None:
+                if now_mono < cached_exp:
+                    _DNS_VERIFIED_CACHE.move_to_end(host)
+                    return raw
+                _DNS_VERIFIED_CACHE.pop(host, None)
         try:
             infos = socket.getaddrinfo(host, None)
             if not infos:
@@ -604,6 +622,12 @@ def _validate_remote_http_url(raw_url: str, *, allow_unresolved_dns: bool = Fals
                 ip_resolved = ipaddress.ip_address(addr)
                 if _is_disallowed_ip(ip_resolved):
                     raise ValueError("目标域名解析到私网或保留 IP 地址")
+            # 仅缓存已完整通过公网校验的域名，避免私网/失败结果被错误缓存
+            with _DNS_CACHE_LOCK:
+                _DNS_VERIFIED_CACHE[host] = time.monotonic() + _DNS_CACHE_TTL_SECONDS
+                _DNS_VERIFIED_CACHE.move_to_end(host)
+                while len(_DNS_VERIFIED_CACHE) > _DNS_CACHE_MAX_SIZE:
+                    _DNS_VERIFIED_CACHE.popitem(last=False)
         except socket.gaierror as gai_exc:
             if "." not in host:
                 raise ValueError("目标域名无法解析") from gai_exc

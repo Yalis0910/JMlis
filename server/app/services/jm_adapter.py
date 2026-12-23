@@ -197,6 +197,9 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         self._html_enrich_failures: int = 0
         self._auth_generation: int = 0
         self._auth_refresh_event: Optional[threading.Event] = None
+        self._cached_scramble_id: Optional[str] = None
+        self._cached_scramble_id_ts: float = 0.0
+        self._scramble_id_ttl: float = 86400.0
         self._restore_session()
 
     def _get_tag_enrich_pool(self) -> ThreadPoolExecutor:
@@ -274,6 +277,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._html_user_client = None
             self._paged_cache.clear()
             self._meta_cache.clear()
+            self._cached_scramble_id = None
+            self._cached_scramble_id_ts = 0.0
 
     def get_client(self, impl: Optional[str] = None, prefer_auth: bool = True):
         need_refresh = False
@@ -352,6 +357,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._profile = profile
             self._paged_cache.clear()
             self._meta_cache.clear()
+            self._cached_scramble_id = None
+            self._cached_scramble_id_ts = 0.0
             self._save_session()
             return self.get_user_status()
 
@@ -367,6 +374,8 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
             self._profile = {}
             self._paged_cache.clear()
             self._meta_cache.clear()
+            self._cached_scramble_id = None
+            self._cached_scramble_id_ts = 0.0
             if config_manager.session_path.exists():
                 config_manager.session_path.unlink(missing_ok=True)
 
@@ -1591,14 +1600,31 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
         cached = self._meta_get(cache_key)
         if cached is not None:
             return cached
+        now_mono = time.monotonic()
+        with self._lock:
+            cached_sid = getattr(self, "_cached_scramble_id", None)
+            cached_sid_ts = float(getattr(self, "_cached_scramble_id_ts", 0.0) or 0.0)
+            sid_ttl = float(getattr(self, "_scramble_id_ttl", 86400.0) or 86400.0)
+            if cached_sid and (now_mono - cached_sid_ts) < sid_ttl:
+                reuse_sid = cached_sid
+            else:
+                reuse_sid = None
         client = self.get_client()
         photo = self.fetch_nonempty_photo_detail(
             photo_id,
             client=client,
             fetch_album=False,
-            fetch_scramble_id=True,
+            fetch_scramble_id=(reuse_sid is None),
         )
-        scramble_id = getattr(photo, "scramble_id", None) or ""
+        raw_sid = getattr(photo, "scramble_id", None)
+        if raw_sid:
+            scramble_id = str(raw_sid).strip()
+            if scramble_id:
+                with self._lock:
+                    self._cached_scramble_id = scramble_id
+                    self._cached_scramble_id_ts = time.monotonic()
+        else:
+            scramble_id = reuse_sid or ""
         from urllib.parse import quote
 
         images = []
@@ -2418,12 +2444,49 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                     headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
                     url = f"https://{clean_dom}/media/albums/220980_3x4.jpg"
 
+                if kind == "image":
+                    resp = curl_requests.head(
+                        url,
+                        proxies=proxies,
+                        headers=headers,
+                        impersonate="chrome",
+                        timeout=8,
+                    )
+                    used_fallback_get = False
+                    if int(resp.status_code) in (403, 405, 501):
+                        started = time.monotonic()
+                        resp = curl_requests.get(
+                            url,
+                            proxies=proxies,
+                            headers={**headers, "Range": "bytes=0-1023"},
+                            impersonate="chrome",
+                            timeout=8,
+                        )
+                        used_fallback_get = True
+                    latency_ms = int((time.monotonic() - started) * 1000)
+                    status = int(resp.status_code)
+                    headers_map = getattr(resp, "headers", None) or {}
+                    content_type = str(headers_map.get("content-type") or "").lower()
+                    is_html = "text/html" in content_type
+                    if used_fallback_get:
+                        ok_resp = 200 <= status < 400 and not is_html and len(resp.content or b"") > 0
+                    else:
+                        ok_resp = 200 <= status < 400 and not is_html
+                    error = "" if ok_resp else ("Blocked HTML" if is_html else f"HTTP {status}")
+                    return {
+                        "domain": clean_dom,
+                        "reachable": ok_resp,
+                        "latency_ms": latency_ms if ok_resp else None,
+                        "status_code": status,
+                        "error": error,
+                    }
+
                 resp = curl_requests.get(
                     url,
                     proxies=proxies,
                     headers=headers,
                     impersonate="chrome",
-                    timeout=5,
+                    timeout=7,
                 )
                 latency_ms = int((time.monotonic() - started) * 1000)
                 status = int(resp.status_code)
@@ -2435,7 +2498,7 @@ class JMProtocolAdapter(JMNovelCreatorMixin):
                         "status_code": status,
                         "error": "地区受限 (Restricted Access)",
                     }
-                ok_resp = 200 <= status < 400 and (kind != "image" or len(resp.content or b"") > 0)
+                ok_resp = 200 <= status < 400
                 return {
                     "domain": clean_dom,
                     "reachable": ok_resp,

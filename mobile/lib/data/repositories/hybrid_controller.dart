@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/storage/media_disk_cache.dart';
 import '../../core/storage/secure_credential_store.dart';
 import '../../core/utils/opencc_converter.dart';
 import '../models/comic_models.dart';
@@ -31,12 +32,18 @@ class HybridSettings {
   final ReaderBackdropMode readerBackdrop;
   final ReaderBackdropMode novelReaderBackdrop;
   final int readerPageGap;
+  final bool readerDragLock;
+  final int readerSideInsetPortrait;
+  final int readerSideInsetLandscape;
   final int autoScrollSpeed;
   final bool doublePageRtl;
   final bool doublePageCoverOffset;
   final List<String> blockedTags;
+  final List<String> commentBlockedKeywords;
   final bool enrichBlockedTags;
   final List<String> localFavoriteTags;
+  final bool appLockEnabled;
+  final int appLockTimeoutSeconds;
   final bool proxyEnabled;
   final String proxyUrl;
   final String proxyUsername;
@@ -71,12 +78,18 @@ class HybridSettings {
     this.readerBackdrop = ReaderBackdropMode.obsidian,
     this.novelReaderBackdrop = ReaderBackdropMode.paper,
     this.readerPageGap = 0,
+    this.readerDragLock = false,
+    this.readerSideInsetPortrait = 0,
+    this.readerSideInsetLandscape = 0,
     this.autoScrollSpeed = 40,
     this.doublePageRtl = false,
     this.doublePageCoverOffset = true,
     this.blockedTags = const [],
+    this.commentBlockedKeywords = const [],
     this.enrichBlockedTags = true,
     this.localFavoriteTags = defaultLocalFavoriteTags,
+    this.appLockEnabled = false,
+    this.appLockTimeoutSeconds = 60,
     this.proxyEnabled = false,
     this.proxyUrl = '',
     this.proxyUsername = '',
@@ -108,12 +121,18 @@ class HybridSettings {
     ReaderBackdropMode? readerBackdrop,
     ReaderBackdropMode? novelReaderBackdrop,
     int? readerPageGap,
+    bool? readerDragLock,
+    int? readerSideInsetPortrait,
+    int? readerSideInsetLandscape,
     int? autoScrollSpeed,
     bool? doublePageRtl,
     bool? doublePageCoverOffset,
     List<String>? blockedTags,
+    List<String>? commentBlockedKeywords,
     bool? enrichBlockedTags,
     List<String>? localFavoriteTags,
+    bool? appLockEnabled,
+    int? appLockTimeoutSeconds,
     bool? proxyEnabled,
     String? proxyUrl,
     String? proxyUsername,
@@ -135,12 +154,22 @@ class HybridSettings {
         readerBackdrop: readerBackdrop ?? this.readerBackdrop,
         novelReaderBackdrop: novelReaderBackdrop ?? this.novelReaderBackdrop,
         readerPageGap: (readerPageGap ?? this.readerPageGap).clamp(0, 32),
+        readerDragLock: readerDragLock ?? this.readerDragLock,
+        readerSideInsetPortrait:
+            (readerSideInsetPortrait ?? this.readerSideInsetPortrait).clamp(0, 25),
+        readerSideInsetLandscape:
+            (readerSideInsetLandscape ?? this.readerSideInsetLandscape).clamp(0, 30),
         autoScrollSpeed: (autoScrollSpeed ?? this.autoScrollSpeed).clamp(10, 180),
         doublePageRtl: doublePageRtl ?? this.doublePageRtl,
         doublePageCoverOffset: doublePageCoverOffset ?? this.doublePageCoverOffset,
         blockedTags: blockedTags ?? this.blockedTags,
+        commentBlockedKeywords:
+            commentBlockedKeywords ?? this.commentBlockedKeywords,
         enrichBlockedTags: enrichBlockedTags ?? this.enrichBlockedTags,
         localFavoriteTags: localFavoriteTags ?? this.localFavoriteTags,
+        appLockEnabled: appLockEnabled ?? this.appLockEnabled,
+        appLockTimeoutSeconds:
+            (appLockTimeoutSeconds ?? this.appLockTimeoutSeconds).clamp(0, 3600),
         proxyEnabled: proxyEnabled ?? this.proxyEnabled,
         proxyUrl: proxyUrl ?? this.proxyUrl,
         proxyUsername: proxyUsername ?? this.proxyUsername,
@@ -262,8 +291,29 @@ class HybridState {
 }
 
 class HybridController extends StateNotifier<HybridState> {
+  static bool initialAppLockEnabled = false;
+  static int initialAppLockTimeoutSeconds = 60;
+
+  /// Seeds frame-0 app lock settings from SharedPreferences before `runApp`
+  /// so `AppLockGate` never races with async `_init()`.
+  static void bootstrapAppLock({
+    required bool enabled,
+    required int timeoutSeconds,
+  }) {
+    initialAppLockEnabled = enabled;
+    initialAppLockTimeoutSeconds = timeoutSeconds.clamp(0, 3600);
+  }
+
   HybridController()
-      : super(const HybridState(settings: HybridSettings(), activeMode: ActiveMode.directJm)) {
+      : super(
+          HybridState(
+            settings: HybridSettings(
+              appLockEnabled: initialAppLockEnabled,
+              appLockTimeoutSeconds: initialAppLockTimeoutSeconds,
+            ),
+            activeMode: ActiveMode.directJm,
+          ),
+        ) {
     _init();
   }
 
@@ -282,11 +332,17 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kReaderBackdrop = 'hybrid_reader_backdrop';
   static const _kNovelReaderBackdrop = 'hybrid_novel_reader_backdrop';
   static const _kReaderPageGap = 'hybrid_reader_page_gap';
+  static const _kReaderDragLock = 'hybrid_reader_drag_lock';
+  static const _kReaderSideInsetPortrait = 'hybrid_reader_side_inset_portrait';
+  static const _kReaderSideInsetLandscape = 'hybrid_reader_side_inset_landscape';
   static const _kAutoScrollSpeed = 'hybrid_auto_scroll_speed';
   static const _kDoubleRtl = 'hybrid_double_rtl';
   static const _kDoubleOffset = 'hybrid_double_offset';
   static const _kBlockedTags = 'hybrid_blocked_tags';
+  static const _kCommentBlockedKeywords = 'hybrid_comment_blocked_keywords';
   static const _kEnrichBlockedTags = 'hybrid_enrich_blocked_tags';
+  static const _kAppLockEnabled = 'hybrid_app_lock_enabled';
+  static const _kAppLockTimeoutSeconds = 'hybrid_app_lock_timeout_seconds';
   static const _kLocalFavoriteTags = 'hybrid_local_favorite_tags';
   static const _kLocalFavoriteTagsUpdatedAt = 'hybrid_local_favorite_tags_updated_at';
   static const _kProxyEnabled = 'hybrid_proxy_enabled';
@@ -479,11 +535,21 @@ class HybridController extends StateNotifier<HybridState> {
       readerBackdrop: ReaderBackdropMode.values[(prefs.getInt(_kReaderBackdrop) ?? 0).clamp(0, ReaderBackdropMode.values.length - 1)],
       novelReaderBackdrop: ReaderBackdropMode.values[(prefs.getInt(_kNovelReaderBackdrop) ?? ReaderBackdropMode.paper.index).clamp(0, ReaderBackdropMode.values.length - 1)],
       readerPageGap: (prefs.getInt(_kReaderPageGap) ?? 0).clamp(0, 32),
+      readerDragLock: prefs.getBool(_kReaderDragLock) ?? false,
+      readerSideInsetPortrait:
+          (prefs.getInt(_kReaderSideInsetPortrait) ?? 0).clamp(0, 25),
+      readerSideInsetLandscape:
+          (prefs.getInt(_kReaderSideInsetLandscape) ?? 0).clamp(0, 30),
       autoScrollSpeed: (prefs.getInt(_kAutoScrollSpeed) ?? 40).clamp(10, 180),
       doublePageRtl: prefs.getBool(_kDoubleRtl) ?? false,
       doublePageCoverOffset: prefs.getBool(_kDoubleOffset) ?? true,
       blockedTags: prefs.getStringList(_kBlockedTags) ?? const [],
+      commentBlockedKeywords:
+          prefs.getStringList(_kCommentBlockedKeywords) ?? const [],
       enrichBlockedTags: prefs.getBool(_kEnrichBlockedTags) ?? true,
+      appLockEnabled: prefs.getBool(_kAppLockEnabled) ?? false,
+      appLockTimeoutSeconds:
+          (prefs.getInt(_kAppLockTimeoutSeconds) ?? 60).clamp(0, 3600),
       localFavoriteTags: prefs.containsKey(_kLocalFavoriteTags)
           ? (prefs.getStringList(_kLocalFavoriteTags) ?? const [])
           : HybridSettings.defaultLocalFavoriteTags,
@@ -586,6 +652,17 @@ class HybridController extends StateNotifier<HybridState> {
           ? incoming.novelReaderBackdrop
           : latest.novelReaderBackdrop,
       readerPageGap: incoming.readerPageGap != base.readerPageGap ? incoming.readerPageGap : latest.readerPageGap,
+      readerDragLock: incoming.readerDragLock != base.readerDragLock
+          ? incoming.readerDragLock
+          : latest.readerDragLock,
+      readerSideInsetPortrait:
+          incoming.readerSideInsetPortrait != base.readerSideInsetPortrait
+              ? incoming.readerSideInsetPortrait
+              : latest.readerSideInsetPortrait,
+      readerSideInsetLandscape:
+          incoming.readerSideInsetLandscape != base.readerSideInsetLandscape
+              ? incoming.readerSideInsetLandscape
+              : latest.readerSideInsetLandscape,
       autoScrollSpeed:
           incoming.autoScrollSpeed != base.autoScrollSpeed ? incoming.autoScrollSpeed : latest.autoScrollSpeed,
       doublePageRtl: incoming.doublePageRtl != base.doublePageRtl ? incoming.doublePageRtl : latest.doublePageRtl,
@@ -595,8 +672,21 @@ class HybridController extends StateNotifier<HybridState> {
       blockedTags: !_stringListEquals(incoming.blockedTags, base.blockedTags)
           ? incoming.blockedTags
           : latest.blockedTags,
+      commentBlockedKeywords: !_stringListEquals(
+        incoming.commentBlockedKeywords,
+        base.commentBlockedKeywords,
+      )
+          ? incoming.commentBlockedKeywords
+          : latest.commentBlockedKeywords,
       enrichBlockedTags:
           incoming.enrichBlockedTags != base.enrichBlockedTags ? incoming.enrichBlockedTags : latest.enrichBlockedTags,
+      appLockEnabled: incoming.appLockEnabled != base.appLockEnabled
+          ? incoming.appLockEnabled
+          : latest.appLockEnabled,
+      appLockTimeoutSeconds:
+          incoming.appLockTimeoutSeconds != base.appLockTimeoutSeconds
+              ? incoming.appLockTimeoutSeconds
+              : latest.appLockTimeoutSeconds,
       localFavoriteTags: !_stringListEquals(incoming.localFavoriteTags, base.localFavoriteTags)
           ? incoming.localFavoriteTags
           : latest.localFavoriteTags,
@@ -661,11 +751,17 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setInt(_kReaderBackdrop, sanitized.readerBackdrop.index);
     await prefs.setInt(_kNovelReaderBackdrop, sanitized.novelReaderBackdrop.index);
     await prefs.setInt(_kReaderPageGap, sanitized.readerPageGap);
+    await prefs.setBool(_kReaderDragLock, sanitized.readerDragLock);
+    await prefs.setInt(_kReaderSideInsetPortrait, sanitized.readerSideInsetPortrait);
+    await prefs.setInt(_kReaderSideInsetLandscape, sanitized.readerSideInsetLandscape);
     await prefs.setInt(_kAutoScrollSpeed, sanitized.autoScrollSpeed);
     await prefs.setBool(_kDoubleRtl, sanitized.doublePageRtl);
     await prefs.setBool(_kDoubleOffset, sanitized.doublePageCoverOffset);
     await prefs.setStringList(_kBlockedTags, sanitized.blockedTags);
+    await prefs.setStringList(_kCommentBlockedKeywords, sanitized.commentBlockedKeywords);
     await prefs.setBool(_kEnrichBlockedTags, sanitized.enrichBlockedTags);
+    await prefs.setBool(_kAppLockEnabled, sanitized.appLockEnabled);
+    await prefs.setInt(_kAppLockTimeoutSeconds, sanitized.appLockTimeoutSeconds);
     await prefs.setStringList(_kLocalFavoriteTags, sanitized.localFavoriteTags);
     await prefs.setBool(_kProxyEnabled, sanitized.proxyEnabled);
     await prefs.setString(_kProxyUrl, sanitized.proxyUrl);
@@ -694,6 +790,7 @@ class HybridController extends StateNotifier<HybridState> {
         lanServerUrl: sanitized.serverUrl,
       );
       _directSource.resetHttpClient();
+      MediaDiskCache.instance.resetHttpClient();
       PaintingBinding.instance.imageCache.clear();
     }
 
@@ -1504,6 +1601,35 @@ class HybridController extends StateNotifier<HybridState> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_kBlockedTagsUpdatedAt, DateTime.now().millisecondsSinceEpoch);
     await updateSettings(state.settings.copyWith(blockedTags: const []));
+  }
+
+  Future<void> addCommentBlockedKeyword(String keyword) async {
+    final clean = normalizeHalfWidth(keyword);
+    if (clean.isEmpty) return;
+    final lower = clean.toLowerCase();
+    final exists = state.settings.commentBlockedKeywords
+        .any((k) => normalizeHalfWidth(k).toLowerCase() == lower);
+    if (exists) return;
+    final next = [...state.settings.commentBlockedKeywords, clean];
+    await updateSettings(state.settings.copyWith(commentBlockedKeywords: next));
+  }
+
+  Future<void> removeCommentBlockedKeyword(String keyword) async {
+    final targetLower = normalizeHalfWidth(keyword).toLowerCase();
+    final next = state.settings.commentBlockedKeywords
+        .where(
+          (k) =>
+              k != keyword &&
+              normalizeHalfWidth(k).toLowerCase() != targetLower,
+        )
+        .toList();
+    await updateSettings(state.settings.copyWith(commentBlockedKeywords: next));
+  }
+
+  Future<void> clearCommentBlockedKeywords() async {
+    await updateSettings(
+      state.settings.copyWith(commentBlockedKeywords: const []),
+    );
   }
 
   void seedResolvedAlbumTags(String albumId, List<String> tags) {
