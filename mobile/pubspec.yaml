@@ -52,6 +52,8 @@ hooks:
       skip_platforms:
         - android
         - ios
+        - linux
+        - macos
 
 flutter:
   uses-material-design: false
