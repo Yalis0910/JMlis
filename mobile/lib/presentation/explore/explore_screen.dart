@@ -12,8 +12,13 @@ import '../theme/liquid_glass_theme.dart';
 import '../creator/creators_screen.dart';
 import '../novel/novel_list_screen.dart';
 import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/favorite_tags_widgets.dart';
 import '../widgets/liquid_glass.dart';
+
+/// Incremented when desktop `Ctrl+K` (or the titlebar search button) requests
+/// focus in the Explore search box.
+final exploreSearchFocusTriggerProvider = StateProvider<int>((ref) => 0);
 
 class ExploreScreen extends ConsumerStatefulWidget {
   final String? initialQuery;
@@ -31,6 +36,8 @@ class ExploreScreen extends ConsumerStatefulWidget {
 
 class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   late final TextEditingController _searchCtrl;
+  final FocusNode _searchFocusNode = FocusNode(debugLabel: 'explore_search');
+  ProviderSubscription<int>? _searchFocusSub;
   String _tab = 'ranking';
   String _rankType = 'latest';
   String _category = '0';
@@ -66,6 +73,22 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     _query = widget.initialQuery?.trim() ?? '';
     _searchType = widget.initialSearchType ?? 'all';
     _searchCtrl = TextEditingController(text: _query);
+    _searchFocusSub = ref.listenManual<int>(
+      exploreSearchFocusTriggerProvider,
+      (prev, next) {
+        if (!mounted || next == prev) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _searchFocusNode.requestFocus();
+          if (_searchCtrl.text.isNotEmpty) {
+            _searchCtrl.selection = TextSelection(
+              baseOffset: 0,
+              extentOffset: _searchCtrl.text.length,
+            );
+          }
+        });
+      },
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadCategoriesMeta();
       if (_query.isNotEmpty) {
@@ -78,6 +101,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
   @override
   void dispose() {
+    _searchFocusSub?.close();
+    _searchFocusNode.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -523,62 +548,548 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       ],
     ];
 
+    final desktop = isDesktopLayout(context);
+
+    Widget buildDesktopFilterRow(String label, List<Widget> chips) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 52,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.muted(context),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: chips,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildDesktopFilterPanel(List<Widget> rows) {
+      return Container(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        decoration: BoxDecoration(
+          color: LiquidTokens.solid(context),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: LiquidTokens.separator(context), width: 0.9),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (int i = 0; i < rows.length; i++) ...[
+              if (i > 0)
+                Container(
+                  height: 0.6,
+                  margin: const EdgeInsets.symmetric(vertical: 6),
+                  color: LiquidTokens.separator(context),
+                ),
+              rows[i],
+            ],
+          ],
+        ),
+      );
+    }
+
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
       child: CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: desktop
+            ? const ClampingScrollPhysics()
+            : const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text(i18n.s.exploreTitle),
-            backgroundColor: LiquidTokens.tintedGlassFill(context),
-            border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                GestureDetector(
-                  onTap: () => Navigator.of(context).push(
-                    CupertinoPageRoute(builder: (_) => const NovelListScreen()),
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          if (desktop)
+            DesktopPageHeader(
+              title: i18n.s.exploreTitle,
+              center: Align(
+                alignment: Alignment.centerLeft,
+                child: LiquidEditorialTabBar<String>(
+                  value: _tab,
+                  items: tabs,
+                  onChanged: (v) {
+                    setState(() {
+                      _tab = v;
+                      _query = '';
+                      _searchCtrl.clear();
+                      _page = 1;
+                    });
+                    _loadActiveTab();
+                  },
+                ),
+              ),
+              actions: [
+                SizedBox(
+                  width: MediaQuery.sizeOf(context).width >= 1200
+                      ? 260
+                      : (MediaQuery.sizeOf(context).width >= 980 ? 200 : 148),
+                  height: 34,
+                  child: CupertinoTextField(
+                    controller: _searchCtrl,
+                    focusNode: _searchFocusNode,
+                    placeholder: i18n.s.exploreSearchHint,
+                    placeholderStyle: TextStyle(color: LiquidTokens.muted(context), fontSize: 12.5),
+                    style: TextStyle(color: LiquidTokens.ink(context), fontSize: 13),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    prefix: Padding(
+                      padding: const EdgeInsets.only(left: 10),
+                      child: Icon(CupertinoIcons.search, size: 15, color: LiquidTokens.muted(context)),
+                    ),
+                    suffix: (_searchCtrl.text.isNotEmpty || _query.isNotEmpty)
+                        ? MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () {
+                                _searchCtrl.clear();
+                                _doSearch('');
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Icon(
+                                  CupertinoIcons.clear_circled_solid,
+                                  size: 16,
+                                  color: LiquidTokens.muted(context),
+                                ),
+                              ),
+                            ),
+                          )
+                        : null,
                     decoration: BoxDecoration(
-                      color: LiquidTokens.accentSoft(context),
-                      borderRadius: BorderRadius.circular(999),
+                      color: LiquidTokens.solid(context),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: LiquidTokens.separator(context), width: 0.9),
                     ),
-                    child: Text(
-                      i18n.s.novelsTitle,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: LiquidTokens.accentStrong(context),
-                      ),
-                    ),
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (val) => _doSearch(val),
                   ),
                 ),
-                const SizedBox(width: 6),
-                GestureDetector(
-                  onTap: () => Navigator.of(context).push(
-                    CupertinoPageRoute(builder: (_) => const CreatorsScreen()),
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.accentSoft(context),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      i18n.s.creatorsTitle,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: LiquidTokens.accentStrong(context),
-                      ),
-                    ),
-                  ),
+                DesktopHoverButton(
+                  label: savedTagCount > 0 ? '${i18n.s.tagsPanelTitle} ($savedTagCount)' : i18n.s.tagsPanelTitle,
+                  icon: CupertinoIcons.tag,
+                  variant: DesktopButtonVariant.secondary,
+                  height: 34,
+                  onTap: _openTagsHubSheet,
                 ),
               ],
+            )
+          else
+            CupertinoSliverNavigationBar(
+              largeTitle: Text(i18n.s.exploreTitle),
+              backgroundColor: LiquidTokens.tintedGlassFill(context),
+              border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: () => Navigator.of(context).push(
+                      CupertinoPageRoute(builder: (_) => const NovelListScreen()),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        i18n.s.novelsTitle,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accentStrong(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: () => Navigator.of(context).push(
+                      CupertinoPageRoute(builder: (_) => const CreatorsScreen()),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        i18n.s.creatorsTitle,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accentStrong(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          if (desktop)
+            DesktopSliverContentFrame(
+              sliver: SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 16, 0, 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (RegExp(r'^(?:jm)?(\d{4,8})$', caseSensitive: false).hasMatch(_searchCtrl.text.trim())) ...[
+                        Builder(
+                          builder: (ctx) {
+                            final m = RegExp(r'^(?:jm)?(\d{4,8})$', caseSensitive: false)
+                                .firstMatch(_searchCtrl.text.trim())!;
+                            final targetId = m.group(1)!;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: DesktopHoverButton(
+                                label: i18n.fmt(i18n.s.directAlbumJumpTpl, {'id': targetId}),
+                                trailingIcon: CupertinoIcons.arrow_right,
+                                variant: DesktopButtonVariant.primary,
+                                height: 38,
+                                onTap: () => _doSearch(targetId),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                      if (_missingAlbumId != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: LiquidSolidCard(
+                            borderRadius: 12,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  CupertinoIcons.exclamationmark_circle,
+                                  size: 16,
+                                  color: CupertinoColors.systemOrange,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    i18n.fmt(i18n.s.missingAlbumBannerTpl, {'id': _missingAlbumId}),
+                                    style: TextStyle(fontSize: 12.5, color: LiquidTokens.ink(context)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (_query.isNotEmpty) ...[
+                        buildDesktopFilterPanel([
+                          buildDesktopFilterRow(
+                            i18n.s.searchTypeAll,
+                            [
+                              for (final st in searchTypes)
+                                LiquidSoftTag(
+                                  label: st.label,
+                                  active: _searchType == st.id,
+                                  compact: true,
+                                  onTap: () {
+                                    setState(() => _searchType = st.id);
+                                    _doSearch(_query, bypassDirectJump: true);
+                                  },
+                                ),
+                            ],
+                          ),
+                          buildDesktopFilterRow(
+                            i18n.s.orderLatest,
+                            [
+                              for (final o in searchOrders)
+                                LiquidSoftTag(
+                                  label: o.label,
+                                  active: _searchOrderBy == o.value,
+                                  compact: true,
+                                  onTap: () {
+                                    setState(() => _searchOrderBy = o.value);
+                                    _doSearch(_query, bypassDirectJump: true);
+                                  },
+                                ),
+                              Container(
+                                width: 1,
+                                height: 18,
+                                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                                color: LiquidTokens.separator(context),
+                              ),
+                              for (final tm in timeRanges)
+                                LiquidSoftTag(
+                                  label: tm.label,
+                                  active: _timeRange == tm.value,
+                                  compact: true,
+                                  onTap: () {
+                                    setState(() => _timeRange = tm.value);
+                                    _doSearch(_query, bypassDirectJump: true);
+                                  },
+                                ),
+                            ],
+                          ),
+                        ]),
+                        if (_searchType == 'tag' && _query.trim().isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Builder(
+                            builder: (ctx) {
+                              final cleanQ = _query.trim();
+                              final isFav = localFavTags.any((t) => isTagMatched(t, cleanQ, i18n)) ||
+                                  (account.isLoggedIn && cloudFavTags.any((c) => isTagMatched(c.tag, cleanQ, i18n)));
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: DesktopHoverButton(
+                                  label: '${isFav ? i18n.s.tagsCollectedTag : i18n.s.tagsCollectTag} #${i18n.td(cleanQ)}',
+                                  icon: isFav ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+                                  active: isFav,
+                                  variant: DesktopButtonVariant.secondary,
+                                  height: 32,
+                                  onTap: () => handleCollectTagAction(ctx, ref, cleanQ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ] else ...[
+                        if (_tab == 'ranking')
+                          buildDesktopFilterPanel([
+                            buildDesktopFilterRow(
+                              i18n.s.exploreTabRanking,
+                              [
+                                for (final rt in rankTypes)
+                                  LiquidSoftTag(
+                                    label: rt.label,
+                                    active: _rankType == rt.value,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _rankType = rt.value;
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                              ],
+                            ),
+                            buildDesktopFilterRow(
+                              i18n.s.fallbackCategoryTitle,
+                              [
+                                for (final c in _categories)
+                                  LiquidSoftTag(
+                                    label: i18n.categoryLabel(c.value, c.label),
+                                    active: _category == c.value,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _category = c.value;
+                                        _subCategory = '';
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ])
+                        else if (_tab == 'filter') ...[
+                          buildDesktopFilterPanel([
+                            buildDesktopFilterRow(
+                              i18n.s.orderLatest,
+                              [
+                                for (final o in filterOrders)
+                                  LiquidSoftTag(
+                                    label: o.label,
+                                    active: _orderBy == o.value,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _orderBy = o.value;
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                                Container(
+                                  width: 1,
+                                  height: 18,
+                                  margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                                  color: LiquidTokens.separator(context),
+                                ),
+                                for (final tm in timeRanges)
+                                  LiquidSoftTag(
+                                    label: tm.label,
+                                    active: _timeRange == tm.value,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _timeRange = tm.value;
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                              ],
+                            ),
+                            buildDesktopFilterRow(
+                              i18n.s.fallbackCategoryTitle,
+                              [
+                                for (final c in _categories)
+                                  LiquidSoftTag(
+                                    label: i18n.categoryLabel(c.value, c.label),
+                                    active: _category == c.value,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _category = c.value;
+                                        _subCategory = '';
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                              ],
+                            ),
+                            if (subCats.isNotEmpty)
+                              buildDesktopFilterRow(
+                                i18n.s.allSubCategories,
+                                [
+                                  LiquidSoftTag(
+                                    label: i18n.s.allSubCategories,
+                                    active: _subCategory.isEmpty,
+                                    compact: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _subCategory = '';
+                                        _page = 1;
+                                      });
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                                  for (final sc in subCats)
+                                    LiquidSoftTag(
+                                      label: i18n.subCategoryLabel(sc.slug, sc.name),
+                                      active: _subCategory == sc.slug,
+                                      compact: true,
+                                      onTap: () {
+                                        setState(() {
+                                          _subCategory = sc.slug;
+                                          _page = 1;
+                                        });
+                                        _loadActiveTab();
+                                      },
+                                    ),
+                                ],
+                              ),
+                          ]),
+                          if (!webOnly) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              i18n.s.directFilterTip,
+                              style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+                            ),
+                          ],
+                        ] else if (_tab == 'week' && _weekMeta.categories.isNotEmpty)
+                          buildDesktopFilterPanel([
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: LiquidPillSelect<String>(
+                                    value: _weekCatId.isNotEmpty
+                                        ? _weekCatId
+                                        : _weekMeta.categories.first.id,
+                                    sheetTitle: i18n.s.selectWeekIssue,
+                                    items: [
+                                      for (final wc in _weekMeta.categories)
+                                        (
+                                          value: wc.id,
+                                          label: wc.title.isNotEmpty
+                                              ? i18n.td(wc.title)
+                                              : (wc.time.isNotEmpty
+                                                  ? i18n.td(wc.time)
+                                                  : i18n.fmt(i18n.s.weekIssueTpl, {'id': wc.id})),
+                                        ),
+                                    ],
+                                    onChanged: (id) {
+                                      if (id == _weekCatId) return;
+                                      setState(() => _weekCatId = id);
+                                      _loadActiveTab();
+                                    },
+                                  ),
+                                ),
+                                if (_weekMeta.types.isNotEmpty) ...[
+                                  const SizedBox(width: 14),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final wt in _weekMeta.types)
+                                        LiquidSoftTag(
+                                          label: wt.title.isNotEmpty ? i18n.td(wt.title) : wt.id,
+                                          active: _weekTypeId == wt.id,
+                                          compact: true,
+                                          onTap: () {
+                                            if (wt.id == _weekTypeId) return;
+                                            setState(() => _weekTypeId = wt.id);
+                                            _loadActiveTab();
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ]),
+                        if (_hotTags.isNotEmpty && _tab != 'forum') ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                i18n.s.officialHotTagsTitle,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: LiquidTokens.muted(context),
+                                ),
+                              ),
+                              for (final tag in _hotTags.take(14))
+                                LiquidSoftTag(
+                                  label: '#${i18n.td(tag)}',
+                                  active: false,
+                                  compact: true,
+                                  pill: true,
+                                  onTap: () {
+                                    setState(() {
+                                      _searchType = 'all';
+                                      _searchCtrl.text = tag;
+                                    });
+                                    _doSearch(tag, bypassDirectJump: true);
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
@@ -596,6 +1107,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         Expanded(
                           child: CupertinoTextField.borderless(
                             controller: _searchCtrl,
+                            focusNode: _searchFocusNode,
                             placeholder: i18n.s.exploreSearchHint,
                             placeholderStyle: TextStyle(color: LiquidTokens.muted(context), fontSize: 14),
                             style: TextStyle(color: LiquidTokens.ink(context), fontSize: 14.5),
@@ -1047,23 +1559,42 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               ),
             )
           else if (_query.isEmpty && _tab == 'forum') ...[
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (ctx, idx) {
-                    final c = _forumItems[idx];
-                    return CommentCardTile(
-                      comment: c,
-                      onOpenAlbum: c.albumId.isNotEmpty
-                          ? () => openAlbumDetailScreen(context, c.albumId)
-                          : null,
-                    );
-                  },
-                  childCount: _forumItems.length,
+            if (desktop)
+              DesktopSliverContentFrame(
+                maxWidth: 960,
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (ctx, idx) {
+                      final c = _forumItems[idx];
+                      return CommentCardTile(
+                        comment: c,
+                        onOpenAlbum: c.albumId.isNotEmpty
+                            ? () => openAlbumDetailScreen(context, c.albumId)
+                            : null,
+                      );
+                    },
+                    childCount: _forumItems.length,
+                  ),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (ctx, idx) {
+                      final c = _forumItems[idx];
+                      return CommentCardTile(
+                        comment: c,
+                        onOpenAlbum: c.albumId.isNotEmpty
+                            ? () => openAlbumDetailScreen(context, c.albumId)
+                            : null,
+                      );
+                    },
+                    childCount: _forumItems.length,
+                  ),
                 ),
               ),
-            ),
             SliverToBoxAdapter(
               child: LiquidPaginationBar(
                 page: _page,
@@ -1076,28 +1607,83 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
             ),
           ] else ...[
             if (visibleItems.isEmpty)
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverToBoxAdapter(
-                  child: LiquidSolidCard(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
-                    child: Center(
-                      child: Text(
-                        _items.isNotEmpty
-                            ? i18n.fmt(i18n.s.exploreBlockedAllTpl, {'count': _items.length})
-                            : (_query.isNotEmpty && _query.trim().length == 1 && _searchType != 'author')
-                                ? i18n.s.searchShortQueryEmpty
-                                : (_query.isEmpty &&
-                                        _tab == 'ranking' &&
-                                        _category == 'another_cosplay' &&
-                                        ['day', 'week', 'month'].contains(_rankType))
-                                    ? i18n.s.rankingCosplayTimeEmpty
-                                    : i18n.s.exploreEmptyResults,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13.5, height: 1.45, color: LiquidTokens.muted(context)),
+              (desktop
+                  ? DesktopSliverContentFrame(
+                      sliver: SliverToBoxAdapter(
+                        child: LiquidSolidCard(
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
+                          child: Center(
+                            child: Text(
+                              _items.isNotEmpty
+                                  ? i18n.fmt(i18n.s.exploreBlockedAllTpl, {'count': _items.length})
+                                  : (_query.isNotEmpty && _query.trim().length == 1 && _searchType != 'author')
+                                      ? i18n.s.searchShortQueryEmpty
+                                      : (_query.isEmpty &&
+                                              _tab == 'ranking' &&
+                                              _category == 'another_cosplay' &&
+                                              ['day', 'week', 'month'].contains(_rankType))
+                                          ? i18n.s.rankingCosplayTimeEmpty
+                                          : i18n.s.exploreEmptyResults,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13.5, height: 1.45, color: LiquidTokens.muted(context)),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
+                    )
+                  : SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverToBoxAdapter(
+                        child: LiquidSolidCard(
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+                          child: Center(
+                            child: Text(
+                              _items.isNotEmpty
+                                  ? i18n.fmt(i18n.s.exploreBlockedAllTpl, {'count': _items.length})
+                                  : (_query.isNotEmpty && _query.trim().length == 1 && _searchType != 'author')
+                                      ? i18n.s.searchShortQueryEmpty
+                                      : (_query.isEmpty &&
+                                              _tab == 'ranking' &&
+                                              _category == 'another_cosplay' &&
+                                              ['day', 'week', 'month'].contains(_rankType))
+                                          ? i18n.s.rankingCosplayTimeEmpty
+                                          : i18n.s.exploreEmptyResults,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13.5, height: 1.45, color: LiquidTokens.muted(context)),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ))
+            else if (desktop)
+              DesktopSliverContentFrame(
+                sliver: SliverLayoutBuilder(
+                  builder: (ctx, constraints) {
+                    final cols = resolveComicGridColumnsForContentWidth(
+                      constraints.crossAxisExtent,
+                      gridSetting,
+                    );
+                    final metrics = resolveComicGridMetrics(cols);
+                    return SliverGrid(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: metrics.crossAxisCount,
+                        mainAxisSpacing: metrics.mainAxisSpacing + 2,
+                        crossAxisSpacing: metrics.crossAxisSpacing + 4,
+                        childAspectRatio: metrics.childAspectRatio + 0.04,
+                      ),
+                      delegate: SliverChildBuilderDelegate(
+                        (ctx, idx) {
+                          final a = visibleItems[idx];
+                          return ModernComicCard(
+                            album: a,
+                            rank: (_query.isEmpty && _tab == 'ranking') ? (_page - 1) * _pageSize + idx + 1 : null,
+                            onTap: () => openAlbumDetailScreen(context, a.albumId, initialSummary: a),
+                          );
+                        },
+                        childCount: visibleItems.length,
+                      ),
+                    );
+                  },
                 ),
               )
             else
@@ -1135,7 +1721,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 ),
               ),
           ],
-          const SliverToBoxAdapter(child: SizedBox(height: 112)),
+          SliverToBoxAdapter(child: SizedBox(height: desktop ? 36 : 112)),
         ],
       ),
     );

@@ -1,21 +1,26 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/desktop/desktop_window_service.dart';
 import '../../core/i18n/app_i18n.dart';
 import '../../core/network/jm_image_decoder.dart';
 import '../../core/network/jm_skia_image_provider.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/storage/media_disk_cache.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 
 class VerticalPageExtent {
@@ -222,6 +227,35 @@ class _WarmImageEntry {
   const _WarmImageEntry(this.provider, this.cacheKey);
 }
 
+/// Resolves comic stage content width and symmetric horizontal inset so that
+/// wide/desktop viewports in vertical mode frame roughly one full manga page
+/// vertically instead of stretching it across the entire widescreen monitor.
+({double contentWidth, double horizontalInset}) resolveReaderStageLayout({
+  required double stageWidth,
+  required double stageHeight,
+  required bool isDesktop,
+  required MobileReaderMode mode,
+  required int portraitInsetPct,
+  required int landscapeInsetPct,
+}) {
+  final isLandscape = stageWidth > stageHeight;
+  final insetPct = (isLandscape ? landscapeInsetPct : portraitInsetPct).clamp(0, 35);
+  if (mode == MobileReaderMode.vertical &&
+      (isDesktop || isLandscape) &&
+      stageWidth >= 680 &&
+      stageHeight > 0) {
+    final autoMaxWidth = (stageHeight * 0.68).clamp(420.0, 920.0);
+    final baseWidth = math.min(stageWidth, autoMaxWidth);
+    final scale = (1.0 - (insetPct / 100.0) * 2.0).clamp(0.30, 1.0);
+    final contentWidth = math.max(240.0, baseWidth * scale);
+    final horizontalInset = math.max(0.0, (stageWidth - contentWidth) / 2.0);
+    return (contentWidth: contentWidth, horizontalInset: horizontalInset);
+  }
+  final horizontalInset = (stageWidth * (insetPct / 100.0)).clamp(0.0, stageWidth * 0.35);
+  final contentWidth = math.max(120.0, stageWidth - horizontalInset * 2);
+  return (contentWidth: contentWidth, horizontalInset: horizontalInset);
+}
+
 /// Computes a boundary-clamped zoom matrix for double-tap zoom so the image
 /// never drifts outside the viewport edges after zooming.
 Matrix4 computeDoubleTapZoomMatrix({
@@ -266,7 +300,8 @@ class ReaderScreen extends ConsumerStatefulWidget {
   ConsumerState<ReaderScreen> createState() => _ReaderScreenState();
 }
 
-class _ReaderScreenState extends ConsumerState<ReaderScreen> {
+class _ReaderScreenState extends ConsumerState<ReaderScreen>
+    with SingleTickerProviderStateMixin {
   static const int _maxMemCacheBytes = 140 * 1024 * 1024;
   static const int _maxPreDecodeAhead = 4;
   static const double _defaultVerticalAspectRatio = 0.72;
@@ -275,6 +310,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final GlobalKey _verticalListKey = GlobalKey();
   late PageController _pageCtrl;
   final TransformationController _verticalTransformCtrl = TransformationController();
+  final FocusNode _keyboardFocusNode = FocusNode(debugLabel: 'comic_reader');
+  DateTime? _lastWheelFlipAt;
   final ValueNotifier<int> _pagedZoomResetSignal = ValueNotifier<int>(0);
   bool _pagedZoomed = false;
   bool _verticalZoomed = false;
@@ -291,12 +328,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final Map<String, _CachedPageBytes> _memCache = {};
   int _memCacheBytes = 0;
   final Map<String, String> _localPathCache = {};
+  final Map<String, Map<int, String>> _chapterOfflinePagesCache = {};
+  final Map<String, Future<Map<int, String>>> _chapterOfflinePagesFutures = {};
   final Map<String, _InFlightBytesLoad> _inFlightBytes = {};
   final Map<String, _InFlightDecodeLoad> _inFlightDecodes = {};
   final Map<String, _WarmImageEntry> _warmProviders = {};
   final Set<ImageProvider> _trackedImageProviders = {};
   final Map<int, double> _pageAspectRatios = {};
   final Map<int, BuildContext> _verticalItemContexts = {};
+  int _lastVerticalSyncAtMs = 0;
+  double _lastVerticalSyncOffset = -9999.0;
 
   double _lastStageWidth = 390.0;
   int _lastVerticalCacheWidth = 1080;
@@ -315,6 +356,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _suppressVerticalScrollSync = false;
   bool _autoPlay = false;
   Timer? _autoTimer;
+  Ticker? _autoScrollTicker;
+  Duration? _lastAutoScrollElapsed;
   String? _modeBanner;
   Timer? _bannerTimer;
   late final HybridController _hybridCtrl;
@@ -432,13 +475,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (mq == null) return;
     final settings = ref.read(hybridControllerProvider).settings;
     final rawWidth = mq.size.width > 0 ? mq.size.width : _lastStageWidth;
-    final isLandscape = mq.size.width > mq.size.height;
-    final insetPct = isLandscape
-        ? settings.readerSideInsetLandscape
-        : settings.readerSideInsetPortrait;
-    final sideInsetPx =
-        (rawWidth * (insetPct / 100.0)).clamp(0.0, rawWidth * 0.35);
-    final contentWidth = math.max(120.0, rawWidth - sideInsetPx * 2);
+    final titleBarH =
+        (isDesktopPlatform && !DesktopWindowService.instance.fullScreenNotifier.value)
+            ? 44.0
+            : 0.0;
+    final rawHeight = math.max(0.0, mq.size.height - titleBarH);
+    final stageLayout = resolveReaderStageLayout(
+      stageWidth: rawWidth,
+      stageHeight: rawHeight,
+      isDesktop: isDesktopPlatform,
+      mode: _mode,
+      portraitInsetPct: settings.readerSideInsetPortrait,
+      landscapeInsetPct: settings.readerSideInsetLandscape,
+    );
+    final contentWidth = stageLayout.contentWidth;
     _lastStageWidth = contentWidth;
     final dpr = mq.devicePixelRatio > 0 ? mq.devicePixelRatio : 2.5;
     _lastVerticalCacheWidth = (contentWidth * dpr).round().clamp(480, 1600);
@@ -461,6 +511,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _historyDebounce?.cancel();
     _flushHistorySave(deferred: true);
     _autoTimer?.cancel();
+    _autoScrollTicker?.stop();
+    _autoScrollTicker?.dispose();
+    _autoScrollTicker = null;
     _bannerTimer?.cancel();
     _hudUnmountTimer?.cancel();
     if (!_chapterCancelToken.isCancelled) {
@@ -469,6 +522,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _memCache.clear();
     _memCacheBytes = 0;
     _localPathCache.clear();
+    _chapterOfflinePagesCache.clear();
+    _chapterOfflinePagesFutures.clear();
     _inFlightBytes.clear();
     _inFlightDecodes.clear();
     _pageAspectRatios.clear();
@@ -481,7 +536,102 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _scrollCtrl.dispose();
     _pageCtrl.dispose();
     _pageNotifier.dispose();
+    _keyboardFocusNode.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      if (isDesktopPlatform && DesktopWindowService.instance.fullScreenNotifier.value) {
+        unawaited(DesktopWindowService.instance.exitFullScreenIfNeeded());
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.f11 && isDesktopPlatform) {
+      unawaited(DesktopWindowService.instance.toggleFullScreen());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyH) {
+      _toggleHud();
+      return KeyEventResult.handled;
+    }
+
+    if (_mode == MobileReaderMode.vertical) {
+      if (!_scrollCtrl.hasClients) return KeyEventResult.ignored;
+      final viewport = _scrollCtrl.position.viewportDimension;
+      double? delta;
+      if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.keyS) {
+        delta = 160;
+      } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.keyW) {
+        delta = -160;
+      } else if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.pageDown) {
+        delta = viewport * 0.82;
+      } else if (key == LogicalKeyboardKey.pageUp) {
+        delta = -viewport * 0.82;
+      }
+      if (delta != null) {
+        final target = (_scrollCtrl.offset + delta)
+            .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        unawaited(
+          _scrollCtrl.animateTo(
+            target,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+          ),
+        );
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    final settings = ref.read(hybridControllerProvider).settings;
+    final isRtl = _mode == MobileReaderMode.singleRtl ||
+        (_mode == MobileReaderMode.doublePage && settings.doublePageRtl);
+    if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.keyA) {
+      _stepPage(isRtl ? 1 : -1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.keyD) {
+      _stepPage(isRtl ? -1 : 1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.pageDown) {
+      _stepPage(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageUp) {
+      _stepPage(-1);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event, Size viewportSize) {
+    if (event is! PointerScrollEvent) return;
+    final dy = event.scrollDelta.dy;
+    if (dy == 0) return;
+    if (_mode == MobileReaderMode.vertical) {
+      if (HardwareKeyboard.instance.isControlPressed) {
+        _applyWheelZoom(_verticalTransformCtrl, event, viewportSize, maxScale: 3.5);
+      }
+      return;
+    }
+    if (HardwareKeyboard.instance.isControlPressed || _pagedZoomed) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastWheelFlipAt != null &&
+        now.difference(_lastWheelFlipAt!) < const Duration(milliseconds: 220)) {
+      return;
+    }
+    _lastWheelFlipAt = now;
+    _stepPage(dy > 0 ? 1 : -1);
   }
 
   void _toggleHud() {
@@ -551,13 +701,26 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     return extents;
   }
 
-  void _onVerticalScroll() {
+  void _syncVerticalCurrentPage({bool force = false}) {
     if (_suppressVerticalScrollSync ||
         _mode != MobileReaderMode.vertical ||
         _images.isEmpty ||
         !_scrollCtrl.hasClients) {
       return;
     }
+    final offset = _scrollCtrl.offset;
+    final maxExtent = _scrollCtrl.position.maxScrollExtent;
+    final atBoundary = offset <= 1.0 || (maxExtent > 0 && offset >= maxExtent - 2.0);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!force &&
+        !atBoundary &&
+        (offset - _lastVerticalSyncOffset).abs() < 32.0 &&
+        (nowMs - _lastVerticalSyncAtMs) < 64) {
+      return;
+    }
+    _lastVerticalSyncOffset = offset;
+    _lastVerticalSyncAtMs = nowMs;
+
     final listBox = _verticalListKey.currentContext?.findRenderObject() as RenderBox?;
     if (listBox == null || !listBox.hasSize) return;
     final visible = _collectVerticalExtents(listBox);
@@ -565,8 +728,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final nextPage = resolveVerticalCurrentPage(
       visibleExtents: visible,
       viewportHeight: listBox.size.height,
-      scrollOffset: _scrollCtrl.offset,
-      maxScrollExtent: _scrollCtrl.position.maxScrollExtent,
+      scrollOffset: offset,
+      maxScrollExtent: maxExtent,
       itemCount: _images.length,
       fallbackPage: _currentPage,
     );
@@ -574,6 +737,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _onPageChanged(nextPage);
     }
   }
+
+  void _onVerticalScroll() => _syncVerticalCurrentPage();
 
   Future<List<ChapterImageItem>> _fetchChapterImageList(String targetPhotoId) async {
     final cached = _chapterImagesCache[targetPhotoId];
@@ -750,6 +915,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     return _nextEpisode?.photoId == pid && _currentPage >= _images.length - 3;
   }
 
+  Future<Map<int, String>> _getOfflineChapterPages(String pid) {
+    final cached = _chapterOfflinePagesCache[pid];
+    if (cached != null) return Future<Map<int, String>>.value(cached);
+    final existing = _chapterOfflinePagesFutures[pid];
+    if (existing != null) return existing;
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final future = ctrl.listCachedChapterPagePaths(pid).then((map) {
+      _chapterOfflinePagesCache[pid] = map;
+      return map;
+    });
+    _chapterOfflinePagesFutures[pid] = future;
+    future.whenComplete(() {
+      if (identical(_chapterOfflinePagesFutures[pid], future)) {
+        _chapterOfflinePagesFutures.remove(pid);
+      }
+    });
+    return future;
+  }
+
   Future<String?> _resolveLocalFilePath(String pid, ChapterImageItem item, String pageKey) async {
     final cachedPath = _localPathCache[pageKey];
     if (cachedPath != null) {
@@ -766,11 +950,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     }
 
-    final ctrl = ref.read(hybridControllerProvider.notifier);
-    final cachedFile = await ctrl.getCachedPageFile(pid, item.index);
-    if (cachedFile != null) {
-      _localPathCache[pageKey] = cachedFile.path;
-      return cachedFile.path;
+    final chapterMap = await _getOfflineChapterPages(pid);
+    final mappedPath = chapterMap[item.index];
+    if (mappedPath != null && mappedPath.isNotEmpty) {
+      if (await File(mappedPath).exists()) {
+        _localPathCache[pageKey] = mappedPath;
+        return mappedPath;
+      }
     }
     _localPathCache[pageKey] = '';
     return null;
@@ -803,6 +989,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _memCacheBytes = math.max(0, _memCacheBytes - removedBytes.bytes.lengthInBytes);
     }
     _localPathCache.remove(pageKey);
+    _chapterOfflinePagesCache.remove(pid);
+    _chapterOfflinePagesFutures.remove(pid);
     if (item != null) {
       unawaited(MediaDiskCache.instance.invalidate(MediaDiskCache.bucketPages, _pageDiskCacheKey(pid, item)));
     }
@@ -865,9 +1053,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         }
 
         final ctrl = ref.read(hybridControllerProvider.notifier);
-        final raw = await ctrl.activeSource.fetchChapterImageRaw(
+        final imgSource =
+            (widget.source == 'local' && ctrl.currentState.hasLanSync)
+                ? ctrl.lanSource
+                : ctrl.activeSource;
+        final raw = await imgSource.fetchChapterImageRaw(
           item,
           cancelToken: token,
+          foreground: inflight.isForeground,
         );
         final bytes = raw.bytes;
         if (mounted &&
@@ -1000,20 +1193,33 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final future = () async {
       if (!mounted || token.isCancelled) return null;
 
-      // For online pages, start fetching compressed bytes first so decode gate isn't blocked on I/O.
+      // For online pages, check local offline file and MediaDiskCache BEFORE entering the
+      // network fetch gate so disk-cached pages never queue behind slow remote downloads.
       String? localPath = await _resolveLocalFilePath(pid, item, pageKey);
+      File? diskCachedFile;
       Uint8List? remoteBytes;
       if (localPath == null) {
         remoteBytes = _memCache[pageKey]?.bytes;
-        remoteBytes ??= await _fetchRemoteBytes(
-          pid,
-          item,
-          orderIdx: orderIdx,
-          foreground: inflight.isForeground,
-          distance: distance,
-        );
-        if (!mounted || token.isCancelled || remoteBytes.isEmpty) {
-          return null;
+        if (remoteBytes == null) {
+          final diskKey = _pageDiskCacheKey(pid, item);
+          final syncHit = MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketPages, diskKey);
+          if (syncHit != null && await syncHit.exists()) {
+            diskCachedFile = syncHit;
+          } else {
+            diskCachedFile = await MediaDiskCache.instance.getFile(MediaDiskCache.bucketPages, diskKey);
+          }
+        }
+        if (remoteBytes == null && diskCachedFile == null) {
+          remoteBytes = await _fetchRemoteBytes(
+            pid,
+            item,
+            orderIdx: orderIdx,
+            foreground: inflight.isForeground,
+            distance: distance,
+          );
+          if (!mounted || token.isCancelled || remoteBytes.isEmpty) {
+            return null;
+          }
         }
       }
 
@@ -1037,12 +1243,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           final ImageProvider sizedProvider;
           if (localPath != null) {
             sizedProvider = ResizeImage.resizeIfNeeded(cacheWidth, null, FileImage(File(localPath)));
+          } else if (diskCachedFile != null) {
+            final scrambleNum = _expectedScrambleNum(item);
+            sizedProvider = await createOptimalJmImageProvider(
+              cacheKey: decodeKey,
+              filePath: diskCachedFile.path,
+              scrambleNum: scrambleNum,
+              targetWidth: cacheWidth,
+            );
           } else {
             final memEntry = _memCache[pageKey];
             final bytes = remoteBytes ?? memEntry?.bytes;
             if (bytes == null || bytes.isEmpty) return null;
             final scrambleNum = memEntry?.scrambleNum ?? _expectedScrambleNum(item);
-            sizedProvider = JmUnscrambledImageProvider(
+            sizedProvider = await createOptimalJmImageProvider(
               cacheKey: decodeKey,
               bytes: bytes,
               scrambleNum: scrambleNum,
@@ -1408,6 +1622,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void _stopAutoPlay() {
     _autoTimer?.cancel();
     _autoTimer = null;
+    _autoScrollTicker?.stop();
+    _autoScrollTicker?.dispose();
+    _autoScrollTicker = null;
+    _lastAutoScrollElapsed = null;
     if (_autoPlay && mounted) {
       setState(() => _autoPlay = false);
     } else {
@@ -1417,23 +1635,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _startAutoPlay() {
     _autoTimer?.cancel();
+    _autoTimer = null;
+    _autoScrollTicker?.stop();
+    _autoScrollTicker?.dispose();
+    _autoScrollTicker = null;
+    _lastAutoScrollElapsed = null;
     if (_images.isEmpty) return;
     setState(() => _autoPlay = true);
     final speed = ref.read(hybridControllerProvider).settings.autoScrollSpeed;
     if (_mode == MobileReaderMode.vertical) {
-      _autoTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      _autoScrollTicker = createTicker((elapsed) {
         if (!mounted || !_autoPlay || _mode != MobileReaderMode.vertical || !_scrollCtrl.hasClients) {
           _stopAutoPlay();
           return;
         }
+        final prev = _lastAutoScrollElapsed;
+        _lastAutoScrollElapsed = elapsed;
+        if (prev == null) return;
+        final dtSec = ((elapsed - prev).inMicroseconds / 1000000.0).clamp(0.0, 0.1);
+        if (dtSec <= 0) return;
         final maxScroll = _scrollCtrl.position.maxScrollExtent;
         if (_scrollCtrl.offset >= maxScroll - 2.0) {
           _stopAutoPlay();
           return;
         }
-        final next = (_scrollCtrl.offset + speed * 0.016).clamp(0.0, maxScroll);
+        final next = (_scrollCtrl.offset + speed * dtSec).clamp(0.0, maxScroll);
         _scrollCtrl.jumpTo(next);
-      });
+      })
+        ..start();
     } else {
       final intervalMs = math.max(2000, ((100 / math.max(15, speed)) * 3200).round());
       _autoTimer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
@@ -1473,8 +1702,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _inFlightBytes.clear();
     _inFlightDecodes.clear();
     _localPathCache.clear();
+    _chapterOfflinePagesCache.clear();
+    _chapterOfflinePagesFutures.clear();
     _pageAspectRatios.clear();
     _verticalItemContexts.clear();
+    _lastVerticalSyncOffset = -9999.0;
+    _lastVerticalSyncAtMs = 0;
     _evictTrackedReaderImages();
     _suppressVerticalScrollSync = false;
     final safeInitialPage = initialPage < 0 ? 0 : initialPage;
@@ -1625,24 +1858,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _openThumbsSheet() {
     if (_images.isEmpty) return;
-    showCupertinoModalPopup<void>(
+    showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 720,
       builder: (ctx) {
         final mq = MediaQuery.of(ctx);
-        final thumbCacheWidth = ((mq.size.width / 4) * mq.devicePixelRatio).round().clamp(140, 320);
-        return ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-          child: LiquidGlassSurface(
-            variant: LiquidGlassVariant.tinted,
-            borderRadius: LiquidTokens.radiusSheet,
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-            child: SafeArea(
-              top: false,
-              child: SizedBox(
-                height: mq.size.height * 0.62,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+        final isDialog = isAdaptiveDialogPresentation(ctx);
+        final cols = isDialog ? 5 : 4;
+        final thumbCacheWidth = ((mq.size.width / cols) * mq.devicePixelRatio).round().clamp(140, 320);
+        final inner = SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 18 : 22),
+            child: SizedBox(
+              height: isDialog ? 480 : mq.size.height * 0.62,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!isDialog) ...[
                     Center(
                       child: Container(
                         width: 40,
@@ -1654,20 +1887,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text(
-                      ref.read(appI18nProvider).fmt(ref.read(appI18nProvider).s.readerThumbsTitleTpl, {'count': _images.length}),
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 12),
-                    Expanded(
-                      child: GridView.builder(
-                        physics: const BouncingScrollPhysics(),
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 10,
-                          crossAxisSpacing: 10,
-                          childAspectRatio: 0.78,
-                        ),
+                  ],
+                  Text(
+                    ref.read(appI18nProvider).fmt(ref.read(appI18nProvider).s.readerThumbsTitleTpl, {'count': _images.length}),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: GridView.builder(
+                      physics: const BouncingScrollPhysics(),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        childAspectRatio: 0.78,
+                      ),
                         itemCount: _images.length,
                         itemBuilder: (_, idx) {
                           final active = idx == _currentPage;
@@ -1726,6 +1960,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 ),
               ),
             ),
+          );
+        if (isDialog) return inner;
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+          child: LiquidGlassSurface(
+            variant: LiquidGlassVariant.tinted,
+            borderRadius: LiquidTokens.radiusSheet,
+            child: inner,
           ),
         );
       },
@@ -1734,24 +1976,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _openChapterSheet() {
     if (_episodes.isEmpty) return;
-    showCupertinoModalPopup<void>(
+    showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 500,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final ordered = _epReverse ? _episodes.reversed.toList() : _episodes;
-          return ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-            child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.tinted,
-              borderRadius: LiquidTokens.radiusSheet,
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-              child: SafeArea(
-                top: false,
-                child: SizedBox(
-                  height: MediaQuery.of(ctx).size.height * 0.62,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+          final isDialog = isAdaptiveDialogPresentation(ctx);
+          final inner = SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 18 : 22),
+              child: SizedBox(
+                height: isDialog ? 440 : MediaQuery.of(ctx).size.height * 0.62,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isDialog) ...[
                       Center(
                         child: Container(
                           width: 40,
@@ -1763,11 +2004,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            ref.read(appI18nProvider).fmt(ref.read(appI18nProvider).s.readerChaptersTitleTpl, {'count': _episodes.length}),
+                    ],
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          ref.read(appI18nProvider).fmt(ref.read(appI18nProvider).s.readerChaptersTitleTpl, {'count': _episodes.length}),
                             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                           ),
                           GestureDetector(
@@ -1845,6 +2087,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   ),
                 ),
               ),
+            );
+          if (isDialog) return inner;
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              child: inner,
             ),
           );
         },
@@ -1867,29 +2117,28 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     }
 
-    showCupertinoModalPopup<void>(
+    showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 500,
       builder: (ctx) => Consumer(
         builder: (ctx, modalRef, _) {
           final i18n = modalRef.watch(appI18nProvider);
-          final all = modalRef.watch(hybridControllerProvider).bookmarks;
+          final all = modalRef.watch(hybridControllerProvider.select((s) => s.bookmarks));
           final albumBms = all.where((b) => b.albumId == widget.albumId && !b.deleted).toList();
           final curEp = _currentEpisode;
           final activeBmId = '${widget.source}:${widget.albumId}:$_photoId:$_currentPage';
           final hasCurrent = albumBms.any((b) => b.bookmarkId == activeBmId);
-          return ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-            child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.tinted,
-              borderRadius: LiquidTokens.radiusSheet,
-              padding: EdgeInsets.fromLTRB(18, 12, 18, 22 + MediaQuery.of(ctx).viewInsets.bottom),
-              child: SafeArea(
-                top: false,
-                child: SizedBox(
-                  height: MediaQuery.of(ctx).size.height * 0.62,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+          final isDialog = isAdaptiveDialogPresentation(ctx);
+          final inner = SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, (isDialog ? 18 : 22) + MediaQuery.of(ctx).viewInsets.bottom),
+              child: SizedBox(
+                height: isDialog ? 440 : MediaQuery.of(ctx).size.height * 0.62,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isDialog) ...[
                       Center(
                         child: Container(
                           width: 40,
@@ -1901,10 +2150,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      Text(
-                        i18n.fmt(i18n.s.readerBookmarksTitleTpl, {'count': albumBms.length}),
-                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                      ),
+                    ],
+                    Text(
+                      i18n.fmt(i18n.s.readerBookmarksTitleTpl, {'count': albumBms.length}),
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                    ),
                       const SizedBox(height: 12),
                       Row(
                         children: [
@@ -2030,6 +2280,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   ),
                 ),
               ),
+            );
+          if (isDialog) return inner;
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              child: inner,
             ),
           );
         },
@@ -2038,46 +2296,45 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   void _openSettingsSheet() {
-    showCupertinoModalPopup<void>(
+    showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 500,
       builder: (ctx) => Consumer(
         builder: (ctx, modalRef, _) {
-          final settings = modalRef.watch(hybridControllerProvider).settings;
+          final settings = modalRef.watch(hybridControllerProvider.select((s) => s.settings));
           final i18n = modalRef.watch(appI18nProvider);
           final albumBookmarkCount = modalRef
               .watch(hybridControllerProvider.select((s) => s.bookmarks))
               .where((b) => b.albumId == widget.albumId && !b.deleted)
               .length;
           final ctrl = modalRef.read(hybridControllerProvider.notifier);
-          return ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-            child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.tinted,
-              borderRadius: LiquidTokens.radiusSheet,
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
-              child: SafeArea(
-                top: false,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: LiquidTokens.separator(ctx),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
+          final isDialog = isAdaptiveDialogPresentation(ctx);
+          final inner = SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 14, 20, isDialog ? 20 : 26),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!isDialog) ...[
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: LiquidTokens.separator(ctx),
+                          borderRadius: BorderRadius.circular(999),
                         ),
                       ),
-                      const SizedBox(height: 14),
-                      Text(i18n.s.readerSettingsTitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 14),
-                      LiquidSolidCard(
-                        padding: EdgeInsets.zero,
-                        child: Column(
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  Text(i18n.s.readerSettingsTitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 14),
+                  LiquidSolidCard(
+                    padding: EdgeInsets.zero,
+                    child: Column(
                           children: [
                             Padding(
                               padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -2339,7 +2596,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                     ],
                   ),
                 ),
-              ),
+              );
+          if (isDialog) return inner;
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              child: inner,
             ),
           );
         },
@@ -2364,20 +2628,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final mq = MediaQuery.of(context);
     final topPad = mq.padding.top;
     final bottomPad = mq.padding.bottom;
-    final stageWidth = mq.size.width;
-    final isLandscape = mq.size.width > mq.size.height;
-    final insetPct = isLandscape
-        ? settings.readerSideInsetLandscape
-        : settings.readerSideInsetPortrait;
-    final sideInsetPx =
-        (stageWidth * (insetPct / 100.0)).clamp(0.0, stageWidth * 0.35);
-    final contentWidth = math.max(120.0, stageWidth - sideInsetPx * 2);
     final dpr = mq.devicePixelRatio;
-    final verticalCacheWidth = (contentWidth * dpr).round().clamp(480, 1600);
-    final pagedCacheWidth = (contentWidth * dpr * 1.25).round().clamp(720, 2048);
-    if (contentWidth > 0) _lastStageWidth = contentWidth;
-    _lastVerticalCacheWidth = verticalCacheWidth;
-    _lastPagedCacheWidth = pagedCacheWidth;
 
     final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
     final curEp = _currentEpisode;
@@ -2396,15 +2647,45 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
     return CupertinoPageScaffold(
       backgroundColor: stageBgColor,
-      child: Stack(
-        children: [
-          RepaintBoundary(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onDoubleTapDown: (details) => _doubleTapLocalPos = details.localPosition,
-              onDoubleTap: _mode == MobileReaderMode.vertical
-                  ? () => _handleVerticalDoubleTap(stageWidth, MediaQuery.of(context).size.height)
-                  : null,
+      child: LayoutBuilder(
+        builder: (context, stageConstraints) {
+          final stageWidth = stageConstraints.maxWidth.isFinite && stageConstraints.maxWidth > 0
+              ? stageConstraints.maxWidth
+              : mq.size.width;
+          final stageHeight = stageConstraints.maxHeight.isFinite && stageConstraints.maxHeight > 0
+              ? stageConstraints.maxHeight
+              : mq.size.height;
+          final stageLayout = resolveReaderStageLayout(
+            stageWidth: stageWidth,
+            stageHeight: stageHeight,
+            isDesktop: isDesktopPlatform,
+            mode: _mode,
+            portraitInsetPct: settings.readerSideInsetPortrait,
+            landscapeInsetPct: settings.readerSideInsetLandscape,
+          );
+          final sideInsetPx = stageLayout.horizontalInset;
+          final contentWidth = stageLayout.contentWidth;
+          final verticalCacheWidth = (contentWidth * dpr).round().clamp(480, 1600);
+          final pagedCacheWidth = (contentWidth * dpr * 1.25).round().clamp(720, 2048);
+          if (contentWidth > 0) _lastStageWidth = contentWidth;
+          _lastVerticalCacheWidth = verticalCacheWidth;
+          _lastPagedCacheWidth = pagedCacheWidth;
+
+          return Focus(
+            focusNode: _keyboardFocusNode,
+            autofocus: true,
+            onKeyEvent: _handleKeyEvent,
+            child: Stack(
+            children: [
+              Listener(
+                onPointerSignal: (event) => _handlePointerSignal(event, Size(stageWidth, stageHeight)),
+                child: RepaintBoundary(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onDoubleTapDown: (details) => _doubleTapLocalPos = details.localPosition,
+                  onDoubleTap: _mode == MobileReaderMode.vertical
+                      ? () => _handleVerticalDoubleTap(stageWidth, stageHeight)
+                      : null,
               onTapUp: (details) => _handleStageTapUp(details, stageWidth),
               child: _loading
                   ? Center(child: CupertinoActivityIndicator(color: stageFgColor))
@@ -2449,6 +2730,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                               transformationController: _verticalTransformCtrl,
                               minScale: 1.0,
                               maxScale: 3.5,
+                              scaleEnabled: !isDesktopPlatform,
                               panEnabled: _verticalZoomed,
                               boundaryMargin: EdgeInsets.zero,
                               panAxis: settings.readerDragLock
@@ -2456,19 +2738,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                   : PanAxis.free,
                               child: Listener(
                                 onPointerDown: (_) => _suppressVerticalScrollSync = false,
-                                onPointerSignal: (_) => _suppressVerticalScrollSync = false,
-                                child: ListView.builder(
+                                onPointerSignal: (_) {
+                                  if (!HardwareKeyboard.instance.isControlPressed) {
+                                    _suppressVerticalScrollSync = false;
+                                  }
+                                },
+                                child: NotificationListener<ScrollEndNotification>(
+                                  onNotification: (_) {
+                                    _syncVerticalCurrentPage(force: true);
+                                    return false;
+                                  },
+                                  child: ListView.builder(
                                   key: _verticalListKey,
                                   controller: _scrollCtrl,
                                   cacheExtent: 900,
                                   physics: _verticalZoomed
                                       ? const NeverScrollableScrollPhysics()
-                                      : const BouncingScrollPhysics(),
+                                      : const _CtrlZoomAwareBouncingScrollPhysics(),
                                   itemCount: _images.length + (nextEp != null ? 1 : 0),
                                   itemBuilder: (ctx, idx) {
                                     if (idx >= _images.length && nextEp != null) {
+                                      final footerPadH = math.max(24.0, sideInsetPx);
                                       return Padding(
-                                        padding: const EdgeInsets.fromLTRB(24, 24, 24, 120),
+                                        padding: EdgeInsets.fromLTRB(footerPadH, 24, footerPadH, 120),
                                         child: LiquidSpringControl(
                                           onTap: () => _switchChapter(nextEp),
                                           child: Container(
@@ -2526,6 +2818,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                       ),
                                     );
                                   },
+                                ),
                                 ),
                               ),
                             )
@@ -2612,6 +2905,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                                 ),
             ),
           ),
+          ),
           // Floating shortcut to next chapter on last page in single-page mode
           if (!_loading && _mode != MobileReaderMode.vertical && nextEp != null && !_hudVisible)
             Positioned(
@@ -2687,7 +2981,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   child: AnimatedOpacity(
                     opacity: _hudVisible ? 1.0 : 0.0,
                     duration: const Duration(milliseconds: 220),
-                    child: LiquidGlassSurface(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: LiquidGlassSurface(
                       variant: LiquidGlassVariant.clear,
                       onDarkScene: true,
                       blurSigma: 8,
@@ -2880,6 +3177,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         ],
                       ),
                     ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2899,7 +3198,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   child: AnimatedOpacity(
                     opacity: _hudVisible ? 1.0 : 0.0,
                     duration: const Duration(milliseconds: 220),
-                    child: LiquidGlassSurface(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: LiquidGlassSurface(
                       variant: LiquidGlassVariant.clear,
                       onDarkScene: true,
                       blurSigma: 8,
@@ -3025,11 +3327,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         ],
                       ),
                     ),
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
         ],
+      ),
+      );
+        },
       ),
     );
   }
@@ -3171,6 +3478,16 @@ class _ReaderPageImageState extends ConsumerState<ReaderPageImage> {
   }
 
   Widget _buildImage(ImageProvider provider) {
+    if (provider is JmDirectScrambledImageProvider) {
+      return JmDirectScrambledImage(
+        provider: provider,
+        fit: widget.fit,
+        width: widget.fit == BoxFit.fitWidth ? double.infinity : null,
+        onAspectRatio: widget.knownAspectRatio == null ? widget.onAspectRatio : null,
+        loadingBuilder: (_) => _buildPlaceholder(),
+        errorBuilder: (_, __, ___) => _buildErrorWidget(),
+      );
+    }
     return Image(
       image: provider,
       fit: widget.fit,
@@ -3298,15 +3615,76 @@ class _ZoomableReaderSlotState extends State<_ZoomableReaderSlot> {
         behavior: HitTestBehavior.translucent,
         onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
         onDoubleTap: () => _onDoubleTap(constraints),
-        child: InteractiveViewer(
-          transformationController: _ctrl,
-          minScale: 1.0,
-          maxScale: 4.0,
-          boundaryMargin: EdgeInsets.zero,
-          panAxis: widget.dragLock ? PanAxis.aligned : PanAxis.free,
-          child: widget.child,
+        child: Listener(
+          onPointerSignal: (event) {
+            if (isDesktopPlatform &&
+                event is PointerScrollEvent &&
+                HardwareKeyboard.instance.isControlPressed) {
+              _applyWheelZoom(
+                _ctrl,
+                event,
+                constraints.biggest,
+                maxScale: 4.0,
+              );
+            }
+          },
+          child: InteractiveViewer(
+            transformationController: _ctrl,
+            minScale: 1.0,
+            maxScale: 4.0,
+            scaleEnabled: !isDesktopPlatform,
+            panEnabled: !isDesktopPlatform || _zoomed,
+            boundaryMargin: EdgeInsets.zero,
+            panAxis: widget.dragLock ? PanAxis.aligned : PanAxis.free,
+            child: widget.child,
+          ),
         ),
       ),
     );
   }
+}
+
+class _CtrlZoomAwareBouncingScrollPhysics extends BouncingScrollPhysics {
+  const _CtrlZoomAwareBouncingScrollPhysics({super.parent});
+
+  @override
+  _CtrlZoomAwareBouncingScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return _CtrlZoomAwareBouncingScrollPhysics(parent: buildParent(ancestor));
+  }
+
+  @override
+  bool shouldAcceptUserOffset(ScrollMetrics position) {
+    if (isDesktopPlatform && HardwareKeyboard.instance.isControlPressed) {
+      return false;
+    }
+    return super.shouldAcceptUserOffset(position);
+  }
+}
+
+void _applyWheelZoom(
+  TransformationController ctrl,
+  PointerScrollEvent event,
+  Size viewportSize, {
+  required double maxScale,
+}) {
+  final dy = event.scrollDelta.dy;
+  if (dy == 0 || viewportSize.width <= 0 || viewportSize.height <= 0) return;
+  final current = ctrl.value.getMaxScaleOnAxis();
+  final factor = dy < 0 ? 1.15 : (1.0 / 1.15);
+  final nextScale = (current * factor).clamp(1.0, maxScale);
+  if ((nextScale - current).abs() < 0.005) return;
+  if (nextScale <= 1.01) {
+    ctrl.value = Matrix4.identity();
+    return;
+  }
+  final focal = event.localPosition;
+  final sceneX = (focal.dx - ctrl.value.storage[12]) / current;
+  final sceneY = (focal.dy - ctrl.value.storage[13]) / current;
+  final minTx = viewportSize.width * (1.0 - nextScale);
+  final minTy = viewportSize.height * (1.0 - nextScale);
+  final tx = (focal.dx - sceneX * nextScale).clamp(minTx, 0.0);
+  final ty = (focal.dy - sceneY * nextScale).clamp(minTy, 0.0);
+  final matrix = Matrix4.diagonal3Values(nextScale, nextScale, 1.0)
+    ..setTranslationRaw(tx, ty, 0.0);
+  ctrl.value = matrix;
 }

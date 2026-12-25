@@ -367,18 +367,21 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
               ),
             ),
           ),
-          if (showCovers)
+          if (showCovers && d.coverUrl.isNotEmpty)
             Positioned.fill(
-              child: Opacity(
-                opacity: 0.28,
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                  child: ModernCoverImage(
-                    coverUrl: d.coverUrl,
-                    fallbacks: d.coverFallbacks,
-                    headers: d.coverHeaders,
-                    borderRadius: 0,
-                    allowPreview: false,
+              child: RepaintBoundary(
+                child: Opacity(
+                  opacity: 0.28,
+                  child: ImageFiltered(
+                    imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: ModernCoverImage(
+                      coverUrl: d.coverUrl,
+                      fallbacks: d.coverFallbacks,
+                      headers: d.coverHeaders,
+                      borderRadius: 0,
+                      allowPreview: false,
+                      cacheWidthOverride: 96,
+                    ),
                   ),
                 ),
               ),

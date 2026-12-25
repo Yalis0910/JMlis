@@ -77,25 +77,55 @@ class _LruBucket {
       totalBytes = 0;
 
       final scanned = <(int mtimeMs, String name, int size)>[];
+      final binFiles = <(File file, String name)>[];
+      final staleTmps = <File>[];
       try {
         await for (final entity in bucketDir.list(followLinks: false)) {
           if (entity is! File) continue;
           final fName = entity.path.split(Platform.pathSeparator).last.split('/').last;
           if (!fName.endsWith('.bin')) {
-            // 清理异常中断遗留的临时文件
             if (fName.contains('.tmp.')) {
-              try {
-                await entity.delete();
-              } catch (_) {}
+              staleTmps.add(entity);
             }
             continue;
           }
-          try {
-            final st = await entity.stat();
-            scanned.add((st.modified.millisecondsSinceEpoch, fName, st.size));
-          } catch (_) {}
+          binFiles.add((entity, fName));
         }
       } catch (_) {}
+
+      // Clean up interrupted temp files in bounded parallel batches.
+      if (staleTmps.isNotEmpty) {
+        const batchSize = 32;
+        for (var i = 0; i < staleTmps.length; i += batchSize) {
+          final end = (i + batchSize < staleTmps.length) ? i + batchSize : staleTmps.length;
+          await Future.wait(
+            staleTmps.sublist(i, end).map((f) async {
+              try {
+                await f.delete();
+              } catch (_) {}
+            }),
+          );
+        }
+      }
+
+      // Batch stat calls (32 concurrent) instead of serial per-file awaits.
+      const statBatchSize = 32;
+      for (var i = 0; i < binFiles.length; i += statBatchSize) {
+        final end = (i + statBatchSize < binFiles.length) ? i + statBatchSize : binFiles.length;
+        final results = await Future.wait(
+          binFiles.sublist(i, end).map((entry) async {
+            try {
+              final st = await entry.$1.stat();
+              return (st.modified.millisecondsSinceEpoch, entry.$2, st.size);
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        for (final r in results) {
+          if (r != null) scanned.add(r);
+        }
+      }
 
       scanned.sort((a, b) => a.$1.compareTo(b.$1));
       for (final item in scanned) {
@@ -153,10 +183,24 @@ class MediaDiskCache {
   final Dio _dio;
   final Map<String, _LruBucket> _buckets;
   final Map<String, Future<File?>> _inFlight = {};
+  final LinkedHashMap<String, String> _hashCache = LinkedHashMap<String, String>();
+  static const int _maxHashCacheEntries = 4096;
   Directory? _resolvedRoot;
   Future<Directory>? _rootFuture;
   int _tmpSeq = 0;
   int _generation = 0;
+
+  static HttpClientAdapter _buildOptimalAdapter() {
+    return IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        client.idleTimeout = const Duration(seconds: 30);
+        client.maxConnectionsPerHost = 12;
+        client.autoUncompress = true;
+        return client;
+      },
+    );
+  }
 
   MediaDiskCache({
     Directory? baseDir,
@@ -187,18 +231,29 @@ class MediaDiskCache {
             maxFiles: maxPageFiles,
             maxBytes: maxPageBytes,
           ),
-        };
+        } {
+    if (_ownsDio) {
+      _dio.httpClientAdapter = _buildOptimalAdapter();
+    }
+  }
 
   /// 代理开关或地址变更后重建连接池，使新路由立即生效。
   void resetHttpClient() {
     if (!_ownsDio) return;
     _dio.httpClientAdapter.close(force: true);
-    _dio.httpClientAdapter = IOHttpClientAdapter();
+    _dio.httpClientAdapter = _buildOptimalAdapter();
   }
 
-  static String _hashFileName(String key) {
+  String _hashFileName(String key) {
+    final cached = _hashCache[key];
+    if (cached != null) return cached;
     final digest = sha256.convert(utf8.encode(key)).toString();
-    return '$digest.bin';
+    final name = '$digest.bin';
+    if (_hashCache.length >= _maxHashCacheEntries) {
+      _hashCache.remove(_hashCache.keys.first);
+    }
+    _hashCache[key] = name;
+    return name;
   }
 
   _LruBucket _bucketOf(String name) => _buckets[name] ?? _buckets[bucketCovers]!;
@@ -273,7 +328,9 @@ class MediaDiskCache {
     final target = File(bucket.pathFor(fileName));
     final seq = ++_tmpSeq;
     final tmp = File('${target.path}.tmp.$seq');
-    await tmp.writeAsBytes(bytes, flush: true);
+    // Atomic rename already guarantees readers never see half-written files;
+    // avoid per-image fsync() stalls during high-throughput grid/reader scrolling.
+    await tmp.writeAsBytes(bytes, flush: false);
     try {
       await tmp.rename(target.path);
     } on FileSystemException {
@@ -426,6 +483,7 @@ class MediaDiskCache {
     _generation++;
     await ensureInitialized();
     _inFlight.clear();
+    _hashCache.clear();
     for (final bucket in _buckets.values) {
       bucket._entries.clear();
       bucket.totalBytes = 0;

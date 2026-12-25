@@ -1,20 +1,32 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/desktop/desktop_window_service.dart';
+import '../../core/desktop/desktop_window_state.dart';
 import '../../core/i18n/app_i18n.dart';
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
 import '../../core/network/pairing_uri.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/security/app_lock_service.dart';
 import '../../core/storage/media_disk_cache.dart';
+import '../../core/storage/offline_storage_helper.dart';
 import '../../core/storage/swr_snapshot_store.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../../data/sources/direct_jm_source.dart';
+import '../../data/sources/lan_server_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
+import '../widgets/qr_code_widget.dart';
 import 'qr_scanner_screen.dart';
 import 'update_sheet.dart';
 
@@ -28,6 +40,8 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late TextEditingController _urlCtrl;
   late TextEditingController _tokenCtrl;
+  late TextEditingController _hostPortCtrl;
+  late TextEditingController _hostPinCtrl;
   late TextEditingController _proxyUrlCtrl;
   late TextEditingController _proxyUserCtrl;
   late TextEditingController _proxyPassCtrl;
@@ -42,6 +56,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _appLockBusy = false;
   bool _hasCustomDomainState = false;
   MediaCacheStats? _mediaCacheStats;
+  LanNetworkInfo? _lanNetworkInfo;
+  bool _loadingLanNetworkInfo = false;
+  String? _lanNetworkError;
+  String? _lanNetworkSourceKey;
+  bool _pairingCopied = false;
+  bool _hostPairingCopied = false;
+  bool _obscureHostPin = true;
+  String _resolvedOfflineDir = '';
+  int _offlineDirBytes = 0;
+  bool _migratingOfflineDir = false;
+  bool _updatingHiddenCover = false;
   ({List<String> api, List<String> image}) _customDomains = (api: const [], image: const []);
   ({List<String> api, List<String> image})? _domainSnapshot;
   ({List<DirectDomainProbeResult> api, List<DirectDomainProbeResult> image})? _domainProbe;
@@ -159,6 +184,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final s = ref.read(hybridControllerProvider).settings;
     _urlCtrl = TextEditingController(text: s.serverUrl);
     _tokenCtrl = TextEditingController(text: s.panelToken);
+    _hostPortCtrl = TextEditingController(text: '${s.desktopLanHostPort}');
+    _hostPinCtrl = TextEditingController(text: s.desktopLanHostPin);
     _proxyUrlCtrl = TextEditingController(text: s.proxyUrl);
     _proxyUserCtrl = TextEditingController(text: s.proxyUsername);
     _proxyPassCtrl = TextEditingController(text: s.proxyPassword);
@@ -166,12 +193,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _commentBlockCtrl = TextEditingController();
     _localFavTagCtrl = TextEditingController();
     Future.microtask(_refreshDirectDomains);
+    if (isDesktopPlatform) {
+      unawaited(_refreshResolvedOfflineDir());
+    }
   }
 
   @override
   void dispose() {
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
+    _hostPortCtrl.dispose();
+    _hostPinCtrl.dispose();
     _proxyUrlCtrl.dispose();
     _proxyUserCtrl.dispose();
     _proxyPassCtrl.dispose();
@@ -530,8 +562,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _openDailyCalendar() async {
-    await showCupertinoModalPopup<void>(
+    await showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 480,
       builder: (ctx) => _DailyCalendarSheet(
         onCheckin: () async {
           final res = await ref.read(hybridControllerProvider.notifier).dailyCheckin();
@@ -617,7 +650,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }) {
     final i18n = ref.watch(appI18nProvider);
     final isDark = LiquidTokens.isDark(context);
-    final isConnected = state.activeMode == ActiveMode.lanServer && state.connectedServerUrl != null;
+    final isConnected = state.isFullLanConnected;
+    final isDesktopSync = state.isDesktopSyncConnected;
+    final isHostSharing = isDesktopPlatform && state.desktopLanHost.running;
     final isPinBlocked = state.pinAuthRequired;
     final isLanUnreachable = state.activeMode == ActiveMode.lanServer && state.connectedServerUrl == null;
 
@@ -632,6 +667,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       label = compact
           ? (ms != null ? i18n.fmt(i18n.s.statusLanCompactMsTpl, {'ms': ms}) : i18n.s.statusLanCompact)
           : (ms != null ? i18n.fmt(i18n.s.statusLanFullMsTpl, {'ms': ms}) : i18n.s.statusLanFull);
+    } else if (isDesktopSync) {
+      dotColor = isDark ? LiquidTokens.successDark : LiquidTokens.successLight;
+      final ms = state.lanLatencyMs;
+      label = compact
+          ? (ms != null ? i18n.fmt(i18n.s.statusDesktopSyncCompactMsTpl, {'ms': ms}) : i18n.s.statusDesktopSyncCompact)
+          : (ms != null ? i18n.fmt(i18n.s.statusDesktopSyncFullMsTpl, {'ms': ms}) : i18n.s.statusDesktopSyncFull);
+    } else if (isHostSharing && compact) {
+      dotColor = isDark ? LiquidTokens.successDark : LiquidTokens.successLight;
+      label = '${i18n.s.statusHostSharingCompact} :${state.desktopLanHost.port}';
     } else if (isPinBlocked) {
       dotColor = isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight;
       label = i18n.s.statusNeedPin;
@@ -643,10 +687,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       label = compact ? i18n.s.statusDirectCompact : i18n.s.statusDirectFull;
     }
 
+    final isHighlighted = isConnected || isDesktopSync || (isHostSharing && compact);
+
     return Container(
       padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 10, vertical: compact ? 4 : 5),
       decoration: BoxDecoration(
-        color: dotColor.withValues(alpha: isConnected ? 0.16 : 0.12),
+        color: dotColor.withValues(alpha: isHighlighted ? 0.16 : 0.12),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: dotColor.withValues(alpha: 0.35), width: 0.8),
       ),
@@ -667,7 +713,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             style: TextStyle(
               fontSize: compact ? 11.5 : 12,
               fontWeight: FontWeight.w600,
-              color: isConnected || isPinBlocked || isLanUnreachable
+              color: isHighlighted || isPinBlocked || isLanUnreachable
                   ? dotColor
                   : LiquidTokens.muted(context),
             ),
@@ -684,20 +730,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final probing = ref.watch(hybridControllerProvider.select((s) => s.probing));
     final lanLatencyMs = ref.watch(hybridControllerProvider.select((s) => s.lanLatencyMs));
     final connectedServerUrl = ref.watch(hybridControllerProvider.select((s) => s.connectedServerUrl));
+    final lanSyncOnly = ref.watch(hybridControllerProvider.select((s) => s.lanSyncOnly));
     final pinAuthRequired = ref.watch(hybridControllerProvider.select((s) => s.pinAuthRequired));
+    final desktopLanHost = ref.watch(hybridControllerProvider.select((s) => s.desktopLanHost));
     final checkingUpdate = ref.watch(hybridControllerProvider.select((s) => s.checkingUpdate));
     final latestRelease = ref.watch(hybridControllerProvider.select((s) => s.latestRelease));
     final acc = ref.watch(hybridControllerProvider.select((s) => s.account));
+    final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
     final state = HybridState(
       settings: settings,
       activeMode: activeMode,
       probing: probing,
       lanLatencyMs: lanLatencyMs,
       connectedServerUrl: connectedServerUrl,
+      lanSyncOnly: lanSyncOnly,
       pinAuthRequired: pinAuthRequired,
+      desktopLanHost: desktopLanHost,
       checkingUpdate: checkingUpdate,
       latestRelease: latestRelease,
       account: acc,
+      offlineAlbums: offlineAlbums,
     );
     final i18n = ref.watch(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
@@ -720,6 +772,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (prev?.proxyPassword != next.proxyPassword && _proxyPassCtrl.text.isEmpty) {
           _proxyPassCtrl.text = next.proxyPassword;
         }
+        if (prev?.desktopLanHostPin != next.desktopLanHostPin && _hostPinCtrl.text.isEmpty) {
+          _hostPinCtrl.text = next.desktopLanHostPin;
+        }
+        if (prev?.desktopLanHostPort != next.desktopLanHostPort &&
+            _hostPortCtrl.text == '${HybridSettings.defaultDesktopLanHostPort}') {
+          _hostPortCtrl.text = '${next.desktopLanHostPort}';
+        }
+        if (isDesktopPlatform && prev?.offlineDownloadDir != next.offlineDownloadDir) {
+          unawaited(_refreshResolvedOfflineDir());
+        }
+      },
+    );
+    ref.listen<int>(
+      hybridControllerProvider.select((s) => s.offlineAlbums.length),
+      (prev, next) {
+        if (isDesktopPlatform && prev != next) {
+          unawaited(_refreshResolvedOfflineDir());
+        }
       },
     );
 
@@ -730,6 +800,205 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       (value: 'lan', label: i18n.s.settingsTabLan),
       (value: 'proxy', label: i18n.s.settingsTabProxy),
     ];
+
+    final activePanel = switch (_tab) {
+      'blacklist' => _buildBlacklistTab(context, state, i18n, ctrl),
+      'appearance' => _buildAppearanceTab(context, state, i18n, ctrl),
+      'lan' => _buildLanTab(context, state, i18n, ctrl),
+      'proxy' => _buildProxyTab(context, state, i18n, ctrl),
+      _ => _buildAccountTab(context, state, acc, i18n, ctrl),
+    };
+
+    if (isDesktopLayout(context)) {
+      final desktopCategories = [
+        (value: 'account', icon: CupertinoIcons.person_crop_circle, label: i18n.s.settingsTabAccount, dot: latestRelease?.hasUpdate == true),
+        (value: 'appearance', icon: CupertinoIcons.paintbrush, label: i18n.s.settingsTabAppearance, dot: false),
+        (value: 'blacklist', icon: CupertinoIcons.shield_slash, label: i18n.s.settingsTabBlacklist, dot: false),
+        (value: 'lan', icon: CupertinoIcons.wifi, label: i18n.s.settingsTabLan, dot: false),
+        (value: 'proxy', icon: CupertinoIcons.globe, label: i18n.s.settingsTabProxy, dot: false),
+      ];
+      final currentCategory = desktopCategories.firstWhere(
+        (c) => c.value == _tab,
+        orElse: () => desktopCategories.first,
+      );
+
+      return CupertinoPageScaffold(
+        backgroundColor: LiquidTokens.canvas(context),
+        child: LayoutBuilder(
+          builder: (ctx, constraints) {
+            final narrowInner = constraints.maxWidth < 720;
+            final compactTwoCol = constraints.maxWidth < 940;
+            final sidebarWidth = compactTwoCol ? 184.0 : 220.0;
+            final contentPadH = narrowInner ? 20.0 : (compactTwoCol ? 22.0 : 32.0);
+
+            final mainViewport = SingleChildScrollView(
+              physics: const ClampingScrollPhysics(),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(contentPadH, narrowInner ? 18 : 24, contentPadH, 48),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(currentCategory.icon, size: 22, color: LiquidTokens.accentStrong(context)),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                currentCategory.label,
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w700,
+                                  color: LiquidTokens.ink(context),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Container(height: 0.8, color: LiquidTokens.separator(context)),
+                        const SizedBox(height: 22),
+                        activePanel,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+
+            if (narrowInner) {
+              return Column(
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.solid(context),
+                      border: Border(
+                        bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.8),
+                      ),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                i18n.s.settingsTitle,
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: LiquidTokens.ink(context),
+                                ),
+                              ),
+                            ),
+                            LiquidSpringControl(
+                              onTap: () => ctrl.probeAndSwitch(),
+                              child: _buildLanStatusBadge(context, state, compact: true),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: const ClampingScrollPhysics(),
+                          child: Row(
+                            children: [
+                              for (var i = 0; i < desktopCategories.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 6),
+                                _SettingsCategoryItem(
+                                  icon: desktopCategories[i].icon,
+                                  label: desktopCategories[i].label,
+                                  selected: _tab == desktopCategories[i].value,
+                                  showDot: desktopCategories[i].dot,
+                                  compactChip: true,
+                                  onTap: () => setState(() => _tab = desktopCategories[i].value),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(child: mainViewport),
+                ],
+              );
+            }
+
+            return Row(
+              children: [
+                // Left Preferences Category Navigation Panel
+                Container(
+                  width: sidebarWidth,
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.solid(context),
+                    border: Border(
+                      right: BorderSide(color: LiquidTokens.separator(context), width: 0.8),
+                    ),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(14, 22, 14, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+                        child: Text(
+                          i18n.s.settingsTitle,
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            color: LiquidTokens.ink(context),
+                          ),
+                        ),
+                      ),
+                      for (final cat in desktopCategories) ...[
+                        _SettingsCategoryItem(
+                          icon: cat.icon,
+                          label: cat.label,
+                          selected: _tab == cat.value,
+                          showDot: cat.dot,
+                          onTap: () => setState(() => _tab = cat.value),
+                        ),
+                        const SizedBox(height: 3),
+                      ],
+                      const Spacer(),
+                      Container(height: 0.8, color: LiquidTokens.separator(context)),
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            LiquidSpringControl(
+                              onTap: () => ctrl.probeAndSwitch(),
+                              child: _buildLanStatusBadge(context, state, compact: true),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'JMlis v$kAppVersion',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: LiquidTokens.muted(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Right Constrained Preferences Viewport
+                Expanded(child: mainViewport),
+              ],
+            );
+          },
+        ),
+      );
+    }
 
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
@@ -761,13 +1030,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
-              child: switch (_tab) {
-                'blacklist' => _buildBlacklistTab(context, state, i18n, ctrl),
-                'appearance' => _buildAppearanceTab(context, state, i18n, ctrl),
-                'lan' => _buildLanTab(context, state, i18n, ctrl),
-                'proxy' => _buildProxyTab(context, state, i18n, ctrl),
-                _ => _buildAccountTab(context, state, acc, i18n, ctrl),
-              },
+              child: activePanel,
             ),
           ),
         ],
@@ -1240,9 +1503,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     String rawRule,
     ParsedBlockRule parsed,
   ) async {
-    await showCupertinoModalPopup<void>(
+    await showAdaptiveSheet<void>(
       context: context,
       useRootNavigator: true,
+      maxWidth: 460,
       builder: (_) => _BlockRuleEditSheet(
         i18n: i18n,
         initialRaw: rawRule,
@@ -2096,6 +2360,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ],
                       onChanged: (p) => ctrl.updateSettings(state.settings.copyWith(coverPrivacyMode: p)),
                     ),
+                    const SizedBox(height: 12),
+                    _buildCustomHiddenCoverTile(context, state, i18n, ctrl),
                   ],
                 ),
               ),
@@ -2119,6 +2385,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         (value: 2, label: i18n.s.gridColumns2),
                         (value: 3, label: i18n.s.gridColumns3),
                         (value: 4, label: i18n.s.gridColumns4),
+                        if (isDesktopPlatform) ...[
+                          (value: 5, label: i18n.s.gridColumns5),
+                          (value: 6, label: i18n.s.gridColumns6),
+                        ],
                       ],
                       onChanged: (cols) => ctrl.updateSettings(state.settings.copyWith(gridColumns: cols)),
                     ),
@@ -2199,60 +2469,1423 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
         ),
+        if (isDesktopPlatform) ...[
+          const SizedBox(height: 20),
+          Padding(
+            padding: const EdgeInsets.only(left: 12, bottom: 8),
+            child: Text(
+              i18n.s.desktopStorageSectionTitle,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+            ),
+          ),
+          _buildDesktopStorageCard(context, state, i18n, ctrl),
+          const SizedBox(height: 20),
+          Padding(
+            padding: const EdgeInsets.only(left: 12, bottom: 8),
+            child: Text(
+              i18n.s.desktopSectionTitle,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+            ),
+          ),
+          LiquidSolidCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                ValueListenableBuilder<DesktopHotkeyConfig>(
+                  valueListenable: DesktopWindowService.instance.hotkeyNotifier,
+                  builder: (ctx, hk, _) => CupertinoListTile(
+                    title: Text(i18n.s.desktopHotkeyTitle),
+                    subtitle: Text(i18n.s.desktopHotkeySub),
+                    trailing: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.elevated(ctx),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: LiquidTokens.separator(ctx),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: Text(
+                        hk.toDisplayLabel(),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accentStrong(ctx),
+                        ),
+                      ),
+                    ),
+                    onTap: () => _openHotkeyRecorderDialog(context, i18n),
+                  ),
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                ValueListenableBuilder<bool>(
+                  valueListenable: DesktopWindowService.instance.minimizeToTrayNotifier,
+                  builder: (ctx, minToTray, _) => CupertinoListTile(
+                    title: Text(i18n.s.desktopMinimizeToTrayTitle),
+                    subtitle: Text(i18n.s.desktopMinimizeToTraySub),
+                    trailing: CupertinoSwitch(
+                      activeTrackColor: LiquidTokens.accent(ctx),
+                      value: minToTray,
+                      onChanged: (v) => DesktopWindowService.instance.setMinimizeToTray(v),
+                    ),
+                  ),
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                ValueListenableBuilder<bool>(
+                  valueListenable: DesktopWindowService.instance.alwaysOnTopNotifier,
+                  builder: (ctx, pinned, _) => CupertinoListTile(
+                    title: Text(i18n.s.desktopAlwaysOnTopTitle),
+                    subtitle: Text(i18n.s.desktopAlwaysOnTopSub),
+                    trailing: CupertinoSwitch(
+                      activeTrackColor: LiquidTokens.accent(ctx),
+                      value: pinned,
+                      onChanged: (v) => DesktopWindowService.instance.setAlwaysOnTop(v),
+                    ),
+                  ),
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoListTile(
+                  title: Text(i18n.s.desktopResetWindowTitle),
+                  subtitle: Text(i18n.s.desktopResetWindowSub),
+                  trailing: const CupertinoListTileChevron(),
+                  onTap: () async {
+                    await DesktopWindowService.instance.resetWindowBounds();
+                    if (mounted) _showNotice(i18n.s.desktopResetWindowDone);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (supportsBiometricLock) ...[
+          const SizedBox(height: 20),
+          Padding(
+            padding: const EdgeInsets.only(left: 12, bottom: 8),
+            child: Text(
+              i18n.s.sectionAppLock,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+            ),
+          ),
+          LiquidSolidCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                CupertinoListTile(
+                  title: Text(i18n.s.appLockTitle),
+                  subtitle: Text(i18n.s.appLockSub),
+                  trailing: CupertinoSwitch(
+                    activeTrackColor: LiquidTokens.accent(context),
+                    value: state.settings.appLockEnabled,
+                    onChanged: _appLockBusy
+                        ? null
+                        : (v) => _toggleAppLock(v, state, i18n, ctrl),
+                  ),
+                ),
+                if (state.settings.appLockEnabled) ...[
+                  Container(height: 0.7, color: LiquidTokens.separator(context)),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          i18n.s.appLockTimeoutLabel,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 8),
+                        LiquidSegmentedPill<int>(
+                          value: state.settings.appLockTimeoutSeconds,
+                          items: [
+                            (value: 0, label: i18n.s.appLockTimeoutImmediate),
+                            (value: 30, label: i18n.s.appLockTimeout30s),
+                            (value: 60, label: i18n.s.appLockTimeout1m),
+                            (value: 300, label: i18n.s.appLockTimeout5m),
+                          ],
+                          onChanged: (sec) => ctrl.updateSettings(
+                            state.settings.copyWith(appLockTimeoutSeconds: sec),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _pickCustomHiddenCover(AppI18n i18n, HybridController ctrl) async {
+    if (_updatingHiddenCover) return;
+    FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        dialogTitle: i18n.s.customHiddenCoverPickerTitle,
+        lockParentWindow: true,
+      );
+    } catch (_) {
+      if (mounted) _showNotice(i18n.s.filePickerError);
+      return;
+    }
+    final rawPath = picked?.files.single.path;
+    if (rawPath == null || rawPath.trim().isEmpty || !mounted) return;
+
+    setState(() => _updatingHiddenCover = true);
+    try {
+      await ctrl.setCustomHiddenCover(rawPath.trim());
+      if (mounted) _showNotice(i18n.s.customHiddenCoverSaved);
+    } catch (_) {
+      if (mounted) _showNotice(i18n.s.customHiddenCoverInvalidErr);
+    } finally {
+      if (mounted) setState(() => _updatingHiddenCover = false);
+    }
+  }
+
+  Future<void> _clearCustomHiddenCover(AppI18n i18n, HybridController ctrl) async {
+    if (_updatingHiddenCover) return;
+    setState(() => _updatingHiddenCover = true);
+    try {
+      await ctrl.clearCustomHiddenCover();
+      if (mounted) _showNotice(i18n.s.customHiddenCoverCleared);
+    } finally {
+      if (mounted) setState(() => _updatingHiddenCover = false);
+    }
+  }
+
+  Widget _buildCustomHiddenCoverTile(
+    BuildContext context,
+    HybridState state,
+    AppI18n i18n,
+    HybridController ctrl,
+  ) {
+    final customPath = state.settings.customHiddenCoverPath.trim();
+    final hasCustom = customPath.isNotEmpty;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: LiquidTokens.elevated(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: LiquidTokens.separator(context), width: 0.7),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          HiddenCoverView(
+            customCoverPath: customPath,
+            width: 48,
+            height: 66,
+            borderRadius: 8,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  i18n.s.customHiddenCoverTitle,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.ink(context),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  hasCustom ? i18n.s.customHiddenCoverCustomSub : i18n.s.customHiddenCoverDefaultSub,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: LiquidTokens.muted(context),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                      minimumSize: const Size(0, 30),
+                      color: LiquidTokens.accent(context),
+                      borderRadius: BorderRadius.circular(8),
+                      onPressed: _updatingHiddenCover
+                          ? null
+                          : () => _pickCustomHiddenCover(i18n, ctrl),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(CupertinoIcons.photo, size: 13.5, color: CupertinoColors.white),
+                          const SizedBox(width: 5),
+                          Text(
+                            i18n.s.customHiddenCoverPickBtn,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: CupertinoColors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (hasCustom)
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                        minimumSize: const Size(0, 30),
+                        color: LiquidTokens.solid(context),
+                        borderRadius: BorderRadius.circular(8),
+                        onPressed: _updatingHiddenCover
+                            ? null
+                            : () => _clearCustomHiddenCover(i18n, ctrl),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              CupertinoIcons.arrow_counterclockwise,
+                              size: 13,
+                              color: LiquidTokens.muted(context),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              i18n.s.customHiddenCoverResetBtn,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: LiquidTokens.muted(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _refreshResolvedOfflineDir() async {
+    try {
+      final ctrl = ref.read(hybridControllerProvider.notifier);
+      final effective = await ctrl.getEffectiveOfflineDownloadDir();
+      final bytes = await computeOfflineStorageBytes(Directory(effective));
+      if (!mounted) return;
+      setState(() {
+        _resolvedOfflineDir = effective;
+        _offlineDirBytes = bytes;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      final custom = ref.read(hybridControllerProvider).settings.offlineDownloadDir.trim();
+      if (custom.isNotEmpty) {
+        setState(() => _resolvedOfflineDir = custom);
+      }
+    }
+  }
+
+  Future<void> _pickAndChangeOfflineDir(AppI18n i18n, HybridController ctrl) async {
+    if (_migratingOfflineDir) return;
+    if (ctrl.hasActiveOfflineDownloads) {
+      _showNotice(i18n.s.offlineDirActiveDownloadsErr);
+      return;
+    }
+    String? initialDir;
+    try {
+      final cur = _resolvedOfflineDir.isNotEmpty
+          ? _resolvedOfflineDir
+          : await ctrl.getEffectiveOfflineDownloadDir();
+      if (cur.isNotEmpty && await Directory(cur).exists()) {
+        initialDir = cur;
+      }
+    } catch (_) {}
+
+    String? picked;
+    try {
+      picked = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: i18n.s.offlineDirPickerTitle,
+        lockParentWindow: true,
+        initialDirectory: initialDir,
+      );
+    } catch (_) {
+      if (mounted) _showNotice(i18n.s.filePickerError);
+      return;
+    }
+    if (picked == null || picked.trim().isEmpty || !mounted) return;
+    await _applyOfflineDirChange(
+      targetPath: picked.trim(),
+      isReset: false,
+      i18n: i18n,
+      ctrl: ctrl,
+    );
+  }
+
+  Future<void> _resetOfflineDir(AppI18n i18n, HybridController ctrl) async {
+    if (_migratingOfflineDir) return;
+    await _applyOfflineDirChange(
+      targetPath: '',
+      isReset: true,
+      i18n: i18n,
+      ctrl: ctrl,
+    );
+  }
+
+  Future<void> _openOfflineDir(AppI18n i18n, HybridController ctrl) async {
+    final ok = await ctrl.openOfflineDownloadDir();
+    if (!ok && mounted) {
+      _showNotice(i18n.s.offlineDirOpenFailed);
+    }
+  }
+
+  Future<void> _applyOfflineDirChange({
+    required String targetPath,
+    required bool isReset,
+    required AppI18n i18n,
+    required HybridController ctrl,
+  }) async {
+    if (ctrl.hasActiveOfflineDownloads) {
+      _showNotice(i18n.s.offlineDirActiveDownloadsErr);
+      return;
+    }
+
+    String currentPath;
+    String nextPath;
+    try {
+      currentPath = await ctrl.getEffectiveOfflineDownloadDir();
+      nextPath = isReset
+          ? await ctrl.getDefaultOfflineDownloadDir()
+          : normalizeOfflineStoragePath(targetPath);
+    } catch (_) {
+      if (mounted) _showNotice(i18n.s.offlineDirInvalidTargetErr);
+      return;
+    }
+
+    if (nextPath.isEmpty) {
+      if (mounted) _showNotice(i18n.s.offlineDirInvalidTargetErr);
+      return;
+    }
+
+    if (isSameStoragePath(currentPath, nextPath)) {
+      if (isReset && ctrl.currentState.settings.offlineDownloadDir.isNotEmpty) {
+        await ctrl.configureOfflineDownloadDir(targetPath: '', migrateExisting: false);
+        await _refreshResolvedOfflineDir();
+      }
+      if (mounted) _showNotice(i18n.s.offlineDirSameNotice);
+      return;
+    }
+
+    final hasContent = await ctrl.currentOfflineDirHasContent();
+    if (!mounted) return;
+
+    var migrateExisting = false;
+    if (hasContent) {
+      final choice = await showCupertinoDialog<String>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text(isReset ? i18n.s.offlineDirResetConfirmTitle : i18n.s.offlineDirConfirmTitle),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              i18n.fmt(i18n.s.offlineDirConfirmMsgTpl, {
+                'old': currentPath,
+                'next': nextPath,
+              }),
+              textAlign: TextAlign.left,
+            ),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.pop(ctx, 'migrate'),
+              child: Text(i18n.s.offlineDirMigrateAndSwitch),
+            ),
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx, 'switch'),
+              child: Text(i18n.s.offlineDirSwitchOnly),
+            ),
+            CupertinoDialogAction(
+              isDestructiveAction: false,
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(i18n.s.cancel),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      migrateExisting = choice == 'migrate';
+    }
+
+    if (migrateExisting &&
+        (isNestedStoragePath(currentPath, nextPath) || isNestedStoragePath(nextPath, currentPath))) {
+      _showNotice(i18n.s.offlineDirNestedPathErr);
+      return;
+    }
+
+    setState(() => _migratingOfflineDir = true);
+    var progressOpen = false;
+    BuildContext? progressDialogCtx;
+    if (migrateExisting && mounted) {
+      progressOpen = true;
+      unawaited(
+        showCupertinoDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dCtx) {
+            progressDialogCtx = dCtx;
+            return PopScope(
+              canPop: false,
+              child: CupertinoAlertDialog(
+                title: Text(i18n.s.offlineDirMigratingTitle),
+                content: Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CupertinoActivityIndicator(radius: 12),
+                      const SizedBox(height: 12),
+                      Text(
+                        i18n.s.offlineDirMigratingSub,
+                        style: TextStyle(fontSize: 12.5, color: LiquidTokens.muted(dCtx)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    OfflineMigrationResult? result;
+    Object? failure;
+    try {
+      result = await ctrl.configureOfflineDownloadDir(
+        targetPath: isReset ? '' : nextPath,
+        migrateExisting: migrateExisting,
+      );
+    } catch (e) {
+      failure = e;
+    } finally {
+      if (progressOpen) {
+        final dCtx = progressDialogCtx;
+        if (dCtx != null && dCtx.mounted) {
+          Navigator.of(dCtx).pop();
+        } else if (mounted) {
+          Navigator.of(context, rootNavigator: true).pop();
+        }
+      }
+      if (mounted) {
+        setState(() => _migratingOfflineDir = false);
+      }
+    }
+
+    if (!mounted) return;
+    if (failure != null) {
+      if (failure is OfflineDirChangeException) {
+        final msg = switch (failure.code) {
+          'active_downloads' => i18n.s.offlineDirActiveDownloadsErr,
+          'nested_path' => i18n.s.offlineDirNestedPathErr,
+          'invalid_target' => i18n.s.offlineDirInvalidTargetErr,
+          _ => failure.message,
+        };
+        _showNotice(msg);
+      } else {
+        _showNotice('$failure');
+      }
+      return;
+    }
+
+    await _refreshResolvedOfflineDir();
+    if (!mounted || result == null) return;
+    if (migrateExisting && result.movedFiles > 0) {
+      if (result.cleanupWarnings.isNotEmpty) {
+        _showNotice(
+          i18n.fmt(i18n.s.offlineDirMigratedCleanupWarnTpl, {
+            'files': result.movedFiles,
+            'count': result.cleanupWarnings.length,
+          }),
+        );
+      } else {
+        _showNotice(
+          i18n.fmt(i18n.s.offlineDirMigratedDoneTpl, {
+            'files': result.movedFiles,
+            'path': result.targetPath,
+          }),
+        );
+      }
+    } else {
+      _showNotice(
+        i18n.fmt(i18n.s.offlineDirSwitchedDoneTpl, {
+          'path': result.targetPath,
+        }),
+      );
+    }
+  }
+
+  Widget _buildDesktopStorageCard(
+    BuildContext context,
+    HybridState state,
+    AppI18n i18n,
+    HybridController ctrl,
+  ) {
+    final customDir = state.settings.offlineDownloadDir.trim();
+    final isCustom = customDir.isNotEmpty;
+    final effectivePath = isCustom
+        ? normalizeOfflineStoragePath(customDir)
+        : (_resolvedOfflineDir.isNotEmpty ? _resolvedOfflineDir : i18n.s.offlineDirDefaultFallback);
+    final albumCount = state.offlineAlbums.length;
+    final hasCachedData = albumCount > 0 || _offlineDirBytes > 0;
+
+    return LiquidSolidCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                CupertinoIcons.folder_fill,
+                size: 18,
+                color: LiquidTokens.accentStrong(context),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  i18n.s.offlineDirTitle,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.ink(context),
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isCustom
+                      ? LiquidTokens.accentSoft(context)
+                      : LiquidTokens.elevated(context),
+                  borderRadius: BorderRadius.circular(999),
+                  border: isCustom
+                      ? null
+                      : Border.all(color: LiquidTokens.separator(context), width: 0.7),
+                ),
+                child: Text(
+                  isCustom ? i18n.s.offlineDirBadgeCustom : i18n.s.offlineDirBadgeDefault,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: isCustom
+                        ? LiquidTokens.accentStrong(context)
+                        : LiquidTokens.muted(context),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: LiquidTokens.elevated(context),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: LiquidTokens.separator(context), width: 0.7),
+            ),
+            child: Text(
+              effectivePath,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                fontFamily: isWindowsPlatform ? 'Consolas' : null,
+                color: LiquidTokens.ink(context),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            hasCachedData
+                ? i18n.fmt(i18n.s.offlineDirStatsTpl, {
+                    'albums': albumCount,
+                    'size': formatOfflineStorageBytes(_offlineDirBytes),
+                  })
+                : i18n.s.offlineDirEmptySub,
+            style: TextStyle(
+              fontSize: 12,
+              color: LiquidTokens.muted(context),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                minimumSize: const Size(0, 34),
+                color: LiquidTokens.accent(context),
+                borderRadius: BorderRadius.circular(10),
+                onPressed: _migratingOfflineDir
+                    ? null
+                    : () => _pickAndChangeOfflineDir(i18n, ctrl),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(CupertinoIcons.folder_badge_plus, size: 15, color: CupertinoColors.white),
+                    const SizedBox(width: 6),
+                    Text(
+                      i18n.s.offlineDirChangeBtn,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: CupertinoColors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                minimumSize: const Size(0, 34),
+                color: LiquidTokens.elevated(context),
+                borderRadius: BorderRadius.circular(10),
+                onPressed: _migratingOfflineDir ? null : () => _openOfflineDir(i18n, ctrl),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(CupertinoIcons.arrow_up_right_square, size: 15, color: LiquidTokens.ink(context)),
+                    const SizedBox(width: 6),
+                    Text(
+                      i18n.s.offlineDirOpenBtn,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: LiquidTokens.ink(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isCustom)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  minimumSize: const Size(0, 34),
+                  color: LiquidTokens.elevated(context),
+                  borderRadius: BorderRadius.circular(10),
+                  onPressed: _migratingOfflineDir ? null : () => _resetOfflineDir(i18n, ctrl),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(CupertinoIcons.arrow_counterclockwise, size: 14, color: LiquidTokens.muted(context)),
+                      const SizedBox(width: 6),
+                      Text(
+                        i18n.s.offlineDirResetBtn,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.muted(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openHotkeyRecorderDialog(BuildContext context, AppI18n i18n) async {
+    final current = DesktopWindowService.instance.hotkeyNotifier.value;
+    DesktopHotkeyConfig? captured = current;
+    String? hintError;
+    final focusNode = FocusNode(debugLabel: 'hotkey_recorder');
+
+    try {
+      await DesktopWindowService.instance.suspendToggleHotkey();
+      if (!context.mounted) return;
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (dctx, setLocal) => Focus(
+            focusNode: focusNode,
+            autofocus: true,
+            onKeyEvent: (_, event) {
+              if (event is! KeyDownEvent) return KeyEventResult.ignored;
+              final phys = event.physicalKey;
+              final code = DesktopWindowService.codeFromPhysicalKey(phys);
+              if (code == null) return KeyEventResult.ignored;
+              final hw = HardwareKeyboard.instance;
+              final mods = <String>[
+                if (hw.isControlPressed) 'ctrl',
+                if (hw.isAltPressed) 'alt',
+                if (hw.isShiftPressed) 'shift',
+                if (hw.isMetaPressed) 'meta',
+              ];
+              if (mods.isEmpty) {
+                setLocal(() => hintError = i18n.s.desktopHotkeyNeedMod);
+                return KeyEventResult.handled;
+              }
+              setLocal(() {
+                captured = DesktopHotkeyConfig(keyCode: code, modifiers: mods).normalized();
+                hintError = null;
+              });
+              return KeyEventResult.handled;
+            },
+            child: CupertinoAlertDialog(
+              title: Text(i18n.s.desktopHotkeyDialogTitle),
+              content: Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      i18n.s.desktopHotkeyDialogHint,
+                      style: TextStyle(fontSize: 12.5, color: LiquidTokens.muted(dctx)),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.elevated(dctx),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        (captured ?? current).toDisplayLabel(),
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: LiquidTokens.accentStrong(dctx),
+                        ),
+                      ),
+                    ),
+                    if (hintError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        hintError!,
+                        style: const TextStyle(fontSize: 11.5, color: CupertinoColors.systemRed),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                CupertinoDialogAction(
+                  onPressed: () {
+                    setLocal(() {
+                      captured = DesktopHotkeyConfig.defaultToggle;
+                      hintError = null;
+                    });
+                  },
+                  child: Text(i18n.s.desktopHotkeyResetDefault),
+                ),
+                CupertinoDialogAction(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(i18n.s.cancel),
+                ),
+                CupertinoDialogAction(
+                  isDefaultAction: true,
+                  onPressed: () async {
+                    final target = captured ?? current;
+                    final ok = await DesktopWindowService.instance.updateToggleHotkey(target);
+                    if (!dctx.mounted) return;
+                    if (!ok) {
+                      setLocal(() => hintError = i18n.s.desktopHotkeySaveFailed);
+                      return;
+                    }
+                    Navigator.pop(ctx);
+                  },
+                  child: Text(i18n.s.ok),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      focusNode.dispose();
+      await DesktopWindowService.instance.resumeToggleHotkey();
+    }
+  }
+
+  Future<void> _loadLanNetworkInfo({bool force = false}) async {
+    if (!isDesktopPlatform || !mounted) return;
+    final state = ref.read(hybridControllerProvider);
+    final connectedUrl = state.connectedServerUrl;
+    if (state.activeMode != ActiveMode.lanServer || connectedUrl == null) {
+      if (_lanNetworkInfo != null || _lanNetworkError != null || _lanNetworkSourceKey != null) {
+        setState(() {
+          _lanNetworkInfo = null;
+          _lanNetworkError = null;
+          _lanNetworkSourceKey = null;
+          _loadingLanNetworkInfo = false;
+        });
+      }
+      return;
+    }
+    final sourceKey = '$connectedUrl|${state.settings.panelToken}';
+    if (!force &&
+        _lanNetworkSourceKey == sourceKey &&
+        (_loadingLanNetworkInfo || _lanNetworkInfo != null || _lanNetworkError != null)) {
+      return;
+    }
+    setState(() {
+      _lanNetworkSourceKey = sourceKey;
+      _loadingLanNetworkInfo = true;
+      _lanNetworkError = null;
+    });
+    try {
+      final info = await ref.read(hybridControllerProvider.notifier).lanSource.getNetworkInfo();
+      if (!mounted || _lanNetworkSourceKey != sourceKey) return;
+      setState(() {
+        _lanNetworkInfo = info;
+        _loadingLanNetworkInfo = false;
+      });
+    } catch (e) {
+      if (!mounted || _lanNetworkSourceKey != sourceKey) return;
+      setState(() {
+        _lanNetworkInfo = null;
+        _lanNetworkError = '$e'.replaceFirst('Exception: ', '');
+        _loadingLanNetworkInfo = false;
+      });
+    }
+  }
+
+  Widget _buildDesktopLanPairingCard(
+    BuildContext context,
+    HybridState state,
+    AppI18n i18n,
+    HybridController ctrl,
+  ) {
+    final isConnected = state.activeMode == ActiveMode.lanServer && state.connectedServerUrl != null;
+    if (isConnected) {
+      final key = '${state.connectedServerUrl}|${state.settings.panelToken}';
+      if (_lanNetworkSourceKey != key && !_loadingLanNetworkInfo) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _loadLanNetworkInfo();
+        });
+      }
+    } else if (_lanNetworkInfo != null || _lanNetworkError != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadLanNetworkInfo();
+      });
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         const SizedBox(height: 20),
         Padding(
           padding: const EdgeInsets.only(left: 12, bottom: 8),
           child: Text(
-            i18n.s.sectionAppLock,
+            i18n.s.desktopLanPairingTitle,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+          ),
+        ),
+        LiquidSolidCard(
+          padding: const EdgeInsets.all(16),
+          child: !isConnected
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      i18n.s.desktopLanPairingOfflineHint,
+                      style: TextStyle(fontSize: 12.5, height: 1.5, color: LiquidTokens.muted(context)),
+                    ),
+                    const SizedBox(height: 14),
+                    DesktopHoverButton(
+                      label: state.probing ? i18n.s.probingConnection : i18n.s.desktopProbeLocalhostBtn,
+                      icon: CupertinoIcons.desktopcomputer,
+                      variant: DesktopButtonVariant.primary,
+                      loading: state.probing,
+                      onTap: state.probing
+                          ? null
+                          : () async {
+                              const localUrl = HybridSettings.defaultDesktopServerUrl;
+                              _urlCtrl.text = localUrl;
+                              final nextPref = state.settings.preference == ConnectionPreference.directOnly
+                                  ? ConnectionPreference.auto
+                                  : state.settings.preference;
+                              await ctrl.updateSettings(
+                                state.settings.copyWith(
+                                  serverUrl: localUrl,
+                                  preference: nextPref,
+                                ),
+                              );
+                              final probe = await ctrl.probeAndSwitch();
+                              await _showProbeOutcomeDialog(
+                                probe: probe,
+                                targetUrl: localUrl,
+                                nextPreference: nextPref,
+                              );
+                              if (mounted && probe.lanReachable) {
+                                await _loadLanNetworkInfo(force: true);
+                              }
+                            },
+                    ),
+                  ],
+                )
+              : _loadingLanNetworkInfo
+                  ? const SizedBox(
+                      height: 120,
+                      child: Center(child: CupertinoActivityIndicator()),
+                    )
+                  : _lanNetworkError != null
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _lanNetworkError!,
+                              style: TextStyle(fontSize: 12.5, color: LiquidTokens.dangerLight),
+                            ),
+                            const SizedBox(height: 10),
+                            DesktopHoverButton(
+                              label: i18n.s.desktopRefreshQr,
+                              icon: CupertinoIcons.refresh,
+                              variant: DesktopButtonVariant.secondary,
+                              onTap: () => _loadLanNetworkInfo(force: true),
+                            ),
+                          ],
+                        )
+                      : _lanNetworkInfo == null
+                          ? const SizedBox(
+                              height: 120,
+                              child: Center(child: CupertinoActivityIndicator()),
+                            )
+                          : Wrap(
+                              spacing: 20,
+                              runSpacing: 14,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                QrCodeView(
+                                  data: _lanNetworkInfo!.pairingUri,
+                                  size: 164,
+                                ),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(minWidth: 220, maxWidth: 420),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        i18n.s.desktopLanPairingConnectedHint,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          height: 1.5,
+                                          color: LiquidTokens.muted(context),
+                                        ),
+                                      ),
+                                      if (_lanNetworkInfo!.urls.isNotEmpty) ...[
+                                        const SizedBox(height: 10),
+                                        Text(
+                                          i18n.s.desktopLanAddressesLabel,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: LiquidTokens.ink(context),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: [
+                                            for (final url in _lanNetworkInfo!.urls)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                                decoration: BoxDecoration(
+                                                  color: LiquidTokens.elevated(context),
+                                                  borderRadius: BorderRadius.circular(7),
+                                                ),
+                                                child: Text(
+                                                  url,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: LiquidTokens.ink(context),
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
+                                      const SizedBox(height: 14),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          DesktopHoverButton(
+                                            label: _pairingCopied
+                                                ? i18n.s.desktopPairingCopied
+                                                : i18n.s.desktopCopyPairingUri,
+                                            icon: _pairingCopied
+                                                ? CupertinoIcons.check_mark
+                                                : CupertinoIcons.doc_on_doc,
+                                            variant: DesktopButtonVariant.primary,
+                                            onTap: () async {
+                                              await Clipboard.setData(
+                                                ClipboardData(text: _lanNetworkInfo!.pairingUri),
+                                              );
+                                              if (!mounted) return;
+                                              setState(() => _pairingCopied = true);
+                                              Future<void>.delayed(const Duration(seconds: 2), () {
+                                                if (mounted) setState(() => _pairingCopied = false);
+                                              });
+                                            },
+                                          ),
+                                          DesktopHoverButton(
+                                            label: i18n.s.desktopRefreshQr,
+                                            icon: CupertinoIcons.refresh,
+                                            variant: DesktopButtonVariant.secondary,
+                                            onTap: () => _loadLanNetworkInfo(force: true),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+        ),
+      ],
+    );
+  }
+
+  String _formatSyncClock(int ms) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final ss = dt.second.toString().padLeft(2, '0');
+    return '$hh:$mm:$ss';
+  }
+
+  Future<void> _applyDesktopLanHostSettings({
+    required bool enabled,
+    required HybridController ctrl,
+    required AppI18n i18n,
+  }) async {
+    final portText = _hostPortCtrl.text.trim();
+    final parsedPort = int.tryParse(portText);
+    if (parsedPort == null || parsedPort < 1024 || parsedPort > 65535) {
+      _showNotice(i18n.s.desktopLanHostPortInvalidMsg);
+      return;
+    }
+    final status = await ctrl.configureDesktopLanHost(
+      enabled: enabled,
+      port: parsedPort,
+      pin: _hostPinCtrl.text.trim(),
+    );
+    if (!mounted) return;
+    if (enabled && !status.running && status.error != null) {
+      _showNotice(status.error!);
+    }
+  }
+
+  Widget _buildDesktopBuiltInLanHostCard(
+    BuildContext context,
+    HybridState state,
+    AppI18n i18n,
+    HybridController ctrl,
+  ) {
+    final host = state.desktopLanHost;
+    final isDark = LiquidTokens.isDark(context);
+    final sharedCount = state.offlineAlbums.where((g) => g.chapters.isNotEmpty).length;
+    final statusColor = host.running
+        ? (isDark ? LiquidTokens.successDark : LiquidTokens.successLight)
+        : (host.error != null
+            ? (isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight)
+            : LiquidTokens.muted(context));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 12, bottom: 8),
+          child: Text(
+            i18n.s.desktopLanHostSectionTitle,
             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
           ),
         ),
         LiquidSolidCard(
           padding: EdgeInsets.zero,
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              CupertinoListTile(
-                title: Text(i18n.s.appLockTitle),
-                subtitle: Text(i18n.s.appLockSub),
-                trailing: CupertinoSwitch(
-                  activeTrackColor: LiquidTokens.accent(context),
-                  value: state.settings.appLockEnabled,
-                  onChanged: _appLockBusy
-                      ? null
-                      : (v) => _toggleAppLock(v, state, i18n, ctrl),
-                ),
-              ),
-              if (state.settings.appLockEnabled) ...[
-                Container(height: 0.7, color: LiquidTokens.separator(context)),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        i18n.s.appLockTimeoutLabel,
-                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 14, 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: host.running ? 0.16 : 0.12),
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      const SizedBox(height: 8),
-                      LiquidSegmentedPill<int>(
-                        value: state.settings.appLockTimeoutSeconds,
-                        items: [
-                          (value: 0, label: i18n.s.appLockTimeoutImmediate),
-                          (value: 30, label: i18n.s.appLockTimeout30s),
-                          (value: 60, label: i18n.s.appLockTimeout1m),
-                          (value: 300, label: i18n.s.appLockTimeout5m),
+                      child: Icon(
+                        host.running ? CupertinoIcons.wifi : CupertinoIcons.desktopcomputer,
+                        size: 18,
+                        color: statusColor,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            i18n.s.desktopLanHostToggleTitle,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.ink(context),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            host.running
+                                ? i18n.fmt(i18n.s.desktopLanHostRunningSubTpl, {'port': host.port})
+                                : i18n.s.desktopLanHostStoppedSub,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: LiquidTokens.muted(context),
+                            ),
+                          ),
                         ],
-                        onChanged: (sec) => ctrl.updateSettings(
-                          state.settings.copyWith(appLockTimeoutSeconds: sec),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    if (host.starting)
+                      const CupertinoActivityIndicator()
+                    else
+                      CupertinoSwitch(
+                        value: host.running,
+                        onChanged: (nextEnabled) => _applyDesktopLanHostSettings(
+                          enabled: nextEnabled,
+                          ctrl: ctrl,
+                          i18n: i18n,
                         ),
                       ),
-                    ],
+                  ],
+                ),
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              DesktopFormRow(
+                label: i18n.s.desktopLanHostPortLabel,
+                controller: _hostPortCtrl,
+                placeholder: '${HybridSettings.defaultDesktopLanHostPort}',
+                keyboardType: TextInputType.number,
+                autocorrect: false,
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              DesktopFormRow(
+                label: i18n.s.desktopLanHostPinLabel,
+                controller: _hostPinCtrl,
+                placeholder: i18n.s.desktopLanHostPinPlaceholder,
+                obscureText: _obscureHostPin,
+                autocorrect: false,
+                trailing: CupertinoButton(
+                  padding: const EdgeInsets.only(right: 8),
+                  minimumSize: const Size(28, 28),
+                  onPressed: () => setState(() => _obscureHostPin = !_obscureHostPin),
+                  child: Icon(
+                    _obscureHostPin ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
+                    size: 16,
+                    color: LiquidTokens.muted(context),
                   ),
                 ),
-              ],
+              ),
+              Container(height: 0.7, color: LiquidTokens.separator(context)),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: !host.running
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (host.error != null) ...[
+                            Text(
+                              host.error!,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          Text(
+                            i18n.s.desktopLanHostStoppedHint,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.5,
+                              color: LiquidTokens.muted(context),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          DesktopHoverButton(
+                            label: i18n.s.desktopLanHostToggleTitle,
+                            icon: CupertinoIcons.qrcode,
+                            variant: DesktopButtonVariant.primary,
+                            onTap: host.starting
+                                ? null
+                                : () => _applyDesktopLanHostSettings(
+                                      enabled: true,
+                                      ctrl: ctrl,
+                                      i18n: i18n,
+                                    ),
+                          ),
+                        ],
+                      )
+                    : Wrap(
+                        spacing: 20,
+                        runSpacing: 14,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          QrCodeView(
+                            data: host.pairingUri,
+                            size: 172,
+                          ),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 220, maxWidth: 460),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  i18n.s.desktopLanHostRunningHint,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    height: 1.5,
+                                    color: LiquidTokens.muted(context),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                if (host.lanUrls.isNotEmpty) ...[
+                                  Text(
+                                    i18n.s.desktopLanAddressesLabel,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: LiquidTokens.ink(context),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final url in host.lanUrls)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: LiquidTokens.elevated(context),
+                                            borderRadius: BorderRadius.circular(7),
+                                          ),
+                                          child: Text(
+                                            url,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              color: LiquidTokens.ink(context),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                ],
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(
+                                      i18n.fmt(i18n.s.desktopLanHostSharedCountTpl, {'count': sharedCount}),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: LiquidTokens.ink(context),
+                                      ),
+                                    ),
+                                    if (host.lastSyncAtMs != null)
+                                      Text(
+                                        i18n.fmt(i18n.s.desktopLanHostLastSyncTpl, {
+                                          'time': _formatSyncClock(host.lastSyncAtMs!),
+                                          'ip': host.lastClientIp ?? '',
+                                        }),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: statusColor,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  i18n.s.desktopLanHostFirewallTip,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    height: 1.45,
+                                    color: LiquidTokens.muted(context).withValues(alpha: 0.85),
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    DesktopHoverButton(
+                                      label: _hostPairingCopied
+                                          ? i18n.s.desktopPairingCopied
+                                          : i18n.s.desktopCopyPairingUri,
+                                      icon: _hostPairingCopied
+                                          ? CupertinoIcons.check_mark
+                                          : CupertinoIcons.doc_on_doc,
+                                      variant: DesktopButtonVariant.primary,
+                                      onTap: () async {
+                                        await Clipboard.setData(
+                                          ClipboardData(text: host.pairingUri),
+                                        );
+                                        if (!mounted) return;
+                                        setState(() => _hostPairingCopied = true);
+                                        Future<void>.delayed(const Duration(seconds: 2), () {
+                                          if (mounted) setState(() => _hostPairingCopied = false);
+                                        });
+                                      },
+                                    ),
+                                    DesktopHoverButton(
+                                      label: i18n.s.desktopRefreshQr,
+                                      icon: CupertinoIcons.refresh,
+                                      variant: DesktopButtonVariant.secondary,
+                                      onTap: () => ctrl.refreshDesktopLanHost(),
+                                    ),
+                                    DesktopHoverButton(
+                                      label: i18n.s.desktopLanHostApplyBtn,
+                                      icon: CupertinoIcons.checkmark_alt,
+                                      variant: DesktopButtonVariant.secondary,
+                                      onTap: () => _applyDesktopLanHostSettings(
+                                        enabled: true,
+                                        ctrl: ctrl,
+                                        i18n: i18n,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
             ],
           ),
         ),
+        const SizedBox(height: 22),
       ],
     );
   }
@@ -2266,10 +3899,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (isDesktopPlatform) _buildDesktopBuiltInLanHostCard(context, state, i18n, ctrl),
         Padding(
           padding: const EdgeInsets.only(left: 12, bottom: 8),
           child: Text(
-            i18n.s.sectionHybridMode,
+            isDesktopPlatform ? i18n.s.desktopExternalLanSectionTitle : i18n.s.sectionHybridMode,
             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
           ),
         ),
@@ -2321,15 +3955,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      state.activeMode == ActiveMode.lanServer
-                          ? (state.connectedServerUrl != null
-                              ? i18n.s.lanConnectedDesc
+                      state.isDesktopSyncConnected
+                          ? i18n.s.desktopSyncConnectedDesc
+                          : (state.activeMode == ActiveMode.lanServer
+                              ? (state.connectedServerUrl != null
+                                  ? i18n.s.lanConnectedDesc
+                                  : (state.pinAuthRequired
+                                      ? i18n.s.lanPinDesc
+                                      : i18n.s.lanUnreachableDesc))
                               : (state.pinAuthRequired
-                                  ? i18n.s.lanPinDesc
-                                  : i18n.s.lanUnreachableDesc))
-                          : (state.pinAuthRequired
-                              ? i18n.s.directPinDesc
-                              : i18n.s.directDesc),
+                                  ? i18n.s.directPinDesc
+                                  : i18n.s.directDesc)),
                       style: TextStyle(fontSize: 12, height: 1.45, color: LiquidTokens.muted(context)),
                     ),
                   ],
@@ -2368,79 +4004,145 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           padding: EdgeInsets.zero,
           child: Column(
             children: [
-              CupertinoTextFormFieldRow(
-                prefix: Text(i18n.s.addressLabel),
-                controller: _urlCtrl,
-                placeholder: 'http://192.168.1.10:8800',
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoTextFormFieldRow(
-                prefix: Text(i18n.s.tokenLabel),
-                controller: _tokenCtrl,
-                placeholder: i18n.s.tokenPlaceholder,
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  state.probing ? i18n.s.probingConnection : i18n.s.saveAndProbe,
-                  style: TextStyle(
-                    color: LiquidTokens.accentStrong(context),
-                    fontWeight: FontWeight.w600,
+              if (isDesktopLayout(context)) ...[
+                DesktopFormRow(
+                  label: i18n.s.addressLabel,
+                  controller: _urlCtrl,
+                  placeholder: isDesktopPlatform
+                      ? HybridSettings.defaultDesktopServerUrl
+                      : HybridSettings.defaultMobileServerUrl,
+                  autocorrect: false,
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                DesktopFormRow(
+                  label: i18n.s.tokenLabel,
+                  controller: _tokenCtrl,
+                  placeholder: i18n.s.tokenPlaceholder,
+                  autocorrect: false,
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      DesktopHoverButton(
+                        label: state.probing ? i18n.s.probingConnection : i18n.s.saveAndProbe,
+                        icon: CupertinoIcons.wifi,
+                        variant: DesktopButtonVariant.primary,
+                        loading: state.probing,
+                        onTap: state.probing
+                            ? null
+                            : () async {
+                                final nextUrl = _urlCtrl.text.trim();
+                                final nextToken = _tokenCtrl.text.trim();
+                                final nextPref = state.settings.preference == ConnectionPreference.directOnly
+                                    ? ConnectionPreference.auto
+                                    : state.settings.preference;
+                                await ctrl.updateSettings(
+                                  state.settings.copyWith(
+                                    serverUrl: nextUrl,
+                                    panelToken: nextToken,
+                                    preference: nextPref,
+                                  ),
+                                );
+                                final probe = await ctrl.probeAndSwitch();
+                                await _showProbeOutcomeDialog(
+                                  probe: probe,
+                                  targetUrl: nextUrl,
+                                  nextPreference: nextPref,
+                                );
+                              },
+                      ),
+                      DesktopHoverButton(
+                        label: i18n.s.pastePairingUri,
+                        icon: CupertinoIcons.link,
+                        variant: DesktopButtonVariant.secondary,
+                        onTap: _importPairingUri,
+                      ),
+                    ],
                   ),
                 ),
-                onTap: () async {
-                  final nextUrl = _urlCtrl.text.trim();
-                  final nextToken = _tokenCtrl.text.trim();
-                  final nextPref = state.settings.preference == ConnectionPreference.directOnly
-                      ? ConnectionPreference.auto
-                      : state.settings.preference;
-                  await ctrl.updateSettings(
-                    state.settings.copyWith(
-                      serverUrl: nextUrl,
-                      panelToken: nextToken,
-                      preference: nextPref,
+              ] else ...[
+                CupertinoTextFormFieldRow(
+                  prefix: Text(i18n.s.addressLabel),
+                  controller: _urlCtrl,
+                  placeholder: 'http://192.168.1.10:8800',
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoTextFormFieldRow(
+                  prefix: Text(i18n.s.tokenLabel),
+                  controller: _tokenCtrl,
+                  placeholder: i18n.s.tokenPlaceholder,
+                ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoListTile(
+                  title: Text(
+                    state.probing ? i18n.s.probingConnection : i18n.s.saveAndProbe,
+                    style: TextStyle(
+                      color: LiquidTokens.accentStrong(context),
+                      fontWeight: FontWeight.w600,
                     ),
-                  );
-                  final probe = await ctrl.probeAndSwitch();
-                  await _showProbeOutcomeDialog(
-                    probe: probe,
-                    targetUrl: nextUrl,
-                    nextPreference: nextPref,
-                  );
-                },
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  i18n.s.scanPairingQr,
-                  style: TextStyle(
-                    color: LiquidTokens.accentStrong(context),
-                    fontWeight: FontWeight.w600,
                   ),
+                  onTap: () async {
+                    final nextUrl = _urlCtrl.text.trim();
+                    final nextToken = _tokenCtrl.text.trim();
+                    final nextPref = state.settings.preference == ConnectionPreference.directOnly
+                        ? ConnectionPreference.auto
+                        : state.settings.preference;
+                    await ctrl.updateSettings(
+                      state.settings.copyWith(
+                        serverUrl: nextUrl,
+                        panelToken: nextToken,
+                        preference: nextPref,
+                      ),
+                    );
+                    final probe = await ctrl.probeAndSwitch();
+                    await _showProbeOutcomeDialog(
+                      probe: probe,
+                      targetUrl: nextUrl,
+                      nextPreference: nextPref,
+                    );
+                  },
                 ),
-                subtitle: Text(i18n.s.scanPairingQrSub),
-                trailing: Icon(
-                  CupertinoIcons.qrcode_viewfinder,
-                  size: 20,
-                  color: LiquidTokens.accentStrong(context),
-                ),
-                onTap: _scanPairingQr,
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  i18n.s.pastePairingUri,
-                  style: TextStyle(
-                    color: LiquidTokens.accentStrong(context),
-                    fontWeight: FontWeight.w500,
+                if (supportsCameraQrScan) ...[
+                  Container(height: 0.7, color: LiquidTokens.separator(context)),
+                  CupertinoListTile(
+                    title: Text(
+                      i18n.s.scanPairingQr,
+                      style: TextStyle(
+                        color: LiquidTokens.accentStrong(context),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(i18n.s.scanPairingQrSub),
+                    trailing: Icon(
+                      CupertinoIcons.qrcode_viewfinder,
+                      size: 20,
+                      color: LiquidTokens.accentStrong(context),
+                    ),
+                    onTap: _scanPairingQr,
                   ),
+                ],
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoListTile(
+                  title: Text(
+                    i18n.s.pastePairingUri,
+                    style: TextStyle(
+                      color: LiquidTokens.accentStrong(context),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  subtitle: Text(i18n.s.pastePairingUriSub),
+                  onTap: _importPairingUri,
                 ),
-                subtitle: Text(i18n.s.pastePairingUriSub),
-                onTap: _importPairingUri,
-              ),
+              ],
             ],
           ),
         ),
+        if (isDesktopPlatform && state.isFullLanConnected)
+          _buildDesktopLanPairingCard(context, state, i18n, ctrl),
       ],
     );
   }
@@ -2522,70 +4224,138 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                   ),
                   Container(height: 0.7, color: LiquidTokens.separator(context)),
-                  CupertinoTextFormFieldRow(
-                    prefix: Text(i18n.s.proxyAddressLabel),
-                    controller: _proxyUrlCtrl,
-                    placeholder: 'http://127.0.0.1:7890',
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                  ),
-                  Container(height: 0.7, color: LiquidTokens.separator(context)),
-                  CupertinoTextFormFieldRow(
-                    prefix: Text(i18n.s.usernameLabel),
-                    controller: _proxyUserCtrl,
-                    placeholder: i18n.s.optionalNoAuth,
-                    autocorrect: false,
-                  ),
-                  Container(height: 0.7, color: LiquidTokens.separator(context)),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: CupertinoTextFormFieldRow(
-                          prefix: Text(i18n.s.passwordLabel),
-                          controller: _proxyPassCtrl,
-                          obscureText: _obscureProxyPass,
-                          placeholder: i18n.s.optionalAutoEscape,
-                          autocorrect: false,
-                        ),
-                      ),
-                      CupertinoButton(
-                        padding: const EdgeInsets.only(right: 12),
-                        minimumSize: const Size(32, 32),
+                  if (isDesktopLayout(context)) ...[
+                    DesktopFormRow(
+                      label: i18n.s.proxyAddressLabel,
+                      controller: _proxyUrlCtrl,
+                      placeholder: 'http://127.0.0.1:7890',
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                    ),
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    DesktopFormRow(
+                      label: i18n.s.usernameLabel,
+                      controller: _proxyUserCtrl,
+                      placeholder: i18n.s.optionalNoAuth,
+                      autocorrect: false,
+                    ),
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    DesktopFormRow(
+                      label: i18n.s.passwordLabel,
+                      controller: _proxyPassCtrl,
+                      obscureText: _obscureProxyPass,
+                      placeholder: i18n.s.optionalAutoEscape,
+                      autocorrect: false,
+                      trailing: CupertinoButton(
+                        padding: const EdgeInsets.only(right: 8),
+                        minimumSize: const Size(28, 28),
                         onPressed: () => setState(() => _obscureProxyPass = !_obscureProxyPass),
                         child: Icon(
                           _obscureProxyPass ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
-                          size: 18,
+                          size: 16,
                           color: LiquidTokens.muted(context),
                         ),
                       ),
-                    ],
-                  ),
-                  Container(height: 0.7, color: LiquidTokens.separator(context)),
-                  CupertinoListTile(
-                    title: Text(
-                      _testingProxy ? i18n.s.testingProxy : i18n.s.testProxyConn,
-                      style: TextStyle(
-                        color: proxyReady
-                            ? LiquidTokens.accentStrong(context)
-                            : LiquidTokens.muted(context),
-                        fontWeight: FontWeight.w600,
-                      ),
                     ),
-                    trailing: _testingProxy ? const CupertinoActivityIndicator() : null,
-                    onTap: _testingProxy
-                        ? null
-                        : () async {
-                            final parsed = parseProxyConfig(
-                              _proxyUrlCtrl.text,
-                              username: _proxyUserCtrl.text,
-                              password: _proxyPassCtrl.text,
-                            );
-                            if (parsed == null) {
+                  ] else ...[
+                    CupertinoTextFormFieldRow(
+                      prefix: Text(i18n.s.proxyAddressLabel),
+                      controller: _proxyUrlCtrl,
+                      placeholder: 'http://127.0.0.1:7890',
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                    ),
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    CupertinoTextFormFieldRow(
+                      prefix: Text(i18n.s.usernameLabel),
+                      controller: _proxyUserCtrl,
+                      placeholder: i18n.s.optionalNoAuth,
+                      autocorrect: false,
+                    ),
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: CupertinoTextFormFieldRow(
+                            prefix: Text(i18n.s.passwordLabel),
+                            controller: _proxyPassCtrl,
+                            obscureText: _obscureProxyPass,
+                            placeholder: i18n.s.optionalAutoEscape,
+                            autocorrect: false,
+                          ),
+                        ),
+                        CupertinoButton(
+                          padding: const EdgeInsets.only(right: 12),
+                          minimumSize: const Size(32, 32),
+                          onPressed: () => setState(() => _obscureProxyPass = !_obscureProxyPass),
+                          child: Icon(
+                            _obscureProxyPass ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
+                            size: 18,
+                            color: LiquidTokens.muted(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  Container(height: 0.7, color: LiquidTokens.separator(context)),
+                  if (isDesktopLayout(context))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          DesktopHoverButton(
+                            label: i18n.s.saveProxyConfig,
+                            icon: CupertinoIcons.checkmark_alt,
+                            variant: DesktopButtonVariant.primary,
+                            onTap: () async {
+                              final rawUrl = _proxyUrlCtrl.text.trim();
+                              final parsed = parseProxyConfig(
+                                rawUrl,
+                                username: _proxyUserCtrl.text,
+                                password: _proxyPassCtrl.text,
+                              );
+                              if (rawUrl.isNotEmpty && parsed == null) {
+                                showCupertinoDialog(
+                                  context: context,
+                                  builder: (ctx) => CupertinoAlertDialog(
+                                    title: Text(i18n.s.invalidProxyTitle),
+                                    content: Text(i18n.s.invalidProxyMsg),
+                                    actions: [
+                                      CupertinoDialogAction(
+                                        child: Text(i18n.s.ok),
+                                        onPressed: () => Navigator.pop(ctx),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                return;
+                              }
+                              final ParsedProxyConfig? activeProxy =
+                                  state.settings.proxyEnabled ? parsed : null;
+                              await ctrl.updateSettings(
+                                state.settings.copyWith(
+                                  proxyEnabled: activeProxy != null,
+                                  proxyUrl: rawUrl,
+                                  proxyUsername: _proxyUserCtrl.text.trim(),
+                                  proxyPassword: _proxyPassCtrl.text,
+                                ),
+                              );
+                              if (!mounted) return;
                               showCupertinoDialog(
                                 context: this.context,
                                 builder: (ctx) => CupertinoAlertDialog(
-                                  title: Text(i18n.s.cannotTestTitle),
-                                  content: Text(i18n.s.cannotTestProxyMsg),
+                                  title: Text(i18n.s.proxySavedTitle),
+                                  content: Text(
+                                    activeProxy != null
+                                        ? i18n.fmt(i18n.s.proxySavedOnMsgTpl, {
+                                            'scheme': activeProxy.scheme,
+                                            'host': activeProxy.host,
+                                            'port': activeProxy.port,
+                                          })
+                                        : i18n.s.proxySavedOffMsg,
+                                  ),
                                   actions: [
                                     CupertinoDialogAction(
                                       child: Text(i18n.s.ok),
@@ -2594,49 +4364,170 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                   ],
                                 ),
                               );
-                              return;
-                            }
-                            setState(() => _testingProxy = true);
-                            final res = await AppProxyManager.instance.probeProxy(parsed);
-                            if (!mounted) return;
-                            setState(() => _testingProxy = false);
-                            showCupertinoDialog(
-                              context: this.context,
-                              builder: (ctx) => CupertinoAlertDialog(
-                                title: Text(res.reachable ? i18n.s.testPassTitle : i18n.s.testFailTitle),
-                                content: Text(res.message),
-                                actions: [
-                                  CupertinoDialogAction(
-                                    child: Text(i18n.s.ok),
-                                    onPressed: () => Navigator.pop(ctx),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                  ),
-                  Container(height: 0.7, color: LiquidTokens.separator(context)),
-                  CupertinoListTile(
-                    title: Text(
-                      i18n.s.saveProxyConfig,
-                      style: TextStyle(
-                        color: LiquidTokens.accentStrong(context),
-                        fontWeight: FontWeight.w600,
+                            },
+                          ),
+                          DesktopHoverButton(
+                            label: _testingProxy ? i18n.s.testingProxy : i18n.s.testProxyConn,
+                            icon: CupertinoIcons.antenna_radiowaves_left_right,
+                            variant: DesktopButtonVariant.secondary,
+                            loading: _testingProxy,
+                            onTap: _testingProxy
+                                ? null
+                                : () async {
+                                    final parsed = parseProxyConfig(
+                                      _proxyUrlCtrl.text,
+                                      username: _proxyUserCtrl.text,
+                                      password: _proxyPassCtrl.text,
+                                    );
+                                    if (parsed == null) {
+                                      showCupertinoDialog(
+                                        context: this.context,
+                                        builder: (ctx) => CupertinoAlertDialog(
+                                          title: Text(i18n.s.cannotTestTitle),
+                                          content: Text(i18n.s.cannotTestProxyMsg),
+                                          actions: [
+                                            CupertinoDialogAction(
+                                              child: Text(i18n.s.ok),
+                                              onPressed: () => Navigator.pop(ctx),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      return;
+                                    }
+                                    setState(() => _testingProxy = true);
+                                    final res = await AppProxyManager.instance.probeProxy(parsed);
+                                    if (!mounted) return;
+                                    setState(() => _testingProxy = false);
+                                    showCupertinoDialog(
+                                      context: this.context,
+                                      builder: (ctx) => CupertinoAlertDialog(
+                                        title: Text(res.reachable ? i18n.s.testPassTitle : i18n.s.testFailTitle),
+                                        content: Text(res.message),
+                                        actions: [
+                                          CupertinoDialogAction(
+                                            child: Text(i18n.s.ok),
+                                            onPressed: () => Navigator.pop(ctx),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                          ),
+                        ],
                       ),
+                    )
+                  else ...[
+                    CupertinoListTile(
+                      title: Text(
+                        _testingProxy ? i18n.s.testingProxy : i18n.s.testProxyConn,
+                        style: TextStyle(
+                          color: proxyReady
+                              ? LiquidTokens.accentStrong(context)
+                              : LiquidTokens.muted(context),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      trailing: _testingProxy ? const CupertinoActivityIndicator() : null,
+                      onTap: _testingProxy
+                          ? null
+                          : () async {
+                              final parsed = parseProxyConfig(
+                                _proxyUrlCtrl.text,
+                                username: _proxyUserCtrl.text,
+                                password: _proxyPassCtrl.text,
+                              );
+                              if (parsed == null) {
+                                showCupertinoDialog(
+                                  context: this.context,
+                                  builder: (ctx) => CupertinoAlertDialog(
+                                    title: Text(i18n.s.cannotTestTitle),
+                                    content: Text(i18n.s.cannotTestProxyMsg),
+                                    actions: [
+                                      CupertinoDialogAction(
+                                        child: Text(i18n.s.ok),
+                                        onPressed: () => Navigator.pop(ctx),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                return;
+                              }
+                              setState(() => _testingProxy = true);
+                              final res = await AppProxyManager.instance.probeProxy(parsed);
+                              if (!mounted) return;
+                              setState(() => _testingProxy = false);
+                              showCupertinoDialog(
+                                context: this.context,
+                                builder: (ctx) => CupertinoAlertDialog(
+                                  title: Text(res.reachable ? i18n.s.testPassTitle : i18n.s.testFailTitle),
+                                  content: Text(res.message),
+                                  actions: [
+                                    CupertinoDialogAction(
+                                      child: Text(i18n.s.ok),
+                                      onPressed: () => Navigator.pop(ctx),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
                     ),
-                    onTap: () async {
-                      final rawUrl = _proxyUrlCtrl.text.trim();
-                      final parsed = parseProxyConfig(
-                        rawUrl,
-                        username: _proxyUserCtrl.text,
-                        password: _proxyPassCtrl.text,
-                      );
-                      if (rawUrl.isNotEmpty && parsed == null) {
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    CupertinoListTile(
+                      title: Text(
+                        i18n.s.saveProxyConfig,
+                        style: TextStyle(
+                          color: LiquidTokens.accentStrong(context),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onTap: () async {
+                        final rawUrl = _proxyUrlCtrl.text.trim();
+                        final parsed = parseProxyConfig(
+                          rawUrl,
+                          username: _proxyUserCtrl.text,
+                          password: _proxyPassCtrl.text,
+                        );
+                        if (rawUrl.isNotEmpty && parsed == null) {
+                          showCupertinoDialog(
+                            context: context,
+                            builder: (ctx) => CupertinoAlertDialog(
+                              title: Text(i18n.s.invalidProxyTitle),
+                              content: Text(i18n.s.invalidProxyMsg),
+                              actions: [
+                                CupertinoDialogAction(
+                                  child: Text(i18n.s.ok),
+                                  onPressed: () => Navigator.pop(ctx),
+                                ),
+                              ],
+                            ),
+                          );
+                          return;
+                        }
+                        final ParsedProxyConfig? activeProxy =
+                            state.settings.proxyEnabled ? parsed : null;
+                        await ctrl.updateSettings(
+                          state.settings.copyWith(
+                            proxyEnabled: activeProxy != null,
+                            proxyUrl: rawUrl,
+                            proxyUsername: _proxyUserCtrl.text.trim(),
+                            proxyPassword: _proxyPassCtrl.text,
+                          ),
+                        );
+                        if (!mounted) return;
                         showCupertinoDialog(
-                          context: context,
+                          context: this.context,
                           builder: (ctx) => CupertinoAlertDialog(
-                            title: Text(i18n.s.invalidProxyTitle),
-                            content: Text(i18n.s.invalidProxyMsg),
+                            title: Text(i18n.s.proxySavedTitle),
+                            content: Text(
+                              activeProxy != null
+                                  ? i18n.fmt(i18n.s.proxySavedOnMsgTpl, {
+                                      'scheme': activeProxy.scheme,
+                                      'host': activeProxy.host,
+                                      'port': activeProxy.port,
+                                    })
+                                  : i18n.s.proxySavedOffMsg,
+                            ),
                             actions: [
                               CupertinoDialogAction(
                                 child: Text(i18n.s.ok),
@@ -2645,42 +4536,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ],
                           ),
                         );
-                        return;
-                      }
-                      final ParsedProxyConfig? activeProxy =
-                          state.settings.proxyEnabled ? parsed : null;
-                      await ctrl.updateSettings(
-                        state.settings.copyWith(
-                          proxyEnabled: activeProxy != null,
-                          proxyUrl: rawUrl,
-                          proxyUsername: _proxyUserCtrl.text.trim(),
-                          proxyPassword: _proxyPassCtrl.text,
-                        ),
-                      );
-                      if (!mounted) return;
-                      showCupertinoDialog(
-                        context: this.context,
-                        builder: (ctx) => CupertinoAlertDialog(
-                          title: Text(i18n.s.proxySavedTitle),
-                          content: Text(
-                            activeProxy != null
-                                ? i18n.fmt(i18n.s.proxySavedOnMsgTpl, {
-                                    'scheme': activeProxy.scheme,
-                                    'host': activeProxy.host,
-                                    'port': activeProxy.port,
-                                  })
-                                : i18n.s.proxySavedOffMsg,
-                          ),
-                          actions: [
-                            CupertinoDialogAction(
-                              child: Text(i18n.s.ok),
-                              onPressed: () => Navigator.pop(ctx),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
+                      },
+                    ),
+                  ],
                 ],
               ),
             );
@@ -2727,82 +4585,190 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
               Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  _probingDomains ? i18n.s.probingDirectDomainsBtn : i18n.s.probeDirectDomainsBtn,
-                  style: TextStyle(
-                    color: LiquidTokens.accentStrong(context),
-                    fontWeight: FontWeight.w600,
+              if (isDesktopLayout(context))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      DesktopHoverButton(
+                        label: _probingDomains ? i18n.s.probingDirectDomainsBtn : i18n.s.probeDirectDomainsBtn,
+                        icon: CupertinoIcons.speedometer,
+                        variant: DesktopButtonVariant.primary,
+                        loading: _probingDomains,
+                        onTap: _probingDomains
+                            ? null
+                            : () async {
+                                setState(() => _probingDomains = true);
+                                try {
+                                  final direct = ctrl.directSource;
+                                  final res = await direct.probeDomains();
+                                  final snap = await direct.getDomainSnapshot();
+                                  final status = await direct.getDomainStatus();
+                                  if (mounted) {
+                                    setState(() {
+                                      _domainProbe = res;
+                                      _domainSnapshot = snap;
+                                      _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                          status.pinnedImage.isNotEmpty ||
+                                          status.demotedApi.isNotEmpty ||
+                                          status.demotedImage.isNotEmpty;
+                                    });
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _probingDomains = false);
+                                }
+                              },
+                      ),
+                      DesktopHoverButton(
+                        label: i18n.s.refreshOfficialDomainsBtn,
+                        icon: CupertinoIcons.refresh,
+                        variant: DesktopButtonVariant.secondary,
+                        onTap: _probingDomains
+                            ? null
+                            : () async {
+                                setState(() => _probingDomains = true);
+                                try {
+                                  final direct = ctrl.directSource;
+                                  final res = await direct.refreshOfficialDomains();
+                                  final snap = await direct.getDomainSnapshot();
+                                  final status = await direct.getDomainStatus();
+                                  final custom = await direct.getCustomDomains();
+                                  if (mounted) {
+                                    setState(() {
+                                      _domainProbe = res;
+                                      _domainSnapshot = snap;
+                                      _customDomains = custom;
+                                      _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                          status.pinnedImage.isNotEmpty ||
+                                          status.demotedApi.isNotEmpty ||
+                                          status.demotedImage.isNotEmpty ||
+                                          custom.api.isNotEmpty ||
+                                          custom.image.isNotEmpty;
+                                    });
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _probingDomains = false);
+                                }
+                              },
+                      ),
+                      DesktopHoverButton(
+                        label: i18n.s.addCustomDomainBtn,
+                        icon: CupertinoIcons.plus_circle,
+                        variant: DesktopButtonVariant.secondary,
+                        onTap: _probingDomains ? null : _promptAddCustomDomain,
+                      ),
+                      DesktopHoverButton(
+                        label: i18n.s.resetDirectDomainsBtn,
+                        icon: CupertinoIcons.arrow_counterclockwise,
+                        variant: DesktopButtonVariant.ghost,
+                        onTap: _probingDomains
+                            ? null
+                            : () async {
+                                setState(() => _probingDomains = true);
+                                try {
+                                  final direct = ctrl.directSource;
+                                  await direct.resetPinnedDomains();
+                                  final res = await direct.probeDomains();
+                                  final snap = await direct.getDomainSnapshot();
+                                  final status = await direct.getDomainStatus();
+                                  if (mounted) {
+                                    setState(() {
+                                      _domainSnapshot = snap;
+                                      _domainProbe = res;
+                                      _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                          status.pinnedImage.isNotEmpty ||
+                                          status.demotedApi.isNotEmpty ||
+                                          status.demotedImage.isNotEmpty;
+                                    });
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _probingDomains = false);
+                                }
+                              },
+                      ),
+                    ],
                   ),
-                ),
-                trailing: _probingDomains ? const CupertinoActivityIndicator() : null,
-                onTap: _probingDomains
-                    ? null
-                    : () async {
-                        setState(() => _probingDomains = true);
-                        try {
-                          final direct = ctrl.directSource;
-                          final res = await direct.probeDomains();
-                          final snap = await direct.getDomainSnapshot();
-                          final status = await direct.getDomainStatus();
-                          if (mounted) {
-                            setState(() {
-                              _domainProbe = res;
-                              _domainSnapshot = snap;
-                              _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
-                                  status.pinnedImage.isNotEmpty ||
-                                  status.demotedApi.isNotEmpty ||
-                                  status.demotedImage.isNotEmpty;
-                            });
+                )
+              else ...[
+                CupertinoListTile(
+                  title: Text(
+                    _probingDomains ? i18n.s.probingDirectDomainsBtn : i18n.s.probeDirectDomainsBtn,
+                    style: TextStyle(
+                      color: LiquidTokens.accentStrong(context),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  trailing: _probingDomains ? const CupertinoActivityIndicator() : null,
+                  onTap: _probingDomains
+                      ? null
+                      : () async {
+                          setState(() => _probingDomains = true);
+                          try {
+                            final direct = ctrl.directSource;
+                            final res = await direct.probeDomains();
+                            final snap = await direct.getDomainSnapshot();
+                            final status = await direct.getDomainStatus();
+                            if (mounted) {
+                              setState(() {
+                                _domainProbe = res;
+                                _domainSnapshot = snap;
+                                _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                    status.pinnedImage.isNotEmpty ||
+                                    status.demotedApi.isNotEmpty ||
+                                    status.demotedImage.isNotEmpty;
+                              });
+                            }
+                          } finally {
+                            if (mounted) setState(() => _probingDomains = false);
                           }
-                        } finally {
-                          if (mounted) setState(() => _probingDomains = false);
-                        }
-                      },
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  i18n.s.refreshOfficialDomainsBtn,
-                  style: TextStyle(color: LiquidTokens.accentStrong(context)),
+                        },
                 ),
-                onTap: _probingDomains
-                    ? null
-                    : () async {
-                        setState(() => _probingDomains = true);
-                        try {
-                          final direct = ctrl.directSource;
-                          final res = await direct.refreshOfficialDomains();
-                          final snap = await direct.getDomainSnapshot();
-                          final status = await direct.getDomainStatus();
-                          final custom = await direct.getCustomDomains();
-                          if (mounted) {
-                            setState(() {
-                              _domainProbe = res;
-                              _domainSnapshot = snap;
-                              _customDomains = custom;
-                              _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
-                                  status.pinnedImage.isNotEmpty ||
-                                  status.demotedApi.isNotEmpty ||
-                                  status.demotedImage.isNotEmpty ||
-                                  custom.api.isNotEmpty ||
-                                  custom.image.isNotEmpty;
-                            });
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoListTile(
+                  title: Text(
+                    i18n.s.refreshOfficialDomainsBtn,
+                    style: TextStyle(color: LiquidTokens.accentStrong(context)),
+                  ),
+                  onTap: _probingDomains
+                      ? null
+                      : () async {
+                          setState(() => _probingDomains = true);
+                          try {
+                            final direct = ctrl.directSource;
+                            final res = await direct.refreshOfficialDomains();
+                            final snap = await direct.getDomainSnapshot();
+                            final status = await direct.getDomainStatus();
+                            final custom = await direct.getCustomDomains();
+                            if (mounted) {
+                              setState(() {
+                                _domainProbe = res;
+                                _domainSnapshot = snap;
+                                _customDomains = custom;
+                                _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                    status.pinnedImage.isNotEmpty ||
+                                    status.demotedApi.isNotEmpty ||
+                                    status.demotedImage.isNotEmpty ||
+                                    custom.api.isNotEmpty ||
+                                    custom.image.isNotEmpty;
+                              });
+                            }
+                          } finally {
+                            if (mounted) setState(() => _probingDomains = false);
                           }
-                        } finally {
-                          if (mounted) setState(() => _probingDomains = false);
-                        }
-                      },
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  i18n.s.addCustomDomainBtn,
-                  style: TextStyle(color: LiquidTokens.accentStrong(context)),
+                        },
                 ),
-                trailing: Icon(CupertinoIcons.add_circled, size: 18, color: LiquidTokens.accentStrong(context)),
-                onTap: _probingDomains ? null : _promptAddCustomDomain,
-              ),
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoListTile(
+                  title: Text(
+                    i18n.s.addCustomDomainBtn,
+                    style: TextStyle(color: LiquidTokens.accentStrong(context)),
+                  ),
+                  trailing: Icon(CupertinoIcons.add_circled, size: 18, color: LiquidTokens.accentStrong(context)),
+                  onTap: _probingDomains ? null : _promptAddCustomDomain,
+                ),
+              ],
               if (_customDomains.api.isNotEmpty || _customDomains.image.isNotEmpty) ...[
                 Container(height: 0.7, color: LiquidTokens.separator(context)),
                 for (final entry in [
@@ -2858,41 +4824,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                   ),
               ],
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  i18n.s.resetDirectDomainsBtn,
-                  style: TextStyle(
-                    color: _hasCustomDomainState
-                        ? LiquidTokens.accentStrong(context)
-                        : LiquidTokens.muted(context),
+              if (!isDesktopLayout(context)) ...[
+                Container(height: 0.7, color: LiquidTokens.separator(context)),
+                CupertinoListTile(
+                  title: Text(
+                    i18n.s.resetDirectDomainsBtn,
+                    style: TextStyle(
+                      color: _hasCustomDomainState
+                          ? LiquidTokens.accentStrong(context)
+                          : LiquidTokens.muted(context),
+                    ),
                   ),
-                ),
-                onTap: _probingDomains
-                    ? null
-                    : () async {
-                        setState(() => _probingDomains = true);
-                        try {
-                          final direct = ctrl.directSource;
-                          await direct.resetPinnedDomains();
-                          final res = await direct.probeDomains();
-                          final snap = await direct.getDomainSnapshot();
-                          final status = await direct.getDomainStatus();
-                          if (mounted) {
-                            setState(() {
-                              _domainSnapshot = snap;
-                              _domainProbe = res;
-                              _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
-                                  status.pinnedImage.isNotEmpty ||
-                                  status.demotedApi.isNotEmpty ||
-                                  status.demotedImage.isNotEmpty;
-                            });
+                  onTap: _probingDomains
+                      ? null
+                      : () async {
+                          setState(() => _probingDomains = true);
+                          try {
+                            final direct = ctrl.directSource;
+                            await direct.resetPinnedDomains();
+                            final res = await direct.probeDomains();
+                            final snap = await direct.getDomainSnapshot();
+                            final status = await direct.getDomainStatus();
+                            if (mounted) {
+                              setState(() {
+                                _domainSnapshot = snap;
+                                _domainProbe = res;
+                                _hasCustomDomainState = status.pinnedApi.isNotEmpty ||
+                                    status.pinnedImage.isNotEmpty ||
+                                    status.demotedApi.isNotEmpty ||
+                                    status.demotedImage.isNotEmpty;
+                              });
+                            }
+                          } finally {
+                            if (mounted) setState(() => _probingDomains = false);
                           }
-                        } finally {
-                          if (mounted) setState(() => _probingDomains = false);
-                        }
-                      },
-              ),
+                        },
+                ),
+              ],
               if (_domainProbe != null) ...[
                 Container(height: 0.7, color: LiquidTokens.separator(context)),
                 Padding(
@@ -3079,50 +5047,94 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         LiquidSolidCard(
           padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              CupertinoListTile(
-                title: Text(
-                  _mediaCacheStats == null || _mediaCacheStats!.totalFiles == 0
-                      ? i18n.s.mediaCacheEmpty
-                      : i18n.fmt(i18n.s.mediaCacheStatsTpl, {
-                          'covers': _mediaCacheStats!.coverFiles,
-                          'pages': _mediaCacheStats!.pageFiles,
-                          'mb': (_mediaCacheStats!.totalBytes / (1024 * 1024)).toStringAsFixed(1),
-                        }),
-                  style: const TextStyle(fontSize: 13.5),
-                ),
-              ),
-              Container(height: 0.7, color: LiquidTokens.separator(context)),
-              CupertinoListTile(
-                title: Text(
-                  i18n.s.clearMediaCacheBtn,
-                  style: const TextStyle(
-                    color: CupertinoColors.destructiveRed,
-                    fontWeight: FontWeight.w600,
+          child: isDesktopLayout(context)
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _mediaCacheStats == null || _mediaCacheStats!.totalFiles == 0
+                              ? i18n.s.mediaCacheEmpty
+                              : i18n.fmt(i18n.s.mediaCacheStatsTpl, {
+                                  'covers': _mediaCacheStats!.coverFiles,
+                                  'pages': _mediaCacheStats!.pageFiles,
+                                  'mb': (_mediaCacheStats!.totalBytes / (1024 * 1024)).toStringAsFixed(1),
+                                }),
+                          style: const TextStyle(fontSize: 13.5),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      DesktopHoverButton(
+                        label: i18n.s.clearMediaCacheBtn,
+                        icon: CupertinoIcons.trash,
+                        variant: DesktopButtonVariant.danger,
+                        loading: _clearingCache,
+                        onTap: _clearingCache
+                            ? null
+                            : () async {
+                                setState(() => _clearingCache = true);
+                                try {
+                                  await MediaDiskCache.instance.clearAll();
+                                  await SwrSnapshotStore.instance.clearAll();
+                                  PaintingBinding.instance.imageCache.clear();
+                                  final stats = await MediaDiskCache.instance.getStats();
+                                  if (mounted) {
+                                    setState(() => _mediaCacheStats = stats);
+                                    _showNotice(i18n.s.clearMediaCacheDone);
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _clearingCache = false);
+                                }
+                              },
+                      ),
+                    ],
                   ),
+                )
+              : Column(
+                  children: [
+                    CupertinoListTile(
+                      title: Text(
+                        _mediaCacheStats == null || _mediaCacheStats!.totalFiles == 0
+                            ? i18n.s.mediaCacheEmpty
+                            : i18n.fmt(i18n.s.mediaCacheStatsTpl, {
+                                'covers': _mediaCacheStats!.coverFiles,
+                                'pages': _mediaCacheStats!.pageFiles,
+                                'mb': (_mediaCacheStats!.totalBytes / (1024 * 1024)).toStringAsFixed(1),
+                              }),
+                        style: const TextStyle(fontSize: 13.5),
+                      ),
+                    ),
+                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    CupertinoListTile(
+                      title: Text(
+                        i18n.s.clearMediaCacheBtn,
+                        style: const TextStyle(
+                          color: CupertinoColors.destructiveRed,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      trailing: _clearingCache ? const CupertinoActivityIndicator() : null,
+                      onTap: _clearingCache
+                          ? null
+                          : () async {
+                              setState(() => _clearingCache = true);
+                              try {
+                                await MediaDiskCache.instance.clearAll();
+                                await SwrSnapshotStore.instance.clearAll();
+                                PaintingBinding.instance.imageCache.clear();
+                                final stats = await MediaDiskCache.instance.getStats();
+                                if (mounted) {
+                                  setState(() => _mediaCacheStats = stats);
+                                  _showNotice(i18n.s.clearMediaCacheDone);
+                                }
+                              } finally {
+                                if (mounted) setState(() => _clearingCache = false);
+                              }
+                            },
+                    ),
+                  ],
                 ),
-                trailing: _clearingCache ? const CupertinoActivityIndicator() : null,
-                onTap: _clearingCache
-                    ? null
-                    : () async {
-                        setState(() => _clearingCache = true);
-                        try {
-                          await MediaDiskCache.instance.clearAll();
-                          await SwrSnapshotStore.instance.clearAll();
-                          PaintingBinding.instance.imageCache.clear();
-                          final stats = await MediaDiskCache.instance.getStats();
-                          if (mounted) {
-                            setState(() => _mediaCacheStats = stats);
-                            _showNotice(i18n.s.clearMediaCacheDone);
-                          }
-                        } finally {
-                          if (mounted) setState(() => _clearingCache = false);
-                        }
-                      },
-              ),
-            ],
-          ),
         ),
       ],
     );
@@ -3210,18 +5222,16 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
     final info = _info;
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-      child: LiquidGlassSurface(
-        variant: LiquidGlassVariant.tinted,
-        borderRadius: LiquidTokens.radiusSheet,
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final inner = SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 14, 20, isDialog ? 20 : 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isDialog) ...[
               Center(
                 child: Container(
                   width: 40,
@@ -3233,7 +5243,8 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
                 ),
               ),
               const SizedBox(height: 14),
-              Row(
+            ],
+            Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
@@ -3420,6 +5431,14 @@ class _DailyCalendarSheetState extends ConsumerState<_DailyCalendarSheet> {
             ],
           ),
         ),
+      );
+    if (isDialog) return inner;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+      child: LiquidGlassSurface(
+        variant: LiquidGlassVariant.tinted,
+        borderRadius: LiquidTokens.radiusSheet,
+        child: inner,
       ),
     );
   }
@@ -3479,18 +5498,16 @@ class _BlockRuleEditSheetState extends State<_BlockRuleEditSheet> {
   Widget build(BuildContext context) {
     final i18n = widget.i18n;
     final isDark = LiquidTokens.isDark(context);
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-      child: LiquidGlassSurface(
-        variant: LiquidGlassVariant.tinted,
-        borderRadius: LiquidTokens.radiusSheet,
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final inner = SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 14, 20, isDialog ? 20 : 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isDialog) ...[
               Center(
                 child: Container(
                   width: 40,
@@ -3502,7 +5519,8 @@ class _BlockRuleEditSheetState extends State<_BlockRuleEditSheet> {
                 ),
               ),
               const SizedBox(height: 14),
-              Row(
+            ],
+            Row(
                 children: [
                   Expanded(
                     child: Column(
@@ -3587,6 +5605,98 @@ class _BlockRuleEditSheetState extends State<_BlockRuleEditSheet> {
                   ),
                 ),
               ),
+            ],
+          ),
+        ),
+      );
+    if (isDialog) return inner;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+      child: LiquidGlassSurface(
+        variant: LiquidGlassVariant.tinted,
+        borderRadius: LiquidTokens.radiusSheet,
+        child: inner,
+      ),
+    );
+  }
+}
+
+class _SettingsCategoryItem extends StatefulWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final bool showDot;
+  final bool compactChip;
+  final VoidCallback onTap;
+
+  const _SettingsCategoryItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.showDot = false,
+    this.compactChip = false,
+  });
+
+  @override
+  State<_SettingsCategoryItem> createState() => _SettingsCategoryItemState();
+}
+
+class _SettingsCategoryItemState extends State<_SettingsCategoryItem> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = LiquidTokens.isDark(context);
+    final activeColor = LiquidTokens.accentStrong(context);
+    final labelWidget = Text(
+      widget.label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: widget.compactChip ? 12.5 : 13.5,
+        fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+        color: widget.selected ? activeColor : LiquidTokens.ink(context),
+      ),
+    );
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 130),
+          height: widget.compactChip ? 34 : 38,
+          padding: EdgeInsets.symmetric(horizontal: widget.compactChip ? 12 : 10),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? LiquidTokens.accentSoft(context)
+                : (_hover ? LiquidTokens.hover(context).withValues(alpha: 0.7) : const Color(0x00000000)),
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            mainAxisSize: widget.compactChip ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              Icon(
+                widget.icon,
+                size: widget.compactChip ? 15 : 17,
+                color: widget.selected ? activeColor : LiquidTokens.muted(context),
+              ),
+              SizedBox(width: widget.compactChip ? 6 : 9),
+              if (widget.compactChip) labelWidget else Expanded(child: labelWidget),
+              if (widget.showDot) ...[
+                if (widget.compactChip) const SizedBox(width: 6),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

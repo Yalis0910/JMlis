@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui';
 
@@ -7,6 +8,7 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/storage/media_disk_cache.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
@@ -14,7 +16,216 @@ import '../../data/sources/comic_data_source.dart';
 import '../detail/album_detail_screen.dart';
 import '../reader/reader_screen.dart';
 import '../theme/liquid_glass_theme.dart';
+import 'desktop_ui.dart';
 import 'liquid_glass.dart';
+
+class HiddenCoverView extends StatelessWidget {
+  final String customCoverPath;
+  final double? width;
+  final double? height;
+  final double borderRadius;
+  final BoxFit fit;
+
+  const HiddenCoverView({
+    super.key,
+    required this.customCoverPath,
+    this.width,
+    this.height,
+    this.borderRadius = 14,
+    this.fit = BoxFit.cover,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanPath = customCoverPath.trim();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: cleanPath.isNotEmpty
+            ? Image.file(
+                File(cleanPath),
+                width: width,
+                height: height,
+                fit: fit,
+                cacheWidth: isDesktopPlatform ? 320 : 420,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => _DefaultHiddenCoverArtwork(
+                  borderRadius: borderRadius,
+                ),
+              )
+            : _DefaultHiddenCoverArtwork(
+                borderRadius: borderRadius,
+              ),
+      ),
+    );
+  }
+}
+
+class _DefaultHiddenCoverArtwork extends StatelessWidget {
+  final double borderRadius;
+
+  const _DefaultHiddenCoverArtwork({
+    required this.borderRadius,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = LiquidTokens.isDark(context);
+    final accentStrong = LiquidTokens.accentStrong(context);
+    final gradColors = isDark
+        ? const [Color(0xFF1D2C31), Color(0xFF152227), Color(0xFF0F181C)]
+        : const [Color(0xFFEAF1EE), Color(0xFFDCE7E3), Color(0xFFCFE0E2)];
+    final spineColor = isDark
+        ? const Color(0x38050A0D)
+        : const Color(0x161E3B3F);
+    final creaseColor = isDark
+        ? const Color(0x18FFFFFF)
+        : const Color(0x66FFFFFF);
+    final frameColor = isDark
+        ? accentStrong.withValues(alpha: 0.16)
+        : const Color(0xFF285559).withValues(alpha: 0.12);
+    final outerRingBg = isDark
+        ? const Color(0xFF24373D).withValues(alpha: 0.72)
+        : const Color(0xFFFFFFFF).withValues(alpha: 0.56);
+    final outerRingBorder = isDark
+        ? accentStrong.withValues(alpha: 0.22)
+        : const Color(0xFF285559).withValues(alpha: 0.13);
+    final innerCircleBg = isDark
+        ? const Color(0xFF18272D).withValues(alpha: 0.92)
+        : const Color(0xFFF6FAF8).withValues(alpha: 0.92);
+    final labelColor = isDark
+        ? accentStrong.withValues(alpha: 0.62)
+        : const Color(0xFF2F585C).withValues(alpha: 0.62);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: gradColors,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (ctx, constraints) {
+          final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 120.0;
+          final maxH = constraints.maxHeight.isFinite ? constraints.maxHeight : 160.0;
+          final isFull = maxW >= 88 && maxH >= 96;
+          final showMonogram = maxH >= 130 && maxW >= 96;
+          final spineW = (maxW * 0.065).clamp(4.0, 9.0);
+          final minSide = maxW < maxH ? maxW : maxH;
+          final medallionSize = isFull
+              ? (minSide * 0.38).clamp(38.0, 52.0)
+              : (minSide * 0.48).clamp(22.0, 34.0);
+          final iconSize = isFull ? (medallionSize * 0.44).clamp(16.0, 22.0) : (medallionSize * 0.5).clamp(11.0, 15.0);
+          final insetRadius = (borderRadius - 4).clamp(4.0, 12.0);
+
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              // Subtle top-right ambient sheen
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0.68, -0.72),
+                    radius: 0.95,
+                    colors: isDark
+                        ? [const Color(0x264D8D86), const Color(0x00000000)]
+                        : [const Color(0x5CFFFFFF), const Color(0x00FFFFFF)],
+                  ),
+                ),
+              ),
+              // Hardcover left spine strip + crease highlight
+              Positioned(
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: spineW,
+                child: ColoredBox(color: spineColor),
+              ),
+              Positioned(
+                top: 0,
+                bottom: 0,
+                left: spineW,
+                width: 1,
+                child: ColoredBox(color: creaseColor),
+              ),
+              // Inset hairline bookplate frame for regular cards
+              if (isFull)
+                Positioned.fill(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(spineW + 7, 8, 8, 8),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(insetRadius),
+                        border: Border.all(color: frameColor, width: 0.8),
+                      ),
+                    ),
+                  ),
+                ),
+              // Centered medallion (+ subtle monogram on full cards)
+              Center(
+                child: Padding(
+                  padding: EdgeInsets.only(left: spineW * 0.45),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: medallionSize,
+                        height: medallionSize,
+                        decoration: BoxDecoration(
+                          color: outerRingBg,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: outerRingBorder, width: 0.8),
+                        ),
+                        padding: EdgeInsets.all(isFull ? 4.5 : 3),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: innerCircleBg,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Center(
+                            child: Icon(
+                              CupertinoIcons.eye_slash,
+                              size: iconSize,
+                              color: accentStrong.withValues(alpha: isDark ? 0.86 : 0.78),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (showMonogram) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: 18,
+                          height: 1.1,
+                          decoration: BoxDecoration(
+                            color: accentStrong.withValues(alpha: isDark ? 0.34 : 0.28),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'JMLIS',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 2.2,
+                            color: labelColor,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
 
 Future<void> openAlbumDetailScreen(
   BuildContext context,
@@ -80,6 +291,7 @@ class ModernCoverImage extends ConsumerStatefulWidget {
   final BoxFit fit;
   final bool allowPreview;
   final bool tapToPreview;
+  final int? cacheWidthOverride;
 
   const ModernCoverImage({
     super.key,
@@ -93,6 +305,7 @@ class ModernCoverImage extends ConsumerStatefulWidget {
     this.fit = BoxFit.cover,
     this.allowPreview = true,
     this.tapToPreview = false,
+    this.cacheWidthOverride,
   });
 
   @override
@@ -100,33 +313,65 @@ class ModernCoverImage extends ConsumerStatefulWidget {
 }
 
 class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
+  static final LinkedHashMap<String, bool> _localExistsCache = LinkedHashMap<String, bool>();
+  static const int _maxLocalExistsCache = 1024;
+
+  static bool? _peekLocalExists(String path) => _localExistsCache[path];
+
+  static void _rememberLocalExists(String path, bool exists) {
+    _localExistsCache.remove(path);
+    if (_localExistsCache.length >= _maxLocalExistsCache) {
+      _localExistsCache.remove(_localExistsCache.keys.first);
+    }
+    _localExistsCache[path] = exists;
+  }
+
   File? _cachedFile;
   bool _fetching = false;
   bool _fetchFailed = false;
   bool _localFileFailed = false;
+  bool _hasVerifiedLocalFile = false;
   int _diskDecodeRetryCount = 0;
   int _fetchSeq = 0;
   bool _tempReveal = false;
   CoverPrivacyMode? _lastPrivacy;
+  late List<String> _cachedCandidates;
+  late String _cachedKey;
+  String? _resolvedLocalPath;
 
-  String get _cacheKey {
-    final urls = _candidates;
-    if (urls.isEmpty) return '';
-    // 保留非 token 查询参数（如 /api/v2/media/asset?url=...），避免不同小说封面或创作者头像碰撞
-    final uri = Uri.tryParse(urls.first);
-    if (uri != null && uri.path.isNotEmpty) {
-      final filtered = Map<String, String>.from(uri.queryParameters)..remove('token');
-      if (filtered.isEmpty) return 'cover|${uri.path}';
-      final keys = filtered.keys.toList()..sort();
-      final queryPart = keys.map((k) => '$k=${filtered[k]}').join('&');
-      return 'cover|${uri.path}?$queryPart';
+  void _rebuildDerivedInputs() {
+    _cachedCandidates = <String>[
+      if (_isHttpUrl(widget.coverUrl)) widget.coverUrl,
+      ...widget.fallbacks.where(_isHttpUrl),
+    ];
+    _resolvedLocalPath = widget.localPath != null && widget.localPath!.isNotEmpty
+        ? widget.localPath!
+        : (widget.coverUrl.startsWith('file://') ? widget.coverUrl.substring(7) : null);
+
+    if (_cachedCandidates.isEmpty) {
+      _cachedKey = '';
+    } else {
+      // 保留非 token 查询参数（如 /api/v2/media/asset?url=...），避免不同小说封面或创作者头像碰撞
+      final uri = Uri.tryParse(_cachedCandidates.first);
+      if (uri != null && uri.path.isNotEmpty) {
+        final filtered = Map<String, String>.from(uri.queryParameters)..remove('token');
+        if (filtered.isEmpty) {
+          _cachedKey = 'cover|${uri.path}';
+        } else {
+          final keys = filtered.keys.toList()..sort();
+          final queryPart = keys.map((k) => '$k=${filtered[k]}').join('&');
+          _cachedKey = 'cover|${uri.path}?$queryPart';
+        }
+      } else {
+        _cachedKey = 'cover|${_cachedCandidates.first}';
+      }
     }
-    return 'cover|${urls.first}';
   }
 
   @override
   void initState() {
     super.initState();
+    _rebuildDerivedInputs();
     _syncDiskCover();
   }
 
@@ -142,8 +387,10 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
       _tempReveal = false;
       _fetchFailed = false;
       _localFileFailed = false;
+      _hasVerifiedLocalFile = false;
       _diskDecodeRetryCount = 0;
       _cachedFile = null;
+      _rebuildDerivedInputs();
       _syncDiskCover();
     }
   }
@@ -153,15 +400,35 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
       return;
     }
     if (!ignoreLocal && !_localFileFailed) {
-      final localFilePath = widget.localPath != null && widget.localPath!.isNotEmpty
-          ? widget.localPath!
-          : (widget.coverUrl.startsWith('file://') ? widget.coverUrl.substring(7) : null);
-      if (localFilePath != null && File(localFilePath).existsSync()) {
-        return;
+      final localFilePath = _resolvedLocalPath;
+      if (localFilePath != null && localFilePath.isNotEmpty) {
+        final known = _peekLocalExists(localFilePath);
+        if (known == true) {
+          _hasVerifiedLocalFile = true;
+          return;
+        }
+        if (known == null) {
+          final seq = ++_fetchSeq;
+          unawaited(
+            File(localFilePath).exists().then((exists) {
+              _rememberLocalExists(localFilePath, exists);
+              if (!mounted || seq != _fetchSeq) return;
+              if (exists) {
+                setState(() => _hasVerifiedLocalFile = true);
+              } else {
+                _syncDiskCover(ignoreLocal: true);
+              }
+            }).catchError((_) {
+              if (!mounted || seq != _fetchSeq) return;
+              _syncDiskCover(ignoreLocal: true);
+            }),
+          );
+          return;
+        }
       }
     }
-    final key = _cacheKey;
-    final urls = _candidates;
+    final key = _cachedKey;
+    final urls = _cachedCandidates;
     if (key.isEmpty || urls.isEmpty) return;
 
     final syncHit = MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketCovers, key);
@@ -200,15 +467,13 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
 
   static bool _isHttpUrl(String u) => u.startsWith('http://') || u.startsWith('https://');
 
-  List<String> get _candidates => [
-        if (_isHttpUrl(widget.coverUrl)) widget.coverUrl,
-        ...widget.fallbacks.where(_isHttpUrl),
-      ];
-
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
     final privacy = ref.watch(hybridControllerProvider.select((s) => s.settings.coverPrivacyMode));
+    final customHiddenCoverPath = ref.watch(
+      hybridControllerProvider.select((s) => s.settings.customHiddenCoverPath),
+    );
     if (_lastPrivacy == CoverPrivacyMode.hide && privacy != CoverPrivacyMode.hide) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _syncDiskCover();
@@ -222,37 +487,32 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
     _lastPrivacy = privacy;
 
     if (privacy == CoverPrivacyMode.hide) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(widget.borderRadius),
-        child: Container(
-          width: widget.width,
-          height: widget.height,
-          color: LiquidTokens.elevated(context),
-          alignment: Alignment.center,
-          child: Icon(
-            CupertinoIcons.eye_slash,
-            size: 24,
-            color: LiquidTokens.muted(context),
-          ),
-        ),
+      return HiddenCoverView(
+        customCoverPath: customHiddenCoverPath,
+        width: widget.width,
+        height: widget.height,
+        borderRadius: widget.borderRadius,
+        fit: widget.fit,
       );
     }
 
-    final localFilePath = widget.localPath != null && widget.localPath!.isNotEmpty
-        ? widget.localPath!
-        : (widget.coverUrl.startsWith('file://') ? widget.coverUrl.substring(7) : null);
-    final hasLocalFile = localFilePath != null && File(localFilePath).existsSync();
+    final localFilePath = _resolvedLocalPath;
+    final hasLocalFile = localFilePath != null && _hasVerifiedLocalFile;
     final useLocalFile = hasLocalFile && !_localFileFailed;
-    final urls = _candidates;
-    final hasImage = useLocalFile || urls.isNotEmpty;
+    final urls = _cachedCandidates;
+    final hasImage = useLocalFile || (localFilePath != null && !_localFileFailed && _peekLocalExists(localFilePath) == null) || urls.isNotEmpty;
     final isBlurred = privacy == CoverPrivacyMode.blur && !_tempReveal && hasImage;
     final showPreviewToggle = widget.allowPreview &&
         (widget.width == null || widget.width! >= 72) &&
         privacy == CoverPrivacyMode.blur &&
         hasImage;
-    final resolvedCacheWidth = (widget.width != null && widget.width!.isFinite)
-        ? (widget.width! * 2.5).round().clamp(160, 600)
-        : 480;
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.5);
+    final baseCacheWidth = widget.cacheWidthOverride ??
+        ((widget.width != null && widget.width!.isFinite)
+            ? (widget.width! * dpr).round().clamp(120, 480)
+            : (isDesktopPlatform ? 320 : 420));
+    // Privacy blur needs only a 64px thumbnail with sigma=6, cutting GPU fill cost >10x.
+    final resolvedCacheWidth = isBlurred ? 64 : baseCacheWidth;
 
     Widget fallbackBox(BuildContext ctx) => Container(
           width: widget.width,
@@ -268,8 +528,8 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
 
     Widget buildDiskOrLoadingChild() {
       final cached = _cachedFile ??
-          (_cacheKey.isNotEmpty
-              ? MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketCovers, _cacheKey)
+          (_cachedKey.isNotEmpty
+              ? MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketCovers, _cachedKey)
               : null);
       if (cached != null) {
         return Image.file(
@@ -280,7 +540,7 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
           cacheWidth: resolvedCacheWidth,
           gaplessPlayback: true,
           errorBuilder: (ctx, _, __) {
-            final staleKey = _cacheKey;
+            final staleKey = _cachedKey;
             final staleFile = cached;
             final seq = _fetchSeq;
             if (!_fetching && !_fetchFailed) {
@@ -354,11 +614,15 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
                   );
                 },
                 errorBuilder: (ctx, _, __) {
+                  _rememberLocalExists(localFilePath, false);
                   if (!_localFileFailed && urls.isNotEmpty) {
                     final seq = _fetchSeq;
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (!mounted || seq != _fetchSeq) return;
-                      setState(() => _localFileFailed = true);
+                      setState(() {
+                        _localFileFailed = true;
+                        _hasVerifiedLocalFile = false;
+                      });
                       _syncDiskCover(ignoreLocal: true);
                     });
                     return Container(
@@ -375,9 +639,11 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
             : buildDiskOrLoadingChild();
 
     if (isBlurred) {
-      child = ImageFiltered(
-        imageFilter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: child,
+      child = RepaintBoundary(
+        child: ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+          child: child,
+        ),
       );
     }
 
@@ -450,10 +716,24 @@ class ComicGridMetrics {
 
 /// Resolves grid column count from viewport width and user setting (`0` = auto).
 int resolveComicGridColumnsForWidth(double width, int gridColumns) {
-  if (gridColumns == 2 || gridColumns == 3 || gridColumns == 4) {
+  if (gridColumns >= 2 && gridColumns <= 6) {
     return gridColumns;
   }
+  if (width >= 1640) return 6;
+  if (width >= 1320) return 5;
+  if (width >= 1000) return 4;
   return width >= 680 ? 3 : 2;
+}
+
+/// Resolves grid column count from an inner content width (e.g. inside a sidebar).
+int resolveComicGridColumnsForContentWidth(double availableWidth, int gridColumns) {
+  if (gridColumns >= 2 && gridColumns <= 6) {
+    return gridColumns;
+  }
+  if (availableWidth >= 1260) return 6;
+  if (availableWidth >= 1020) return 5;
+  if (availableWidth >= 780) return 4;
+  return availableWidth >= 560 ? 3 : 2;
 }
 
 /// Resolves grid column count using [MediaQuery.sizeOf].
@@ -463,7 +743,23 @@ int resolveComicGridColumns(BuildContext context, int gridColumns) {
 
 /// Returns spacing and aspect ratio tuned per column density to avoid text/cover crowding.
 ComicGridMetrics resolveComicGridMetrics(int crossCount) {
-  if (crossCount >= 4) {
+  if (crossCount >= 6) {
+    return const ComicGridMetrics(
+      crossAxisCount: 6,
+      mainAxisSpacing: 12,
+      crossAxisSpacing: 10,
+      childAspectRatio: 0.53,
+    );
+  }
+  if (crossCount == 5) {
+    return const ComicGridMetrics(
+      crossAxisCount: 5,
+      mainAxisSpacing: 12,
+      crossAxisSpacing: 10,
+      childAspectRatio: 0.54,
+    );
+  }
+  if (crossCount == 4) {
     return const ComicGridMetrics(
       crossAxisCount: 4,
       mainAxisSpacing: 10,
@@ -487,8 +783,8 @@ ComicGridMetrics resolveComicGridMetrics(int crossCount) {
   );
 }
 
-/// Solid Reading Card with Clear Glass cover chips.
-class ModernComicCard extends ConsumerWidget {
+/// Solid Reading Card with Clear Glass cover chips & smooth desktop hover interaction.
+class ModernComicCard extends ConsumerStatefulWidget {
   final ComicSummary album;
   final String? localCoverPath;
   final int? rank;
@@ -505,45 +801,87 @@ class ModernComicCard extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ModernComicCard> createState() => _ModernComicCardState();
+}
+
+class _ModernComicCardState extends ConsumerState<ModernComicCard> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final album = widget.album;
     final i18n = ref.watch(appI18nProvider);
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final privacy = ref.watch(hybridControllerProvider.select((s) => s.settings.coverPrivacyMode));
     final resolvedColumns = resolveComicGridColumns(context, gridSetting);
     final categoryLabel = i18n.td(album.category.trim());
+    final isDark = LiquidTokens.isDark(context);
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final cardWidth = constraints.maxWidth.isFinite ? constraints.maxWidth : 150.0;
         final isCompact = cardWidth < 125;
         final isUltraCompact = cardWidth < 96;
-        final outerRadius = isUltraCompact ? 14.0 : (isCompact ? 17.0 : 22.0);
-        final innerRadius = isUltraCompact ? 10.0 : (isCompact ? 12.0 : 15.0);
-        final cardPadding = isUltraCompact ? 4.5 : (isCompact ? 6.0 : 8.0);
-        final textPadH = isUltraCompact ? 2.0 : (isCompact ? 3.0 : 4.0);
-        final titleSize = isUltraCompact ? 10.5 : (isCompact ? 11.5 : 13.5);
-        final authorSize = isUltraCompact ? 9.5 : (isCompact ? 10.0 : 11.5);
-        final showSecondaryChips = !isCompact;
-        final hideRankBadge = resolvedColumns >= 3 || isCompact;
+        final useDesktopStyle = isDesktopPlatform || cardWidth >= 145;
+        final outerRadius = isUltraCompact
+            ? 14.0
+            : (isCompact ? 17.0 : (useDesktopStyle ? 12.0 : 22.0));
+        final innerRadius = isUltraCompact
+            ? 10.0
+            : (isCompact ? 12.0 : (useDesktopStyle ? 8.5 : 15.0));
+        final cardPadding = isUltraCompact ? 4.5 : (isCompact ? 6.0 : (useDesktopStyle ? 6.0 : 8.0));
+        final textPadH = isUltraCompact ? 2.0 : (isCompact ? 3.0 : (useDesktopStyle ? 3.0 : 4.0));
+        final titleSize = isUltraCompact ? 10.5 : (isCompact ? 11.5 : (useDesktopStyle ? 13.0 : 13.5));
+        final authorSize = isUltraCompact ? 9.5 : (isCompact ? 10.0 : (useDesktopStyle ? 11.5 : 11.5));
+        final showSecondaryChips = !isCompact && (!useDesktopStyle || _hover);
+        final hideRankBadge = isCompact || (!useDesktopStyle && resolvedColumns >= 3);
         final chipInset = isUltraCompact ? 4.0 : (isCompact ? 5.0 : 7.0);
 
-        return LiquidSpringControl(
-          onTap: onTap,
-          child: LiquidSolidCard(
-            borderRadius: outerRadius,
-            padding: EdgeInsets.all(cardPadding),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
+        final cardBody = AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          padding: EdgeInsets.all(cardPadding),
+          decoration: BoxDecoration(
+            color: LiquidTokens.solid(context),
+            borderRadius: BorderRadius.circular(outerRadius),
+            border: Border.all(
+              color: (_hover && useDesktopStyle)
+                  ? LiquidTokens.accent(context).withValues(alpha: 0.48)
+                  : LiquidTokens.separator(context),
+              width: (_hover && useDesktopStyle) ? 1.0 : 0.9,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF132529).withValues(
+                  alpha: isDark
+                      ? (_hover ? 0.42 : 0.28)
+                      : (_hover ? 0.11 : (useDesktopStyle ? 0.045 : 0.06)),
+                ),
+                blurRadius: _hover ? 18 : (useDesktopStyle ? 10 : 16),
+                offset: Offset(0, _hover ? 6 : (useDesktopStyle ? 3 : 5)),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(innerRadius),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      ModernCoverImage(
-                        coverUrl: album.coverUrl,
-                        localPath: localCoverPath,
-                        fallbacks: album.coverFallbacks,
-                        headers: album.coverHeaders,
-                        borderRadius: innerRadius,
+                      AnimatedScale(
+                        scale: (_hover && useDesktopStyle) ? 1.03 : 1.0,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        child: ModernCoverImage(
+                          coverUrl: album.coverUrl,
+                          localPath: widget.localCoverPath,
+                          fallbacks: album.coverFallbacks,
+                          headers: album.coverHeaders,
+                          borderRadius: 0,
+                        ),
                       ),
                       Positioned(
                         left: 0,
@@ -553,44 +891,43 @@ class ModernComicCard extends ConsumerWidget {
                         child: IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
-                              borderRadius: BorderRadius.vertical(bottom: Radius.circular(innerRadius)),
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
                                 colors: [
                                   const Color(0x000F1920),
-                                  const Color(0xFF0F1920).withValues(alpha: isCompact ? 0.35 : 0.62),
+                                  const Color(0xFF0F1920).withValues(alpha: isCompact ? 0.35 : 0.56),
                                 ],
                               ),
                             ),
                           ),
                         ),
                       ),
-                      if (rank != null && !hideRankBadge)
+                      if (widget.rank != null && !hideRankBadge)
                         Positioned(
                           top: chipInset,
                           left: chipInset,
                           child: Container(
                             padding: EdgeInsets.symmetric(
-                              horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 8),
-                              vertical: isCompact ? 2 : 3,
+                              horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 7.5),
+                              vertical: isCompact ? 2 : 2.5,
                             ),
                             decoration: BoxDecoration(
-                              color: rank == 1
+                              color: widget.rank == 1
                                   ? const Color(0xFFB5751C)
-                                  : rank == 2
+                                  : widget.rank == 2
                                       ? const Color(0xFF4C5D57)
-                                      : rank == 3
+                                      : widget.rank == 3
                                           ? const Color(0xFF8C5824)
-                                          : const Color(0xFF0F1920).withValues(alpha: 0.66),
-                              borderRadius: BorderRadius.circular(999),
+                                          : const Color(0xFF0F1920).withValues(alpha: 0.68),
+                              borderRadius: BorderRadius.circular(useDesktopStyle ? 6 : 999),
                               border: Border.all(
-                                color: CupertinoColors.white.withValues(alpha: 0.36),
-                                width: 0.8,
+                                color: CupertinoColors.white.withValues(alpha: 0.34),
+                                width: 0.7,
                               ),
                             ),
                             child: Text(
-                              '#$rank',
+                              '#${widget.rank}',
                               style: TextStyle(
                                 fontSize: isUltraCompact ? 9 : (isCompact ? 9.5 : 10.5),
                                 fontWeight: FontWeight.w700,
@@ -599,23 +936,27 @@ class ModernComicCard extends ConsumerWidget {
                             ),
                           ),
                         ),
-                      if (badge != null && badge!.isNotEmpty)
+                      if (widget.badge != null && widget.badge!.isNotEmpty)
                         Positioned(
                           top: chipInset,
                           right: chipInset,
                           child: ConstrainedBox(
                             constraints: BoxConstraints(maxWidth: isUltraCompact ? 46 : (isCompact ? 64 : 96)),
-                            child: LiquidGlassSurface(
-                              variant: LiquidGlassVariant.clear,
-                              onDarkScene: true,
-                              borderRadius: 999,
-                              blurSigma: 8,
+                            child: Container(
                               padding: EdgeInsets.symmetric(
-                                horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 8),
-                                vertical: isCompact ? 2 : 3,
+                                horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 7.5),
+                                vertical: isCompact ? 2 : 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xCC111D25),
+                                borderRadius: BorderRadius.circular(useDesktopStyle ? 6 : 999),
+                                border: Border.all(
+                                  color: CupertinoColors.white.withValues(alpha: 0.24),
+                                  width: 0.6,
+                                ),
                               ),
                               child: Text(
-                                badge!,
+                                widget.badge!,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -633,27 +974,28 @@ class ModernComicCard extends ConsumerWidget {
                           right: chipInset,
                           child: ConstrainedBox(
                             constraints: BoxConstraints(maxWidth: isUltraCompact ? 50 : (isCompact ? 68 : 82)),
-                            child: LiquidGlassSurface(
-                              variant: LiquidGlassVariant.clear,
-                              onDarkScene: true,
-                              borderRadius: 999,
-                              blurSigma: isCompact ? 8 : 10,
-                              child: Container(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 8),
-                                  vertical: isCompact ? 2 : 3,
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isUltraCompact ? 5 : (isCompact ? 6 : 7.5),
+                                vertical: isCompact ? 2 : 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xB3111D25),
+                                borderRadius: BorderRadius.circular(useDesktopStyle ? 6 : 999),
+                                border: Border.all(
+                                  color: CupertinoColors.white.withValues(alpha: 0.22),
+                                  width: 0.6,
                                 ),
-                                color: LiquidTokens.lightSceneDeep.withValues(alpha: 0.30),
-                                child: Text(
-                                  categoryLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: isUltraCompact ? 8.5 : (isCompact ? 9 : 10),
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.15,
-                                    color: CupertinoColors.white,
-                                  ),
+                              ),
+                              child: Text(
+                                categoryLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: isUltraCompact ? 8.5 : (isCompact ? 9 : 10),
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.15,
+                                  color: CupertinoColors.white,
                                 ),
                               ),
                             ),
@@ -670,12 +1012,12 @@ class ModernComicCard extends ConsumerWidget {
                               children: [
                                 Flexible(
                                   child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF0F1920).withValues(alpha: 0.52),
-                                      borderRadius: BorderRadius.circular(999),
+                                      color: const Color(0xCC0F1920),
+                                      borderRadius: BorderRadius.circular(useDesktopStyle ? 5 : 999),
                                       border: Border.all(
-                                        color: CupertinoColors.white.withValues(alpha: 0.25),
+                                        color: CupertinoColors.white.withValues(alpha: 0.22),
                                         width: 0.6,
                                       ),
                                     ),
@@ -698,37 +1040,55 @@ class ModernComicCard extends ConsumerWidget {
                     ],
                   ),
                 ),
-                SizedBox(height: isUltraCompact ? 4 : (isCompact ? 6 : 8)),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: textPadH),
-                  child: Text(
-                    album.title.isEmpty ? 'JM${album.albumId}' : i18n.td(album.title),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: titleSize,
-                      fontWeight: FontWeight.w600,
-                      height: isCompact ? 1.2 : 1.25,
-                      color: LiquidTokens.ink(context),
-                    ),
+              ),
+              SizedBox(height: isUltraCompact ? 4 : (isCompact ? 6 : 8)),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: textPadH),
+                child: Text(
+                  album.title.isEmpty ? 'JM${album.albumId}' : i18n.td(album.title),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: titleSize,
+                    fontWeight: FontWeight.w600,
+                    height: isCompact ? 1.2 : 1.28,
+                    color: LiquidTokens.ink(context),
                   ),
                 ),
-                SizedBox(height: isCompact ? 2 : 3),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(textPadH, 0, textPadH, isCompact ? 1 : 2),
-                  child: Text(
-                    album.author.isNotEmpty
-                        ? i18n.td(album.author)
-                        : (album.tags.isNotEmpty
-                            ? album.tags.take(2).map((t) => '#${i18n.td(t)}').join(' ')
-                            : (categoryLabel.isNotEmpty ? categoryLabel : i18n.s.featuredComic)),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: authorSize, color: LiquidTokens.muted(context)),
-                  ),
+              ),
+              SizedBox(height: isCompact ? 2 : 3),
+              Padding(
+                padding: EdgeInsets.fromLTRB(textPadH, 0, textPadH, isCompact ? 1 : 2),
+                child: Text(
+                  album.author.isNotEmpty
+                      ? i18n.td(album.author)
+                      : (album.tags.isNotEmpty
+                          ? album.tags.take(2).map((t) => '#${i18n.td(t)}').join(' ')
+                          : (categoryLabel.isNotEmpty ? categoryLabel : i18n.s.featuredComic)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: authorSize, color: LiquidTokens.muted(context)),
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+        );
+
+        return RepaintBoundary(
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: useDesktopStyle
+                ? GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onTap,
+                    child: cardBody,
+                  )
+                : LiquidSpringControl(
+                    onTap: widget.onTap,
+                    child: cardBody,
+                  ),
           ),
         );
       },
@@ -1394,16 +1754,17 @@ class _CommentCardTileState extends ConsumerState<CommentCardTile> {
 }
 
 Future<bool> showAccountLoginSheet(BuildContext context, WidgetRef ref) async {
-  final result = await showCupertinoModalPopup<bool>(
+  final result = await showAdaptiveSheet<bool>(
     context: context,
-    builder: (ctx) => _AccountLoginSheet(ref: ref),
+    maxWidth: 420,
+    useRootNavigator: true,
+    builder: (ctx) => const _AccountLoginSheet(),
   );
   return result == true;
 }
 
 class _AccountLoginSheet extends ConsumerStatefulWidget {
-  final WidgetRef ref;
-  const _AccountLoginSheet({required this.ref});
+  const _AccountLoginSheet();
 
   @override
   ConsumerState<_AccountLoginSheet> createState() => _AccountLoginSheetState();
@@ -1412,6 +1773,7 @@ class _AccountLoginSheet extends ConsumerStatefulWidget {
 class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
+  final _passFocusNode = FocusNode();
   bool _submitting = false;
   bool _obscurePassword = true;
   bool _rememberCredentials = true;
@@ -1425,7 +1787,7 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
   }
 
   Future<void> _loadRememberedCredentials() async {
-    final saved = await widget.ref
+    final saved = await ref
         .read(hybridControllerProvider.notifier)
         .loadRememberedLoginCredentials();
     if (!mounted) return;
@@ -1446,6 +1808,7 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
   void dispose() {
     _userCtrl.dispose();
     _passCtrl.dispose();
+    _passFocusNode.dispose();
     super.dispose();
   }
 
@@ -1461,7 +1824,7 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
       _error = null;
     });
     try {
-      await widget.ref.read(hybridControllerProvider.notifier).login(
+      await ref.read(hybridControllerProvider.notifier).login(
             u,
             p,
             rememberCredentials: _rememberCredentials,
@@ -1480,9 +1843,185 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(appI18nProvider);
-    final mode = widget.ref.read(hybridControllerProvider).activeMode;
+    final mode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
     final modeLabel = mode == ActiveMode.lanServer ? i18n.s.loginChannelLan : i18n.s.loginChannelDirect;
 
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final inner = SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(22, isDialog ? 20 : 14, 22, isDialog ? 22 : 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+            if (!isDialog) ...[
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.separator(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.asset('assets/icon/app_icon.png', width: 38, height: 38),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(i18n.s.loginSheetTitle, style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700)),
+                      Text(
+                        i18n.fmt(i18n.s.loginChannelTpl, {'channel': modeLabel}),
+                        style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (isDialog)
+                  DesktopIconButton(
+                    icon: CupertinoIcons.xmark,
+                    size: 28,
+                    iconSize: 14,
+                    onTap: () => Navigator.of(context).pop(false),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            CupertinoTextField(
+              controller: _userCtrl,
+              autofocus: isDialog,
+              placeholder: i18n.s.usernameOrEmail,
+              textInputAction: TextInputAction.next,
+              style: TextStyle(color: LiquidTokens.ink(context), fontSize: 14),
+              placeholderStyle: TextStyle(
+                color: LiquidTokens.muted(context).withValues(alpha: 0.7),
+                fontSize: 14,
+              ),
+              onChanged: (_) => _userEditedFields = true,
+              onSubmitted: (_) => _passFocusNode.requestFocus(),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: LiquidTokens.solid(context),
+                borderRadius: BorderRadius.circular(isDialog ? 10 : 999),
+                border: Border.all(color: LiquidTokens.separator(context)),
+              ),
+            ),
+            const SizedBox(height: 10),
+            CupertinoTextField(
+              controller: _passCtrl,
+              focusNode: _passFocusNode,
+              placeholder: i18n.s.password,
+              obscureText: _obscurePassword,
+              textInputAction: TextInputAction.done,
+              style: TextStyle(color: LiquidTokens.ink(context), fontSize: 14),
+              placeholderStyle: TextStyle(
+                color: LiquidTokens.muted(context).withValues(alpha: 0.7),
+                fontSize: 14,
+              ),
+              onChanged: (_) => _userEditedFields = true,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              suffix: CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                minimumSize: const Size(32, 32),
+                onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                child: Icon(
+                  _obscurePassword ? CupertinoIcons.eye_slash : CupertinoIcons.eye,
+                  size: 18,
+                  color: LiquidTokens.muted(context),
+                ),
+              ),
+              decoration: BoxDecoration(
+                color: LiquidTokens.solid(context),
+                borderRadius: BorderRadius.circular(isDialog ? 10 : 999),
+                border: Border.all(color: LiquidTokens.separator(context)),
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        i18n.s.rememberCredentials,
+                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        i18n.s.rememberCredentialsHint,
+                        style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                CupertinoSwitch(
+                  activeTrackColor: LiquidTokens.accent(context),
+                  value: _rememberCredentials,
+                  onChanged: _submitting
+                      ? null
+                      : (val) async {
+                          setState(() => _rememberCredentials = val);
+                          await ref
+                              .read(hybridControllerProvider.notifier)
+                              .setRememberLoginCredentials(val);
+                        },
+                ),
+              ],
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: const TextStyle(color: CupertinoColors.systemRed, fontSize: 12.5),
+              ),
+            ],
+            const SizedBox(height: 18),
+            isDialog
+                ? DesktopHoverButton(
+                    label: i18n.s.login,
+                    variant: DesktopButtonVariant.primary,
+                    height: 42,
+                    fontSize: 14.5,
+                    loading: _submitting,
+                    onTap: _submitting ? null : _submit,
+                  )
+                : LiquidSpringControl(
+                    onTap: _submitting ? null : _submit,
+                    child: Container(
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.scene(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      alignment: Alignment.center,
+                      child: _submitting
+                          ? const CupertinoActivityIndicator(color: CupertinoColors.white)
+                          : Text(
+                              i18n.s.login,
+                              style: const TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600, fontSize: 15),
+                            ),
+                    ),
+                  ),
+          ],
+          ),
+        ),
+      ),
+    );
+    if (isDialog) return inner;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       child: ClipRRect(
@@ -1490,143 +2029,7 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
         child: LiquidGlassSurface(
           variant: LiquidGlassVariant.tinted,
           borderRadius: LiquidTokens.radiusSheet,
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.separator(context),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.asset('assets/icon/app_icon.png', width: 40, height: 40),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(i18n.s.loginSheetTitle, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                          Text(
-                            i18n.fmt(i18n.s.loginChannelTpl, {'channel': modeLabel}),
-                            style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                CupertinoTextField(
-                  controller: _userCtrl,
-                  placeholder: i18n.s.usernameOrEmail,
-                  onChanged: (_) => _userEditedFields = true,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                  decoration: BoxDecoration(
-                    color: LiquidTokens.solid(context),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: LiquidTokens.separator(context)),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                CupertinoTextField(
-                  controller: _passCtrl,
-                  placeholder: i18n.s.password,
-                  obscureText: _obscurePassword,
-                  onChanged: (_) => _userEditedFields = true,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                  suffix: CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size(32, 32),
-                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                    child: Icon(
-                      _obscurePassword ? CupertinoIcons.eye_slash : CupertinoIcons.eye,
-                      size: 18,
-                      color: LiquidTokens.muted(context),
-                    ),
-                  ),
-                  decoration: BoxDecoration(
-                    color: LiquidTokens.solid(context),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: LiquidTokens.separator(context)),
-                  ),
-                  onSubmitted: (_) => _submit(),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            i18n.s.rememberCredentials,
-                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            i18n.s.rememberCredentialsHint,
-                            style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    CupertinoSwitch(
-                      activeTrackColor: LiquidTokens.accent(context),
-                      value: _rememberCredentials,
-                      onChanged: _submitting
-                          ? null
-                          : (val) async {
-                              setState(() => _rememberCredentials = val);
-                              await widget.ref
-                                  .read(hybridControllerProvider.notifier)
-                                  .setRememberLoginCredentials(val);
-                            },
-                    ),
-                  ],
-                ),
-                if (_error != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    _error!,
-                    style: const TextStyle(color: CupertinoColors.systemRed, fontSize: 12.5),
-                  ),
-                ],
-                const SizedBox(height: 18),
-                LiquidSpringControl(
-                  onTap: _submitting ? null : _submit,
-                  child: Container(
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.scene(context),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    alignment: Alignment.center,
-                    child: _submitting
-                        ? const CupertinoActivityIndicator(color: CupertinoColors.white)
-                        : Text(
-                            i18n.s.login,
-                            style: const TextStyle(color: CupertinoColors.white, fontWeight: FontWeight.w600, fontSize: 15),
-                          ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          child: inner,
         ),
       ),
     );
@@ -1698,6 +2101,81 @@ class _LiquidPaginationBarState extends ConsumerState<LiquidPaginationBar> {
     final pageText = (maxPage != null && maxPage > 0)
         ? '${widget.page} / $maxPage'
         : i18n.fmt(i18n.s.pageNumberTpl, {'page': widget.page});
+
+    if (isDesktopLayout(context)) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 20, bottom: 8),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            DesktopHoverButton(
+              label: i18n.s.prevPage,
+              icon: CupertinoIcons.chevron_left,
+              variant: DesktopButtonVariant.secondary,
+              height: 34,
+              onTap: canPrev ? () => widget.onPageChange(widget.page - 1) : null,
+            ),
+            const SizedBox(width: 10),
+            Container(
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: LiquidTokens.accentSoft(context),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                pageText,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: LiquidTokens.accentStrong(context),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            DesktopHoverButton(
+              label: i18n.s.nextPage,
+              trailingIcon: CupertinoIcons.chevron_right,
+              variant: DesktopButtonVariant.secondary,
+              height: 34,
+              onTap: canNext ? () => widget.onPageChange(widget.page + 1) : null,
+            ),
+            Container(
+              width: 0.8,
+              height: 20,
+              margin: const EdgeInsets.symmetric(horizontal: 14),
+              color: LiquidTokens.separator(context),
+            ),
+            SizedBox(
+              width: 64,
+              height: 34,
+              child: CupertinoTextField(
+                controller: _jumpCtrl,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.go,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: LiquidTokens.ink(context)),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: LiquidTokens.solid(context),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: LiquidTokens.separator(context)),
+                ),
+                onSubmitted: (_) => _submitJump(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            DesktopHoverButton(
+              label: i18n.s.jump,
+              variant: DesktopButtonVariant.primary,
+              height: 34,
+              onTap: _submitJump,
+            ),
+          ],
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.only(top: 16),
@@ -1801,8 +2279,9 @@ Future<List<String>?> showLocalShelfPickerSheet({
     onShelfIdsChanged?.call(joined.toList());
     if (!context.mounted) return joined.toList();
 
-    await showCupertinoModalPopup<void>(
+    await showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 480,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           Future<void> createAndAdd() async {
@@ -1899,100 +2378,119 @@ Future<List<String>?> showLocalShelfPickerSheet({
             }
           }
 
+          final isDialog = isAdaptiveDialogPresentation(ctx);
+          final sheetBody = SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 18 : 22),
+              child: SizedBox(
+                height: isDialog ? 380 : MediaQuery.of(ctx).size.height * 0.56,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          i18n.s.addToLocalShelf,
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: createAndAdd,
+                              child: Text(i18n.s.newPlus),
+                            ),
+                            if (isDialog) ...[
+                              const SizedBox(width: 8),
+                              DesktopIconButton(
+                                icon: CupertinoIcons.xmark,
+                                size: 28,
+                                iconSize: 14,
+                                onTap: () => Navigator.of(ctx).pop(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: shelves.isEmpty
+                          ? Center(
+                              child: Text(
+                                i18n.s.noShelvesHint,
+                                style: TextStyle(color: LiquidTokens.muted(ctx)),
+                              ),
+                            )
+                          : LiquidSolidCard(
+                              padding: EdgeInsets.zero,
+                              child: ListView.separated(
+                                itemCount: shelves.length,
+                                separatorBuilder: (_, __) => Container(height: 0.7, color: LiquidTokens.separator(ctx)),
+                                itemBuilder: (_, idx) {
+                                  final s = shelves[idx];
+                                  final active = joined.contains(s.shelfId);
+                                  return CupertinoListTile(
+                                    title: Text(s.name),
+                                    subtitle: Text(i18n.fmt(i18n.s.worksCountTpl, {'count': s.itemCount})),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          active ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
+                                          color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.muted(ctx),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        CupertinoButton(
+                                          padding: const EdgeInsets.all(4),
+                                          onPressed: () => manageShelf(s),
+                                          child: Icon(
+                                            CupertinoIcons.ellipsis,
+                                            size: 18,
+                                            color: LiquidTokens.muted(ctx),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () async {
+                                      if (active) {
+                                        await ctrl.removeShelfItem(s.shelfId, albumId);
+                                        joined.remove(s.shelfId);
+                                      } else {
+                                        await ctrl.addShelfItem(
+                                          s.shelfId,
+                                          albumId: albumId,
+                                          title: title,
+                                          author: author,
+                                          coverUrl: coverUrl,
+                                          tags: tags,
+                                        );
+                                        joined.add(s.shelfId);
+                                      }
+                                      onShelfIdsChanged?.call(joined.toList());
+                                      shelves = await ctrl.listShelves();
+                                      if (ctx.mounted) setSheetState(() {});
+                                    },
+                                  );
+                                },
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+          if (isDialog) return sheetBody;
           return ClipRRect(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
             child: LiquidGlassSurface(
               variant: LiquidGlassVariant.tinted,
               borderRadius: LiquidTokens.radiusSheet,
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-              child: SafeArea(
-                top: false,
-                child: SizedBox(
-                  height: MediaQuery.of(ctx).size.height * 0.56,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            i18n.s.addToLocalShelf,
-                            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                          ),
-                          CupertinoButton(
-                            padding: EdgeInsets.zero,
-                            onPressed: createAndAdd,
-                            child: Text(i18n.s.newPlus),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Expanded(
-                        child: shelves.isEmpty
-                            ? Center(
-                                child: Text(
-                                  i18n.s.noShelvesHint,
-                                  style: TextStyle(color: LiquidTokens.muted(ctx)),
-                                ),
-                              )
-                            : LiquidSolidCard(
-                                padding: EdgeInsets.zero,
-                                child: ListView.separated(
-                                  itemCount: shelves.length,
-                                  separatorBuilder: (_, __) => Container(height: 0.7, color: LiquidTokens.separator(ctx)),
-                                  itemBuilder: (_, idx) {
-                                    final s = shelves[idx];
-                                    final active = joined.contains(s.shelfId);
-                                    return CupertinoListTile(
-                                      title: Text(s.name),
-                                      subtitle: Text(i18n.fmt(i18n.s.worksCountTpl, {'count': s.itemCount})),
-                                      trailing: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            active ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                                            color: active ? LiquidTokens.accentStrong(ctx) : LiquidTokens.muted(ctx),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          CupertinoButton(
-                                            padding: const EdgeInsets.all(4),
-                                            onPressed: () => manageShelf(s),
-                                            child: Icon(
-                                              CupertinoIcons.ellipsis,
-                                              size: 18,
-                                              color: LiquidTokens.muted(ctx),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      onTap: () async {
-                                        if (active) {
-                                          await ctrl.removeShelfItem(s.shelfId, albumId);
-                                          joined.remove(s.shelfId);
-                                        } else {
-                                          await ctrl.addShelfItem(
-                                            s.shelfId,
-                                            albumId: albumId,
-                                            title: title,
-                                            author: author,
-                                            coverUrl: coverUrl,
-                                            tags: tags,
-                                          );
-                                          joined.add(s.shelfId);
-                                        }
-                                        onShelfIdsChanged?.call(joined.toList());
-                                        shelves = await ctrl.listShelves();
-                                        if (ctx.mounted) setSheetState(() {});
-                                      },
-                                    );
-                                  },
-                                ),
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              child: sheetBody,
             ),
           );
         },

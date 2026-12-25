@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/data/models/comic_models.dart';
+import 'package:jmlis/data/sources/comic_data_source.dart';
 import 'package:jmlis/presentation/reader/reader_screen.dart';
 
 class _PendingImageProvider extends ImageProvider<_PendingImageProvider> {
@@ -226,6 +227,92 @@ void main() {
       await Future.wait([...futures, extraFuture]);
       expect(peak, 2);
       expect(active, 0);
+    });
+  });
+
+  group('resolveReaderStageLayout', () {
+    test('caps desktop maximized 1920x1036 vertical mode width to fit a page', () {
+      final layout = resolveReaderStageLayout(
+        stageWidth: 1920,
+        stageHeight: 1036,
+        isDesktop: true,
+        mode: MobileReaderMode.vertical,
+        portraitInsetPct: 0,
+        landscapeInsetPct: 0,
+      );
+      expect(layout.contentWidth, closeTo(704.48, 0.5));
+      expect(layout.horizontalInset, closeTo(607.76, 0.5));
+      expect(layout.contentWidth + layout.horizontalInset * 2, closeTo(1920, 0.01));
+    });
+
+    test('caps desktop 1280x676 vertical mode width proportionally to height', () {
+      final layout = resolveReaderStageLayout(
+        stageWidth: 1280,
+        stageHeight: 676,
+        isDesktop: true,
+        mode: MobileReaderMode.vertical,
+        portraitInsetPct: 0,
+        landscapeInsetPct: 0,
+      );
+      expect(layout.contentWidth, closeTo(459.68, 0.5));
+      expect(layout.horizontalInset, closeTo((1280 - 459.68) / 2, 0.5));
+    });
+
+    test('increasing landscapeInsetPct monotonically narrows desktop vertical contentWidth', () {
+      final l0 = resolveReaderStageLayout(
+        stageWidth: 1920,
+        stageHeight: 1036,
+        isDesktop: true,
+        mode: MobileReaderMode.vertical,
+        portraitInsetPct: 0,
+        landscapeInsetPct: 0,
+      );
+      final l10 = resolveReaderStageLayout(
+        stageWidth: 1920,
+        stageHeight: 1036,
+        isDesktop: true,
+        mode: MobileReaderMode.vertical,
+        portraitInsetPct: 0,
+        landscapeInsetPct: 10,
+      );
+      final l20 = resolveReaderStageLayout(
+        stageWidth: 1920,
+        stageHeight: 1036,
+        isDesktop: true,
+        mode: MobileReaderMode.vertical,
+        portraitInsetPct: 0,
+        landscapeInsetPct: 20,
+      );
+      expect(l10.contentWidth, lessThan(l0.contentWidth));
+      expect(l20.contentWidth, lessThan(l10.contentWidth));
+    });
+
+    test('preserves full width on mobile portrait vertical mode', () {
+      final layout = resolveReaderStageLayout(
+        stageWidth: 390,
+        stageHeight: 844,
+        isDesktop: false,
+        mode: MobileReaderMode.vertical,
+        portraitInsetPct: 0,
+        landscapeInsetPct: 0,
+      );
+      expect(layout.contentWidth, 390);
+      expect(layout.horizontalInset, 0);
+    });
+
+    test('keeps full stage width for paged modes when inset is 0', () {
+      for (final mode in [MobileReaderMode.singleLtr, MobileReaderMode.doublePage]) {
+        final layout = resolveReaderStageLayout(
+          stageWidth: 1920,
+          stageHeight: 1036,
+          isDesktop: true,
+          mode: mode,
+          portraitInsetPct: 0,
+          landscapeInsetPct: 0,
+        );
+        expect(layout.contentWidth, 1920);
+        expect(layout.horizontalInset, 0);
+      }
     });
   });
 }

@@ -102,6 +102,7 @@ abstract class ComicDataSource {
   Future<({Uint8List bytes, int scrambleNum})> fetchChapterImageRaw(
     ChapterImageItem item, {
     CancelToken? cancelToken,
+    bool foreground = false,
   });
 
   Future<UserAccountStatus> login(String username, String password);

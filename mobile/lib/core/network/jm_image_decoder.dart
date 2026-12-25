@@ -2,15 +2,19 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:image/image.dart' as img;
 
+import '../platform/platform_capabilities.dart';
+import '../utils/worker_pool.dart';
 import 'jm_crypto.dart';
 
 class _DecodeGate {
   final int maxConcurrent;
   int _active = 0;
-  final Queue<Completer<void>> _waiters = Queue();
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
 
   _DecodeGate(this.maxConcurrent);
 
@@ -19,23 +23,63 @@ class _DecodeGate {
       final c = Completer<void>();
       _waiters.add(c);
       await c.future;
+    } else {
+      _active++;
     }
-    _active++;
     try {
       return await task();
     } finally {
-      _active--;
       if (_waiters.isNotEmpty) {
         _waiters.removeFirst().complete();
+      } else {
+        _active--;
       }
     }
   }
 }
 
+class _StripWorkerArgs {
+  final TransferableTypedData data;
+  final int num;
+  final bool fastBmp;
+
+  const _StripWorkerArgs(this.data, this.num, this.fastBmp);
+}
+
+class _RgbaEncodeArgs {
+  final TransferableTypedData rgba;
+  final int width;
+  final int height;
+  final int quality;
+
+  const _RgbaEncodeArgs(this.rgba, this.width, this.height, this.quality);
+}
+
+TransferableTypedData _decodeStripsWorkerEntry(_StripWorkerArgs args) {
+  final raw = args.data.materialize().asUint8List();
+  final out = JmImageDecoder.decodeStripsSync(raw, args.num, fastBmp: args.fastBmp);
+  return TransferableTypedData.fromList(<Uint8List>[out]);
+}
+
+TransferableTypedData _encodeRgbaJpegWorkerEntry(_RgbaEncodeArgs args) {
+  final rgba = args.rgba.materialize().asUint8List();
+  final image = img.Image.fromBytes(
+    width: args.width,
+    height: args.height,
+    bytes: rgba.buffer,
+    bytesOffset: rgba.offsetInBytes,
+    numChannels: 4,
+    order: img.ChannelOrder.rgba,
+  );
+  final encoded = Uint8List.fromList(img.encodeJpg(image, quality: args.quality));
+  return TransferableTypedData.fromList(<Uint8List>[encoded]);
+}
+
 class JmImageDecoder {
   static const int scramble268850 = 268850;
   static const int scramble421926 = 421926;
-  static final _DecodeGate _isolateGate = _DecodeGate(3);
+  static const int _maxSkiaReadbackPixels = 20 * 1024 * 1024; // ~80MB RGBA ceiling
+  static final _DecodeGate _skiaOfflineGate = _DecodeGate(isDesktopPlatform ? 2 : 1);
 
   static bool isGifUrl(String url) {
     final cleanUrl = url.split('?').first.split('#').first.trim().toLowerCase();
@@ -211,17 +255,165 @@ class JmImageDecoder {
     if (fastBmp) {
       return Uint8List.fromList(img.encodeBmp(dst));
     }
-    return Uint8List.fromList(img.encodeJpg(dst, quality: 92));
+    return Uint8List.fromList(img.encodeJpg(dst, quality: 90));
+  }
+
+  /// Uses native Flutter Skia (C++/NEON) to decode WebP/JPEG and rearrange strips,
+  /// then hands raw RGBA bytes to the persistent [BackgroundWorkerPool] for JPEG encoding.
+  /// Returns `null` when Skia is unavailable or image exceeds safe readback bounds.
+  static Future<Uint8List?> _tryDecodeStripsWithSkia(
+    Uint8List rawBytes,
+    int num,
+  ) async {
+    try {
+      // Only run when Flutter's engine binding is active (skip in headless pure-Dart tests).
+      WidgetsBinding.instance;
+    } catch (_) {
+      return null;
+    }
+
+    final decoded = await _skiaOfflineGate.run<({Uint8List? rgba, int w, int h, bool passthrough})?>(() async {
+      ui.Codec? codec;
+      ui.Image? srcImage;
+      ui.Picture? picture;
+      ui.Image? outImage;
+      try {
+        final buffer = await ui.ImmutableBuffer.fromUint8List(rawBytes);
+        // instantiateImageCodecFromBuffer takes ownership of buffer and disposes it internally.
+        codec = await ui.instantiateImageCodecFromBuffer(buffer);
+
+        if (codec.frameCount > 1) {
+          return (rgba: null, w: 0, h: 0, passthrough: true);
+        }
+
+        final frame = await codec.getNextFrame();
+        srcImage = frame.image;
+        final w = srcImage.width;
+        final h = srcImage.height;
+        if (w <= 0 || h < num) {
+          return (rgba: null, w: 0, h: 0, passthrough: true);
+        }
+        // Guard against extreme mega-strips causing large RGBA readback spikes on mobile.
+        if (w * h > _maxSkiaReadbackPixels || w > 8192 || h > 8192) {
+          return null;
+        }
+
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(
+          recorder,
+          ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+        );
+        final paint = ui.Paint()
+          ..isAntiAlias = false
+          ..filterQuality = ui.FilterQuality.none;
+
+        final over = h % num;
+        final baseMove = h ~/ num;
+        final srcW = w.toDouble();
+
+        for (var i = 0; i < num; i++) {
+          final ySrc = h - (baseMove * (i + 1)) - over;
+          final yDst = baseMove * i + (i == 0 ? 0 : over);
+          final sliceH = i == 0 ? baseMove + over : baseMove;
+          canvas.drawImageRect(
+            srcImage,
+            ui.Rect.fromLTWH(0, ySrc.toDouble(), srcW, sliceH.toDouble()),
+            ui.Rect.fromLTWH(0, yDst.toDouble(), srcW, sliceH.toDouble()),
+            paint,
+          );
+        }
+
+        picture = recorder.endRecording();
+        outImage = await picture.toImage(w, h);
+        // Release source image and picture immediately before RGBA readback.
+        picture.dispose();
+        picture = null;
+        srcImage.dispose();
+        srcImage = null;
+
+        final byteData = await outImage.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (byteData == null) return null;
+        final rgba = byteData.buffer.asUint8List(
+          byteData.offsetInBytes,
+          byteData.lengthInBytes,
+        );
+        return (rgba: rgba, w: w, h: h, passthrough: false);
+      } catch (_) {
+        return null;
+      } finally {
+        outImage?.dispose();
+        picture?.dispose();
+        srcImage?.dispose();
+        codec?.dispose();
+      }
+    });
+
+    if (decoded == null) return null;
+    if (decoded.passthrough) return rawBytes;
+    final rgba = decoded.rgba;
+    if (rgba == null || rgba.isEmpty) return null;
+
+    final outTransfer = await BackgroundWorkerPool.instance.run<_RgbaEncodeArgs, TransferableTypedData>(
+      _encodeRgbaJpegWorkerEntry,
+      _RgbaEncodeArgs(
+        TransferableTypedData.fromList(<Uint8List>[rgba]),
+        decoded.w,
+        decoded.h,
+        90,
+      ),
+    );
+    return outTransfer.materialize().asUint8List();
+  }
+
+  static bool isWebPOrAvifBytes(Uint8List bytes) {
+    if (bytes.length < 12) return false;
+    // WebP: RIFF....WEBP
+    if (bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return true;
+    }
+    // AVIF/HEIF: ....ftyp
+    if (bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      return true;
+    }
+    return false;
   }
 
   static Future<Uint8List> decodeStrips(
     Uint8List rawBytes,
     int num, {
     bool fastBmp = false,
-  }) {
-    if (num <= 0 || isGifBytes(rawBytes)) return Future.value(rawBytes);
-    return _isolateGate.run(
-      () => Isolate.run(() => decodeStripsSync(rawBytes, num, fastBmp: fastBmp)),
+  }) async {
+    if (num <= 0 || isGifBytes(rawBytes)) return rawBytes;
+
+    // Native Skia decode avoids slow pure-Dart WebP/AVIF decoding; for JPEG/PNG,
+    // pure-Dart decode inside the persistent WorkerPool avoids RGBA readback overhead.
+    if (!fastBmp && isWebPOrAvifBytes(rawBytes)) {
+      try {
+        final skiaResult = await _tryDecodeStripsWithSkia(rawBytes, num);
+        if (skiaResult != null) return skiaResult;
+      } catch (_) {
+        // Fallback to pure-Dart worker pool below.
+      }
+    }
+
+    final outTransfer = await BackgroundWorkerPool.instance.run<_StripWorkerArgs, TransferableTypedData>(
+      _decodeStripsWorkerEntry,
+      _StripWorkerArgs(
+        TransferableTypedData.fromList(<Uint8List>[rawBytes]),
+        num,
+        fastBmp,
+      ),
     );
+    return outTransfer.materialize().asUint8List();
   }
 }

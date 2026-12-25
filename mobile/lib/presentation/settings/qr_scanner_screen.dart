@@ -8,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/i18n/app_i18n.dart';
 import '../../core/network/pairing_uri.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/liquid_glass.dart';
 
@@ -20,7 +21,7 @@ class QrScannerScreen extends ConsumerStatefulWidget {
 }
 
 class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
-  late final MobileScannerController _controller;
+  MobileScannerController? _controller;
   bool _handled = false;
   bool _pickingImage = false;
   String? _statusMessage;
@@ -29,6 +30,7 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
   @override
   void initState() {
     super.initState();
+    if (!supportsCameraQrScan) return;
     _controller = MobileScannerController(
       detectionSpeed: DetectionSpeed.normal,
       detectionTimeoutMs: 400,
@@ -38,7 +40,10 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
 
   @override
   void dispose() {
-    unawaited(_controller.dispose());
+    final ctrl = _controller;
+    if (ctrl != null) {
+      unawaited(ctrl.dispose());
+    }
     super.dispose();
   }
 
@@ -60,7 +65,7 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
     _handled = true;
     unawaited(HapticFeedback.mediumImpact());
     try {
-      await _controller.stop();
+      await _controller?.stop();
     } catch (_) {}
     if (mounted) {
       Navigator.of(context).pop(config);
@@ -101,7 +106,9 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
       final path = picked.files.single.path;
       if (path == null || path.isEmpty) return;
 
-      final capture = await _controller.analyzeImage(
+      final ctrl = _controller;
+      if (ctrl == null) return;
+      final capture = await ctrl.analyzeImage(
         path,
         formats: const [BarcodeFormat.qrCode],
       );
@@ -192,13 +199,59 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final controller = _controller;
+    if (!supportsCameraQrScan || controller == null) {
+      final i18n = ref.watch(appI18nProvider);
+      return CupertinoPageScaffold(
+        backgroundColor: LiquidTokens.canvas(context),
+        navigationBar: CupertinoNavigationBar(
+          middle: Text(i18n.s.qrTitle),
+          leading: CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Icon(CupertinoIcons.chevron_back),
+          ),
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  CupertinoIcons.qrcode_viewfinder,
+                  size: 48,
+                  color: LiquidTokens.muted(context),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  i18n.s.qrUnsupportedTitle,
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  i18n.s.qrUnsupportedMsg,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13.5, color: LiquidTokens.muted(context)),
+                ),
+                const SizedBox(height: 18),
+                CupertinoButton.filled(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(i18n.s.ok),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return CupertinoPageScaffold(
       backgroundColor: CupertinoColors.black,
       child: Stack(
         fit: StackFit.expand,
         children: [
           MobileScanner(
-            controller: _controller,
+            controller: controller,
             onDetect: _onDetect,
             errorBuilder: _buildScannerError,
             placeholderBuilder: (_) => const ColoredBox(
@@ -243,7 +296,7 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
                         ),
                       ),
                       ValueListenableBuilder<MobileScannerState>(
-                        valueListenable: _controller,
+                        valueListenable: controller,
                         builder: (context, scannerState, _) {
                           final available = scannerState.isInitialized &&
                               scannerState.isRunning &&
@@ -253,7 +306,7 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
                           }
                           final torchOn = scannerState.torchState == TorchState.on;
                           return LiquidSpringControl(
-                            onTap: () => _controller.toggleTorch(),
+                            onTap: () => controller.toggleTorch(),
                             child: LiquidGlassSurface(
                               onDarkScene: true,
                               borderRadius: 999,

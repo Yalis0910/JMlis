@@ -49,7 +49,7 @@ def build_proxy_uri(proxy_url: str, username: str = "", password: str = "") -> s
         netloc = host_part
     return urlunsplit((scheme, netloc, "", "", ""))
 
-APP_VERSION = "2.8.7"
+APP_VERSION = "3.0.0"
 SERVER_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = SERVER_ROOT.parent
 

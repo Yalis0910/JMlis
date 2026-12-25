@@ -6,11 +6,13 @@ import 'package:jmlis/data/repositories/hybrid_controller.dart';
 import 'package:jmlis/presentation/widgets/comic_widgets.dart';
 
 void main() {
-  test('HybridSettings.sanitizeGridColumns accepts 0, 2, 3, 4 and falls back to 0', () {
+  test('HybridSettings.sanitizeGridColumns accepts 0, 2..6 and falls back to 0', () {
     expect(HybridSettings.sanitizeGridColumns(0), 0);
     expect(HybridSettings.sanitizeGridColumns(2), 2);
     expect(HybridSettings.sanitizeGridColumns(3), 3);
     expect(HybridSettings.sanitizeGridColumns(4), 4);
+    expect(HybridSettings.sanitizeGridColumns(5), 5);
+    expect(HybridSettings.sanitizeGridColumns(6), 6);
     expect(HybridSettings.sanitizeGridColumns(1), 0);
     expect(HybridSettings.sanitizeGridColumns(-3), 0);
     expect(HybridSettings.sanitizeGridColumns(9), 0);
@@ -18,30 +20,41 @@ void main() {
     const base = HybridSettings();
     expect(base.gridColumns, 0);
     expect(base.copyWith(gridColumns: 3).gridColumns, 3);
+    expect(base.copyWith(gridColumns: 5).gridColumns, 5);
     expect(base.copyWith(gridColumns: 99).gridColumns, 0);
   });
 
   test('resolveComicGridColumnsForWidth respects auto breakpoints and explicit overrides', () {
     expect(resolveComicGridColumnsForWidth(375, 0), 2);
     expect(resolveComicGridColumnsForWidth(720, 0), 3);
+    expect(resolveComicGridColumnsForWidth(1080, 0), 4);
+    expect(resolveComicGridColumnsForWidth(1400, 0), 5);
+    expect(resolveComicGridColumnsForWidth(1720, 0), 6);
     expect(resolveComicGridColumnsForWidth(375, 3), 3);
     expect(resolveComicGridColumnsForWidth(375, 4), 4);
     expect(resolveComicGridColumnsForWidth(720, 2), 2);
     expect(resolveComicGridColumnsForWidth(720, 4), 4);
+    expect(resolveComicGridColumnsForWidth(1200, 5), 5);
+    expect(resolveComicGridColumnsForWidth(1200, 6), 6);
   });
 
   test('resolveComicGridMetrics scales spacing and aspect ratio with column count', () {
     final m2 = resolveComicGridMetrics(2);
     final m3 = resolveComicGridMetrics(3);
     final m4 = resolveComicGridMetrics(4);
+    final m5 = resolveComicGridMetrics(5);
+    final m6 = resolveComicGridMetrics(6);
 
     expect(m2.crossAxisCount, 2);
     expect(m3.crossAxisCount, 3);
     expect(m4.crossAxisCount, 4);
+    expect(m5.crossAxisCount, 5);
+    expect(m6.crossAxisCount, 6);
     expect(m4.crossAxisSpacing < m3.crossAxisSpacing, isTrue);
     expect(m3.crossAxisSpacing < m2.crossAxisSpacing, isTrue);
     expect(m4.childAspectRatio < m3.childAspectRatio, isTrue);
     expect(m3.childAspectRatio < m2.childAspectRatio, isTrue);
+    expect(m6.childAspectRatio < m5.childAspectRatio, isTrue);
   });
 
   testWidgets('ModernComicCard renders without overflow on 360px screen at 2, 3, and 4 columns', (tester) async {

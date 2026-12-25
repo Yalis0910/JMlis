@@ -4,14 +4,13 @@
 /server/dist/
 /server/*.egg-info/
 /config/
-/web/node_modules/
-/web/dist/
-/web/tsconfig.app.tsbuildinfo
-/web/tsconfig.node.tsbuildinfo
 /mobile/.dart_tool/
 /mobile/build/
 /mobile/android/
 /mobile/ios/
+/mobile/windows/
+/mobile/.metadata
+/mobile/*.iml
 /mobile/.flutter-plugins
 /mobile/.flutter-plugins-dependencies
 
