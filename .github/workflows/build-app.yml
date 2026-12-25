@@ -353,6 +353,84 @@ jobs:
       - name: Run Flutter unit tests
         working-directory: mobile
         run: flutter test
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('mobile/pubspec.yaml', '.github/workflows/build-app.yml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Configure Gradle Maven Central mirror (avoid 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          final String mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          final String fallbackCentralUrl = 'https://repo.maven.apache.org/maven2/'
+
+          def rewriteCentral = { repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url.toString()
+                  if (repo.name != 'MavenCentralFallback' &&
+                      (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org'))) {
+                      repo.url = mirrorUrl
+                  }
+              }
+          }
+
+          def ensureMirrorFirst = { repos ->
+              if (repos.findByName('GoogleMavenCentralMirror') == null) {
+                  def created = repos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = mirrorUrl
+                  }
+                  repos.remove(created)
+                  repos.add(0, created)
+              }
+              if (repos.findByName('MavenCentralFallback') == null) {
+                  repos.maven {
+                      name = 'MavenCentralFallback'
+                      url = fallbackCentralUrl
+                  }
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              if (pmRepos.isEmpty()) {
+                  pmRepos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = mirrorUrl
+                  }
+                  pmRepos.gradlePluginPortal()
+                  pmRepos.google()
+                  pmRepos.maven {
+                      name = 'MavenCentralFallback'
+                      url = fallbackCentralUrl
+                  }
+              } else {
+                  rewriteCentral(pmRepos)
+                  ensureMirrorFirst(pmRepos)
+              }
+              def drmRepos = settings.dependencyResolutionManagement.repositories
+              rewriteCentral(drmRepos)
+              if (!drmRepos.isEmpty()) {
+                  ensureMirrorFirst(drmRepos)
+              }
+          }
+
+          gradle.allprojects { proj ->
+              rewriteCentral(proj.buildscript.repositories)
+              if (!proj.buildscript.repositories.isEmpty()) {
+                  ensureMirrorFirst(proj.buildscript.repositories)
+              }
+              // Only rewrite existing URLs in project.repositories to respect FAIL_ON_PROJECT_REPOS
+              rewriteCentral(proj.repositories)
+          }
+          EOF
       - name: Build Android Release APKs (Split by ABI + Universal)
         working-directory: mobile
         run: |
@@ -362,7 +440,26 @@ jobs:
           SYM_DIR="build/app/outputs/symbols"
           mkdir -p "$OUT_DIR" "$SYM_DIR"
 
-          flutter build apk --release --split-per-abi \
+          retry_cmd() {
+            local max_attempts=3
+            local delay=15
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "Command failed after $max_attempts attempts: $*"
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in ${delay}s..."
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          retry_cmd flutter build apk --release --split-per-abi \
             --obfuscate --split-debug-info="$SYM_DIR" \
             --build-name="$VER" \
             --build-number="$BUILD_NUM" \
@@ -376,7 +473,7 @@ jobs:
             fi
           done
 
-          flutter build apk --release \
+          retry_cmd flutter build apk --release \
             --obfuscate --split-debug-info="$SYM_DIR" \
             --build-name="$VER" \
             --build-number="$BUILD_NUM" \
