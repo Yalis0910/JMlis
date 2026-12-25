@@ -593,8 +593,9 @@ void main() {
   });
 
   testWidgets('SettingsScreen Appearance tab renders desktop storage card cleanly', (tester) async {
+    final sampleDir = isWindowsPlatform ? r'D:\JMlis\offline' : '/tmp/jmlis/offline';
     SharedPreferences.setMockInitialValues({
-      'hybrid_offline_download_dir': r'D:\JMlis\offline',
+      'hybrid_offline_download_dir': sampleDir,
     });
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -617,7 +618,7 @@ void main() {
     if (isDesktopPlatform) {
       expect(find.text('下载与存储'), findsOneWidget);
       expect(find.text('漫画离线下载目录'), findsOneWidget);
-      expect(find.text(r'D:\JMlis\offline'), findsOneWidget);
+      expect(find.text(sampleDir), findsOneWidget);
       expect(find.text('自定义'), findsOneWidget);
       expect(find.text('更改目录'), findsOneWidget);
       expect(find.text('打开目录'), findsOneWidget);
