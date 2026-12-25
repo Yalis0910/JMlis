@@ -1,4 +1,5 @@
 import functools
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, TypeVar
 
@@ -8,7 +9,8 @@ T = TypeVar("T")
 
 # 隔离同步的网络请求（curl-cffi）和图像处理（Pillow），防止阻塞 FastAPI asyncio 事件循环
 _io_limiter = anyio.CapacityLimiter(24)
-_cpu_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="jm-img-cpu")
+_cpu_workers = min(8, max(4, os.cpu_count() or 4))
+_cpu_executor = ThreadPoolExecutor(max_workers=_cpu_workers, thread_name_prefix="jm-img-cpu")
 
 
 async def run_blocking(fn: Callable[..., T], *args, **kwargs) -> T:

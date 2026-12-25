@@ -29,6 +29,7 @@ class FlutterSecureCredentialStore implements SecureCredentialStore {
       encryptedSharedPreferences: true,
       resetOnError: true,
     ),
+    wOptions: WindowsOptions(),
   );
 
   const FlutterSecureCredentialStore();

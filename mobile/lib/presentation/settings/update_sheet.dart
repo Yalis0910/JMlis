@@ -5,9 +5,12 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/desktop/desktop_window_service.dart';
 import '../../core/i18n/app_i18n.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../theme/liquid_glass_theme.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 
 Future<void> showAppUpdateSheet(
@@ -15,8 +18,9 @@ Future<void> showAppUpdateSheet(
   required AppReleaseInfo release,
   Future<void> Function(String tagName)? onIgnoreVersion,
 }) async {
-  await showCupertinoModalPopup<void>(
+  await showAdaptiveSheet<void>(
     context: context,
+    maxWidth: 520,
     builder: (ctx) => _AppUpdateSheet(
       release: release,
       onIgnoreVersion: onIgnoreVersion,
@@ -51,7 +55,7 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
   @override
   void initState() {
     super.initState();
-    _total = widget.release.apkSizeBytes;
+    _total = widget.release.activeAssetSizeBytes;
     _checkCachedApk();
   }
 
@@ -78,8 +82,8 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
       if (mounted && partialBytes > 0) {
         setState(() {
           _received = partialBytes;
-          if (widget.release.apkSizeBytes > 0) {
-            _total = widget.release.apkSizeBytes;
+          if (widget.release.activeAssetSizeBytes > 0) {
+            _total = widget.release.activeAssetSizeBytes;
           }
           _statusNote = i18n.fmt(i18n.s.updatePartialKeptTpl, {'bytes': formatBytes(partialBytes)});
         });
@@ -108,8 +112,8 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
       _retrying = false;
       _cancelToken = token;
       _received = initialReceived;
-      if (widget.release.apkSizeBytes > 0) {
-        _total = widget.release.apkSizeBytes;
+      if (widget.release.activeAssetSizeBytes > 0) {
+        _total = widget.release.activeAssetSizeBytes;
       }
       _error = null;
       _statusNote = initialReceived > 0
@@ -181,7 +185,11 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
       _error = null;
     });
     try {
-      final res = await AppUpdater.instance.installApk(file.path);
+      final res = await AppUpdater.instance.installOrRevealUpdate(
+        file.path,
+        onBeforeWindowsInstallerExit: () =>
+            DesktopWindowService.instance.quitApp(),
+      );
       if (!mounted) return;
       setState(() {
         _installing = false;
@@ -207,8 +215,8 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
   }
 
   Future<void> _openInBrowser() async {
-    final target = widget.release.hasApkAsset
-        ? widget.release.apkDownloadUrl
+    final target = widget.release.hasDownloadableAsset
+        ? widget.release.activeDownloadUrl
         : widget.release.htmlUrl;
     final ok = await AppUpdater.instance.openInBrowser(target);
     if (!ok && mounted) {
@@ -237,27 +245,23 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
         : 0.0;
     final pct = (progress * 100).round();
     final dateText = _formatDate(release.publishedAt);
-    final sizeText = formatBytes(release.apkSizeBytes);
+    final sizeText = formatBytes(release.activeAssetSizeBytes);
     final metaParts = [
-      if (release.apkSizeBytes > 0) sizeText,
+      if (release.activeAssetSizeBytes > 0) sizeText,
       if (dateText.isNotEmpty) i18n.fmt(i18n.s.updatePublishedAtTpl, {'date': dateText}),
     ];
     final hasCached = _downloadedApk != null;
 
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(
-        top: Radius.circular(LiquidTokens.radiusSheet),
-      ),
-      child: LiquidGlassSurface(
-        variant: LiquidGlassVariant.tinted,
-        borderRadius: LiquidTokens.radiusSheet,
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final inner = SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 14, 20, isDialog ? 20 : 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isDialog) ...[
               Center(
                 child: Container(
                   width: 40,
@@ -269,7 +273,8 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
                 ),
               ),
               const SizedBox(height: 14),
-              Row(
+            ],
+            Row(
                 children: [
                   Expanded(
                     child: Column(
@@ -430,7 +435,7 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
                     ),
                   ),
                 )
-              else if (release.hasApkAsset)
+              else if (release.hasDownloadableAsset)
                 LiquidSpringControl(
                   onTap: _installing ? null : _startDownloadAndInstall,
                   child: Container(
@@ -444,12 +449,16 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
                       _installing
                           ? i18n.s.updateOpeningInstaller
                           : (hasCached
-                              ? i18n.s.updateInstallNow
+                              ? (isDesktopPlatform && !release.activeAssetName.toLowerCase().endsWith('.exe')
+                                  ? i18n.s.desktopOpenFolder
+                                  : i18n.s.updateInstallNow)
                               : (_received > 0
                                   ? (_total > 0
                                       ? i18n.fmt(i18n.s.updateResumePctTpl, {'pct': pct})
                                       : i18n.s.updateResume)
-                                  : i18n.s.updateDownloadAndInstall)),
+                                  : (isDesktopPlatform && !release.activeAssetName.toLowerCase().endsWith('.exe')
+                                      ? i18n.s.desktopDownloadUpdate
+                                      : i18n.s.updateDownloadAndInstall))),
                       style: const TextStyle(
                         color: CupertinoColors.white,
                         fontWeight: FontWeight.w600,
@@ -538,6 +547,16 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
             ],
           ),
         ),
+      );
+    if (isDialog) return inner;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(LiquidTokens.radiusSheet),
+      ),
+      child: LiquidGlassSurface(
+        variant: LiquidGlassVariant.tinted,
+        borderRadius: LiquidTokens.radiusSheet,
+        child: inner,
       ),
     );
   }

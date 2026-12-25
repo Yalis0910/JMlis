@@ -5,7 +5,9 @@ import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../theme/liquid_glass_theme.dart';
+import 'desktop_ui.dart';
 
 enum LiquidGlassVariant { clear, tinted }
 
@@ -39,6 +41,25 @@ class LiquidGlassSurface extends StatelessWidget {
         : LiquidTokens.clearGlassFill(context, onDarkScene: onDarkScene);
 
     final effectiveBorderRadius = BorderRadius.circular(borderRadius);
+    final innerSurface = CustomPaint(
+      foregroundPainter: _LiquidRimPainter(
+        radius: borderRadius,
+        isDark: isDark,
+        variant: variant,
+        glintShiftX: glintShiftX,
+      ),
+      child: Container(
+        padding: padding,
+        color: isDesktopPlatform
+            ? (onDarkScene
+                ? const Color(0x880F1920)
+                : (variant == LiquidGlassVariant.tinted
+                    ? (isDark ? const Color(0xF0111D25) : const Color(0xF2F2F5F2))
+                    : (isDark ? const Color(0xE016242A) : const Color(0xE8F7F9F7))))
+            : fillColor,
+        child: child,
+      ),
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -53,22 +74,12 @@ class LiquidGlassSurface extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: effectiveBorderRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-          child: CustomPaint(
-            foregroundPainter: _LiquidRimPainter(
-              radius: borderRadius,
-              isDark: isDark,
-              variant: variant,
-              glintShiftX: glintShiftX,
-            ),
-            child: Container(
-              padding: padding,
-              color: fillColor,
-              child: child,
-            ),
-          ),
-        ),
+        child: isDesktopPlatform
+            ? innerSurface
+            : BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+                child: innerSurface,
+              ),
       ),
     );
   }
@@ -253,35 +264,36 @@ class _LiquidSpringControlState extends State<LiquidSpringControl>
   }
 }
 
-/// Level 3 Solid Content Card (warm paper #FCFCFA / dark #162328, 24px radius).
+/// Level 3 Solid Content Card (warm paper #FCFCFA / desktop pure white / dark slate).
 class LiquidSolidCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry? padding;
-  final double borderRadius;
+  final double? borderRadius;
   final Color? color;
 
   const LiquidSolidCard({
     super.key,
     required this.child,
     this.padding,
-    this.borderRadius = LiquidTokens.radiusCard,
+    this.borderRadius,
     this.color,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDark = LiquidTokens.isDark(context);
+    final effectiveRadius = borderRadius ?? LiquidTokens.cardRadius(context);
     return Container(
       padding: padding,
       decoration: BoxDecoration(
         color: color ?? LiquidTokens.solid(context),
-        borderRadius: BorderRadius.circular(borderRadius),
-        border: Border.all(color: LiquidTokens.separator(context)),
+        borderRadius: BorderRadius.circular(effectiveRadius),
+        border: Border.all(color: LiquidTokens.separator(context), width: isDesktopPlatform ? 0.9 : 1.0),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF132529).withValues(alpha: isDark ? 0.36 : 0.06),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
+            color: const Color(0xFF132529).withValues(alpha: isDark ? 0.30 : (isDesktopPlatform ? 0.045 : 0.06)),
+            blurRadius: isDesktopPlatform ? 12 : 18,
+            offset: Offset(0, isDesktopPlatform ? 3 : 6),
           ),
         ],
       ),
@@ -309,17 +321,20 @@ class LiquidSegmentedPill<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = LiquidTokens.isDark(context) || onDarkScene;
     final selectedIdx = items.indexWhere((e) => e.value == value).clamp(0, items.length - 1);
+    final segHeight = isDesktopPlatform && !onDarkScene ? 36.0 : 44.0;
+    final segRadius = isDesktopPlatform && !onDarkScene ? 10.0 : LiquidTokens.radiusPill;
+    final thumbRadius = isDesktopPlatform && !onDarkScene ? 7.0 : LiquidTokens.radiusPill;
 
     return Container(
-      height: 44,
-      padding: const EdgeInsets.all(4),
+      height: segHeight,
+      padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: onDarkScene
             ? CupertinoColors.white.withValues(alpha: 0.14)
             : (isDark
                 ? const Color(0xFF1D2D33).withValues(alpha: 0.85)
                 : const Color(0xFF202929).withValues(alpha: 0.06)),
-        borderRadius: BorderRadius.circular(LiquidTokens.radiusPill),
+        borderRadius: BorderRadius.circular(segRadius),
         border: Border.all(
           color: onDarkScene
               ? CupertinoColors.white.withValues(alpha: 0.20)
@@ -332,8 +347,8 @@ class LiquidSegmentedPill<T> extends StatelessWidget {
           return Stack(
             children: [
               AnimatedPositioned(
-                duration: LiquidTokens.releaseDuration,
-                curve: const Cubic(0.26, 1.35, 0.52, 1.0),
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
                 left: selectedIdx * itemWidth,
                 top: 0,
                 bottom: 0,
@@ -344,12 +359,12 @@ class LiquidSegmentedPill<T> extends StatelessWidget {
                       color: onDarkScene
                           ? CupertinoColors.white.withValues(alpha: 0.24)
                           : (isDark ? const Color(0xFF25414A) : CupertinoColors.white),
-                      borderRadius: BorderRadius.circular(LiquidTokens.radiusPill),
+                      borderRadius: BorderRadius.circular(thumbRadius),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF132529).withValues(alpha: isDark ? 0.28 : 0.09),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
+                          color: const Color(0xFF132529).withValues(alpha: isDark ? 0.26 : 0.08),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
                         ),
                       ],
                     ),
@@ -360,24 +375,27 @@ class LiquidSegmentedPill<T> extends StatelessWidget {
                 children: [
                   for (final item in items)
                     Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => onChanged(item.value),
-                        child: Center(
-                          child: Text(
-                            item.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: item.value == value ? FontWeight.w600 : FontWeight.w500,
-                              color: onDarkScene
-                                  ? (item.value == value
-                                      ? CupertinoColors.white
-                                      : CupertinoColors.white.withValues(alpha: 0.72))
-                                  : (item.value == value
-                                      ? LiquidTokens.ink(ctx)
-                                      : LiquidTokens.muted(ctx)),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onChanged(item.value),
+                          child: Center(
+                            child: Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: isDesktopPlatform && !onDarkScene ? 12.5 : 13,
+                                fontWeight: item.value == value ? FontWeight.w600 : FontWeight.w500,
+                                color: onDarkScene
+                                    ? (item.value == value
+                                        ? CupertinoColors.white
+                                        : CupertinoColors.white.withValues(alpha: 0.72))
+                                    : (item.value == value
+                                        ? LiquidTokens.ink(ctx)
+                                        : LiquidTokens.muted(ctx)),
+                              ),
                             ),
                           ),
                         ),
@@ -520,46 +538,49 @@ class _LiquidEditorialTabBarState<T> extends State<LiquidEditorialTabBar<T>> {
                 children: [
                   for (int i = 0; i < widget.items.length; i++) ...[
                     if (i > 0) const SizedBox(width: 20),
-                    GestureDetector(
-                      key: _itemKeys[i],
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => widget.onChanged(widget.items[i].value),
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 4, bottom: 10, left: 2, right: 2),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              widget.items[i].label,
-                              style: TextStyle(
-                                fontSize: 15,
-                                height: 1.2,
-                                fontWeight: widget.items[i].value == widget.value
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                                color: widget.items[i].value == widget.value
-                                    ? LiquidTokens.ink(context)
-                                    : LiquidTokens.muted(context),
-                              ),
-                            ),
-                            if (widget.dotValues.contains(widget.items[i].value)) ...[
-                              const SizedBox(width: 5),
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: LiquidTokens.dangerDark,
-                                  shape: BoxShape.circle,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: LiquidTokens.dangerDark.withValues(alpha: 0.65),
-                                      blurRadius: 6,
-                                    ),
-                                  ],
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        key: _itemKeys[i],
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => widget.onChanged(widget.items[i].value),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 10, left: 2, right: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                widget.items[i].label,
+                                style: TextStyle(
+                                  fontSize: isDesktopPlatform ? 14 : 15,
+                                  height: 1.2,
+                                  fontWeight: widget.items[i].value == widget.value
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: widget.items[i].value == widget.value
+                                      ? LiquidTokens.ink(context)
+                                      : LiquidTokens.muted(context),
                                 ),
                               ),
+                              if (widget.dotValues.contains(widget.items[i].value)) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: LiquidTokens.dangerDark,
+                                    shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: LiquidTokens.dangerDark.withValues(alpha: 0.65),
+                                        blurRadius: 6,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -758,27 +779,30 @@ class _LiquidSlidingRailState<T> extends State<LiquidSlidingRail<T>> {
               children: [
                 for (int i = 0; i < widget.items.length; i++) ...[
                   if (i > 0) const SizedBox(width: 2),
-                  GestureDetector(
-                    key: _itemKeys[i],
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => widget.onChanged(widget.items[i].value),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      child: Text(
-                        widget.items[i].label,
-                        textHeightBehavior: const TextHeightBehavior(
-                          applyHeightToFirstAscent: false,
-                          applyHeightToLastDescent: false,
-                        ),
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.15,
-                          fontWeight: widget.items[i].value == widget.value
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: widget.items[i].value == widget.value
-                              ? LiquidTokens.ink(context)
-                              : LiquidTokens.muted(context),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: _itemKeys[i],
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onChanged(widget.items[i].value),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        child: Text(
+                          widget.items[i].label,
+                          textHeightBehavior: const TextHeightBehavior(
+                            applyHeightToFirstAscent: false,
+                            applyHeightToLastDescent: false,
+                          ),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.15,
+                            fontWeight: widget.items[i].value == widget.value
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: widget.items[i].value == widget.value
+                                ? LiquidTokens.ink(context)
+                                : LiquidTokens.muted(context),
+                          ),
                         ),
                       ),
                     ),
@@ -816,45 +840,48 @@ class LiquidSoftTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = LiquidTokens.isDark(context);
-    return GestureDetector(
-      onLongPress: onLongPress,
-      child: LiquidSpringControl(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 10 : 12,
-            vertical: compact ? 5 : 6,
-          ),
-          decoration: BoxDecoration(
-            color: active
-                ? LiquidTokens.accentSoft(context)
-                : (pill ? LiquidTokens.solid(context) : const Color(0x00000000)),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: active
-                  ? (isDark ? LiquidTokens.darkIce : LiquidTokens.lightScene).withValues(alpha: 0.22)
-                  : (pill ? LiquidTokens.separator(context) : const Color(0x00000000)),
-              width: 0.8,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onLongPress: onLongPress,
+        child: LiquidSpringControl(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 12,
+              vertical: compact ? 5 : 6,
             ),
-          ),
-          child: Center(
-            widthFactor: 1,
-            heightFactor: 1,
-            child: Text(
-              label,
-              textHeightBehavior: const TextHeightBehavior(
-                applyHeightToFirstAscent: false,
-                applyHeightToLastDescent: false,
-              ),
-              style: TextStyle(
-                fontSize: compact ? 12 : 12.5,
-                height: 1.15,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            decoration: BoxDecoration(
+              color: active
+                  ? LiquidTokens.accentSoft(context)
+                  : (pill ? LiquidTokens.solid(context) : const Color(0x00000000)),
+              borderRadius: BorderRadius.circular(isDesktopPlatform ? 8 : 999),
+              border: Border.all(
                 color: active
-                    ? LiquidTokens.accentStrong(context)
-                    : (pill ? LiquidTokens.ink(context) : LiquidTokens.muted(context)),
+                    ? (isDark ? LiquidTokens.darkIce : LiquidTokens.lightScene).withValues(alpha: 0.28)
+                    : (pill ? LiquidTokens.separator(context) : const Color(0x00000000)),
+                width: 0.8,
+              ),
+            ),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                label,
+                textHeightBehavior: const TextHeightBehavior(
+                  applyHeightToFirstAscent: false,
+                  applyHeightToLastDescent: false,
+                ),
+                style: TextStyle(
+                  fontSize: compact ? 12 : 12.5,
+                  height: 1.15,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active
+                      ? LiquidTokens.accentStrong(context)
+                      : (pill ? LiquidTokens.ink(context) : LiquidTokens.muted(context)),
+                ),
               ),
             ),
           ),
@@ -914,8 +941,9 @@ class LiquidPillSelect<T> extends ConsumerWidget {
 
   Future<void> _openSelector(BuildContext context, String resolvedPlaceholder) async {
     if (items.isEmpty) return;
-    final selected = await showCupertinoModalPopup<T>(
+    final selected = await showAdaptiveSheet<T>(
       context: context,
+      maxWidth: 440,
       builder: (_) => _LiquidPillSelectSheet<T>(
         items: items,
         value: value,
@@ -1032,18 +1060,16 @@ class _LiquidPillSelectSheetState<T> extends ConsumerState<_LiquidPillSelectShee
   @override
   Widget build(BuildContext context) {
     final listHeight = _computeListHeight(context);
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-      child: LiquidGlassSurface(
-        variant: LiquidGlassVariant.tinted,
-        borderRadius: LiquidTokens.radiusSheet,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final inner = SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, isDialog ? 16 : 12, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isDialog) ...[
               Center(
                 child: Container(
                   width: 40,
@@ -1055,57 +1081,63 @@ class _LiquidPillSelectSheetState<T> extends ConsumerState<_LiquidPillSelectShee
                 ),
               ),
               const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      widget.title,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                        color: LiquidTokens.ink(context),
-                      ),
+            ],
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    widget.title,
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.ink(context),
                     ),
-                    GestureDetector(
+                  ),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
                       onTap: () => Navigator.pop(context),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
                         decoration: BoxDecoration(
                           color: LiquidTokens.accentSoft(context),
-                          borderRadius: BorderRadius.circular(999),
+                          borderRadius: BorderRadius.circular(isDialog ? 8 : 999),
                         ),
                         child: Text(
                           ref.watch(appI18nProvider).s.done,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                             color: LiquidTokens.accentStrong(context),
                           ),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: listHeight,
-                child: LiquidSolidCard(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(LiquidTokens.radiusCard - 4),
-                    child: ListView.builder(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      physics: const BouncingScrollPhysics(),
-                      itemExtent: _itemExtent,
-                      itemCount: widget.items.length,
-                      itemBuilder: (ctx, idx) {
-                        final item = widget.items[idx];
-                        final active = item.value == widget.value;
-                        return GestureDetector(
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: listHeight,
+              child: LiquidSolidCard(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(LiquidTokens.cardRadius(context) - 4),
+                  child: ListView.builder(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    physics: const BouncingScrollPhysics(),
+                    itemExtent: _itemExtent,
+                    itemCount: widget.items.length,
+                    itemBuilder: (ctx, idx) {
+                      final item = widget.items[idx];
+                      final active = item.value == widget.value;
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () => Navigator.pop(ctx, item.value),
                           child: Container(
@@ -1113,7 +1145,7 @@ class _LiquidPillSelectSheetState<T> extends ConsumerState<_LiquidPillSelectShee
                             padding: const EdgeInsets.symmetric(horizontal: 14),
                             decoration: BoxDecoration(
                               color: active ? LiquidTokens.accentSoft(ctx) : null,
-                              borderRadius: BorderRadius.circular(14),
+                              borderRadius: BorderRadius.circular(10),
                             ),
                             child: Row(
                               children: [
@@ -1123,7 +1155,7 @@ class _LiquidPillSelectSheetState<T> extends ConsumerState<_LiquidPillSelectShee
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 14,
+                                      fontSize: 13.5,
                                       fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                                       color: active
                                           ? LiquidTokens.accentStrong(ctx)
@@ -1142,15 +1174,26 @@ class _LiquidPillSelectSheetState<T> extends ConsumerState<_LiquidPillSelectShee
                               ],
                             ),
                           ),
-                        );
-                      },
-                    ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
+    );
+    if (isDialog) {
+      return inner;
+    }
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+      child: LiquidGlassSurface(
+        variant: LiquidGlassVariant.tinted,
+        borderRadius: LiquidTokens.radiusSheet,
+        child: inner,
       ),
     );
   }

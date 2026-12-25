@@ -157,9 +157,16 @@ void main() {
         apkName: 'JMlis-v2.4.0.apk',
         apkDownloadUrl: 'http://127.0.0.1:$port/JMlis-v2.4.0.apk',
         apkSizeBytes: sizeBytes,
+        windowsAssetName: 'JMlis-v2.4.0-windows-x64-setup.exe',
+        windowsDownloadUrl: 'http://127.0.0.1:$port/JMlis-v2.4.0-windows-x64-setup.exe',
+        windowsSizeBytes: sizeBytes,
         hasUpdate: true,
       );
     }
+
+    String expectedPartFileName() => Platform.isWindows
+        ? 'JMlis-v2.4.0-windows-x64-setup.exe.part'
+        : 'JMlis-v2.4.0.apk.part';
 
     Future<void> abortResponseMidStream(
       HttpRequest req,
@@ -339,7 +346,7 @@ void main() {
 
       final updatesDir = Directory('${tempDir.path}${Platform.pathSeparator}updates');
       await updatesDir.create(recursive: true);
-      final partFile = File('${updatesDir.path}${Platform.pathSeparator}JMlis-v2.4.0.apk.part');
+      final partFile = File('${updatesDir.path}${Platform.pathSeparator}${expectedPartFileName()}');
       await partFile.writeAsBytes(List.filled(150, 0x7A));
 
       server.listen((req) async {
@@ -374,7 +381,7 @@ void main() {
 
       final updatesDir = Directory('${tempDir.path}${Platform.pathSeparator}updates');
       await updatesDir.create(recursive: true);
-      final partFile = File('${updatesDir.path}${Platform.pathSeparator}JMlis-v2.4.0.apk.part');
+      final partFile = File('${updatesDir.path}${Platform.pathSeparator}${expectedPartFileName()}');
       await partFile.writeAsBytes(List.filled(200, 0x41));
 
       var attempt = 0;
@@ -444,6 +451,118 @@ void main() {
         await AppUpdater.instance.getPartialApkSize(release, baseDir: tempDir),
         256,
       );
+    });
+  });
+
+  group('Windows desktop release asset selection', () {
+    test('selectBestWindowsAsset prefers JMlis windows-x64 zip over apk/debug/other files', () {
+      final assets = [
+        {
+          'name': 'checksums.txt',
+          'browser_download_url': 'https://example.com/checksums.txt',
+          'size': 256,
+        },
+        {
+          'name': 'JMlis-v2.8.7-universal.apk',
+          'browser_download_url': 'https://example.com/JMlis-v2.8.7-universal.apk',
+          'size': 62000000,
+        },
+        {
+          'name': 'JMlis-v2.8.7-windows-x64-debug.zip',
+          'browser_download_url': 'https://example.com/debug.zip',
+          'size': 90000000,
+        },
+        {
+          'name': 'JMlis-v2.8.7-windows-x64.zip',
+          'browser_download_url': 'https://example.com/JMlis-v2.8.7-windows-x64.zip',
+          'size': 24500000,
+        },
+      ];
+
+      final win = selectBestWindowsAsset(assets);
+      expect(win, isNotNull);
+      expect(win!.name, 'JMlis-v2.8.7-windows-x64.zip');
+      expect(win.sizeBytes, 24500000);
+
+      expect(
+        selectBestReleaseAsset(assets, forWindows: true)?.name,
+        'JMlis-v2.8.7-windows-x64.zip',
+      );
+      expect(
+        selectBestReleaseAsset(assets, forWindows: false)?.name,
+        'JMlis-v2.8.7-universal.apk',
+      );
+    });
+
+    test('selectBestWindowsAsset returns null when only APK assets exist', () {
+      final onlyApk = [
+        {
+          'name': 'JMlis-v2.8.7-arm64-v8a.apk',
+          'browser_download_url': 'https://example.com/JMlis-v2.8.7-arm64-v8a.apk',
+          'size': 25000000,
+        },
+      ];
+      expect(selectBestWindowsAsset(onlyApk), isNull);
+    });
+
+    test('selectBestWindowsAsset prefers setup.exe over portable zip when both exist', () {
+      final assets = [
+        {
+          'name': 'JMlis-v2.8.7-windows-x64.zip',
+          'browser_download_url': 'https://example.com/JMlis-v2.8.7-windows-x64.zip',
+          'size': 24500000,
+        },
+        {
+          'name': 'JMlis-v2.8.7-windows-x64-setup.exe',
+          'browser_download_url': 'https://example.com/JMlis-v2.8.7-windows-x64-setup.exe',
+          'size': 18500000,
+        },
+        {
+          'name': 'JMlis-v2.8.7-windows-x64-debug-setup.exe',
+          'browser_download_url': 'https://example.com/debug-setup.exe',
+          'size': 80000000,
+        },
+      ];
+      final selected = selectBestWindowsAsset(assets);
+      expect(selected, isNotNull);
+      expect(selected!.name, 'JMlis-v2.8.7-windows-x64-setup.exe');
+    });
+
+    test('buildWindowsInstallerArgs generates silent relaunch args for installed builds', () {
+      expect(
+        buildWindowsInstallerArgs(isInstalledBuild: true, currentPid: 4321),
+        [
+          '/SILENT',
+          '/SUPPRESSMSGBOXES',
+          '/NORESTART',
+          '/CLOSEAPPLICATIONS',
+          '/WAITPID=4321',
+          '/LAUNCHAFTER=1',
+        ],
+      );
+      expect(
+        buildWindowsInstallerArgs(isInstalledBuild: false, currentPid: 9876),
+        [
+          '/CLOSEAPPLICATIONS',
+          '/WAITPID=9876',
+        ],
+      );
+    });
+
+    test('isWindowsInstalledBuild detects unins000.exe beside executable', () async {
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_win_inst_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final fakeExe = File('${tempDir.path}${Platform.pathSeparator}jmlis.exe');
+      await fakeExe.writeAsBytes(const [0]);
+      expect(isWindowsInstalledBuild(executablePath: fakeExe.path), isFalse);
+
+      final unins = File('${tempDir.path}${Platform.pathSeparator}unins000.exe');
+      await unins.writeAsBytes(const [0]);
+      expect(isWindowsInstalledBuild(executablePath: fakeExe.path), isTrue);
     });
   });
 }

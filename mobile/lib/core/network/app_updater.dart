@@ -7,6 +7,8 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../platform/platform_capabilities.dart';
+
 const String kGithubOwner = 'Yalis0910';
 const String kGithubRepo = 'JMlis';
 const String kGithubRepoUrl = 'https://github.com/$kGithubOwner/$kGithubRepo';
@@ -18,11 +20,11 @@ const String kReleasesPageUrl =
 /// 由 CI `--dart-define=APP_VERSION=...` 注入；本地直编时默认与 pubspec.yaml 保持同步。
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.8.7',
+  defaultValue: '3.0.0',
 );
 const int kAppBuildNumber = int.fromEnvironment(
   'APP_BUILD',
-  defaultValue: 28,
+  defaultValue: 29,
 );
 
 class AppSemVer implements Comparable<AppSemVer> {
@@ -217,6 +219,93 @@ ApkAssetInfo? selectBestApkAsset(
   return candidates.first;
 }
 
+/// 选择适合 Windows 桌面端的 Release 资产（优先 `JMlis-*windows*-setup.exe`，其次便携 `.zip`）。
+ApkAssetInfo? selectBestWindowsAsset(List<dynamic>? rawAssets) {
+  if (rawAssets == null || rawAssets.isEmpty) return null;
+  final candidates = <ApkAssetInfo>[];
+  for (final item in rawAssets) {
+    if (item is! Map) continue;
+    final name = '${item['name'] ?? ''}'.trim();
+    final lower = name.toLowerCase();
+    final url = '${item['browser_download_url'] ?? ''}'.trim();
+    final isArchive = lower.endsWith('.zip') || lower.endsWith('.exe');
+    if (!isArchive || url.isEmpty) continue;
+    if (!lower.contains('windows') && !lower.contains('win64') && !lower.contains('win-x64')) {
+      continue;
+    }
+    final rawSize = item['size'];
+    final size = rawSize is int ? rawSize : int.tryParse('$rawSize') ?? 0;
+    candidates.add(ApkAssetInfo(name: name, downloadUrl: url, sizeBytes: size));
+  }
+  if (candidates.isEmpty) return null;
+
+  int score(ApkAssetInfo asset) {
+    final lower = asset.name.toLowerCase();
+    var s = 0;
+    if (lower.startsWith('jmlis')) s += 8;
+    if (lower.contains('windows-x64') || lower.contains('win64')) s += 6;
+    if (lower.endsWith('.exe') && lower.contains('setup')) {
+      s += 10;
+    } else if (lower.endsWith('.exe')) {
+      s += 7;
+    } else if (lower.endsWith('.zip')) {
+      s += 4;
+    }
+    if (lower.contains('debug')) s -= 100;
+    return s;
+  }
+
+  candidates.sort((a, b) => score(b).compareTo(score(a)));
+  return candidates.first;
+}
+
+/// 判断当前 Windows 客户端是否由 Inno Setup 安装（目录下存在 `unins000.exe`）。
+bool isWindowsInstalledBuild({String? executablePath}) {
+  try {
+    final exe = executablePath ?? Platform.resolvedExecutable;
+    if (exe.isEmpty) return false;
+    final dir = File(exe).parent;
+    final uninstaller = File('${dir.path}${Platform.pathSeparator}unins000.exe');
+    return uninstaller.existsSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 构造 Windows Inno Setup 更新器的启动参数。
+List<String> buildWindowsInstallerArgs({
+  required bool isInstalledBuild,
+  required int currentPid,
+}) {
+  if (isInstalledBuild) {
+    return [
+      '/SILENT',
+      '/SUPPRESSMSGBOXES',
+      '/NORESTART',
+      '/CLOSEAPPLICATIONS',
+      '/WAITPID=$currentPid',
+      '/LAUNCHAFTER=1',
+    ];
+  }
+  return [
+    '/CLOSEAPPLICATIONS',
+    '/WAITPID=$currentPid',
+  ];
+}
+
+/// 跨平台 Release 资产选择入口。
+ApkAssetInfo? selectBestReleaseAsset(
+  List<dynamic>? rawAssets, {
+  Abi? currentAbi,
+  bool? forWindows,
+}) {
+  final pickWindows = forWindows ?? isWindowsPlatform;
+  if (pickWindows) {
+    return selectBestWindowsAsset(rawAssets);
+  }
+  return selectBestApkAsset(rawAssets, currentAbi: currentAbi);
+}
+
 class AppReleaseInfo {
   final String tagName;
   final String version;
@@ -227,6 +316,9 @@ class AppReleaseInfo {
   final String apkName;
   final String apkDownloadUrl;
   final int apkSizeBytes;
+  final String windowsAssetName;
+  final String windowsDownloadUrl;
+  final int windowsSizeBytes;
   final bool hasUpdate;
 
   const AppReleaseInfo({
@@ -239,10 +331,18 @@ class AppReleaseInfo {
     required this.apkName,
     required this.apkDownloadUrl,
     required this.apkSizeBytes,
+    this.windowsAssetName = '',
+    this.windowsDownloadUrl = '',
+    this.windowsSizeBytes = 0,
     required this.hasUpdate,
   });
 
   bool get hasApkAsset => apkDownloadUrl.isNotEmpty;
+
+  String get activeAssetName => isWindowsPlatform ? windowsAssetName : apkName;
+  String get activeDownloadUrl => isWindowsPlatform ? windowsDownloadUrl : apkDownloadUrl;
+  int get activeAssetSizeBytes => isWindowsPlatform ? windowsSizeBytes : apkSizeBytes;
+  bool get hasDownloadableAsset => activeDownloadUrl.isNotEmpty;
 
   factory AppReleaseInfo.fromGithubReleaseJson(
     Map<String, dynamic> json, {
@@ -257,10 +357,12 @@ class AppReleaseInfo {
     final publishedRaw = '${json['published_at'] ?? ''}'.trim();
     final publishedAt =
         publishedRaw.isNotEmpty ? DateTime.tryParse(publishedRaw) : null;
+    final rawAssets = json['assets'] as List<dynamic>?;
     final apk = selectBestApkAsset(
-      json['assets'] as List<dynamic>?,
+      rawAssets,
       currentAbi: currentAbi,
     );
+    final winAsset = selectBestWindowsAsset(rawAssets);
 
     return AppReleaseInfo(
       tagName: tagName.isNotEmpty ? tagName : 'v$normalizedVer',
@@ -272,6 +374,9 @@ class AppReleaseInfo {
       apkName: apk?.name ?? '',
       apkDownloadUrl: apk?.downloadUrl ?? '',
       apkSizeBytes: apk?.sizeBytes ?? 0,
+      windowsAssetName: winAsset?.name ?? '',
+      windowsDownloadUrl: winAsset?.downloadUrl ?? '',
+      windowsSizeBytes: winAsset?.sizeBytes ?? 0,
       hasUpdate: tagName.isNotEmpty &&
           compareAppVersions(tagName, currentVersion) > 0,
     );
@@ -430,17 +535,31 @@ class AppUpdater {
         : '$sanitized.apk';
   }
 
+  String _safeActiveFileName(AppReleaseInfo release) {
+    if (!isWindowsPlatform) return _safeApkFileName(release);
+    final raw = release.windowsAssetName.isNotEmpty
+        ? release.windowsAssetName
+        : 'JMlis-v${release.version}-windows-x64.zip';
+    final sanitized = raw.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final lower = sanitized.toLowerCase();
+    if (lower.endsWith('.zip') || lower.endsWith('.exe')) {
+      return sanitized;
+    }
+    return '$sanitized.zip';
+  }
+
   /// 查询本地是否已存在完整缓存的安装包。
   Future<File?> findCachedApk(
     AppReleaseInfo release, {
     Directory? baseDir,
   }) async {
     final dir = await _updatesDirectory(baseDir: baseDir);
-    final file = File('${dir.path}${Platform.pathSeparator}${_safeApkFileName(release)}');
+    final file = File('${dir.path}${Platform.pathSeparator}${_safeActiveFileName(release)}');
     if (!await file.exists()) return null;
     final len = await file.length();
     if (len <= 0) return null;
-    if (release.apkSizeBytes > 0 && len != release.apkSizeBytes) {
+    final expectedSize = release.activeAssetSizeBytes;
+    if (expectedSize > 0 && len != expectedSize) {
       return null;
     }
     return file;
@@ -453,12 +572,13 @@ class AppUpdater {
   }) async {
     final dir = await _updatesDirectory(baseDir: baseDir);
     final partFile = File(
-      '${dir.path}${Platform.pathSeparator}${_safeApkFileName(release)}.part',
+      '${dir.path}${Platform.pathSeparator}${_safeActiveFileName(release)}.part',
     );
     if (!await partFile.exists()) return 0;
     final len = await partFile.length();
     if (len <= 0) return 0;
-    if (release.apkSizeBytes > 0 && len > release.apkSizeBytes) {
+    final expectedSize = release.activeAssetSizeBytes;
+    if (expectedSize > 0 && len > expectedSize) {
       return 0;
     }
     return len;
@@ -552,7 +672,7 @@ class AppUpdater {
     };
 
     final resp = await client.get<ResponseBody>(
-      release.apkDownloadUrl,
+      release.activeDownloadUrl,
       cancelToken: cancelToken,
       options: Options(
         headers: headers,
@@ -582,7 +702,7 @@ class AppUpdater {
     final contentLength =
         int.tryParse(resp.headers.value(HttpHeaders.contentLengthHeader) ?? '') ??
             0;
-    var effectiveTotal = release.apkSizeBytes;
+    var effectiveTotal = release.activeAssetSizeBytes;
     var downloaded = 0;
 
     if (isPartial) {
@@ -681,22 +801,27 @@ class AppUpdater {
     int maxRetries = 4,
     List<Duration>? retryDelays,
   }) async {
-    if (release.apkDownloadUrl.isEmpty) {
-      throw Exception('当前 Release 未附带 APK 安装包，请前往 GitHub 页面手动下载');
+    if (release.activeDownloadUrl.isEmpty) {
+      throw Exception(
+        isWindowsPlatform
+            ? '当前 Release 未附带 Windows 更新包，请前往 GitHub 页面手动下载'
+            : '当前 Release 未附带 APK 安装包，请前往 GitHub 页面手动下载',
+      );
     }
     if (cancelToken?.isCancelled ?? false) {
       throw Exception('已取消下载');
     }
 
     final dir = await _updatesDirectory(baseDir: baseDir);
-    final fileName = _safeApkFileName(release);
+    final fileName = _safeActiveFileName(release);
     final targetFile = File('${dir.path}${Platform.pathSeparator}$fileName');
     final partFile = File('${targetFile.path}.part');
+    final expectedSize = release.activeAssetSizeBytes;
 
     if (await targetFile.exists()) {
       final len = await targetFile.length();
       if (len > 0 &&
-          (release.apkSizeBytes <= 0 || len == release.apkSizeBytes)) {
+          (expectedSize <= 0 || len == expectedSize)) {
         onProgress(len, len);
         return targetFile;
       }
@@ -716,11 +841,11 @@ class AppUpdater {
 
     if (await partFile.exists()) {
       final partLen = await partFile.length();
-      if (release.apkSizeBytes > 0 && partLen == release.apkSizeBytes) {
+      if (expectedSize > 0 && partLen == expectedSize) {
         onProgress(partLen, partLen);
         return await partFile.rename(targetFile.path);
       }
-      if (release.apkSizeBytes > 0 && partLen > release.apkSizeBytes) {
+      if (expectedSize > 0 && partLen > expectedSize) {
         await partFile.delete();
       }
     }
@@ -747,7 +872,7 @@ class AppUpdater {
           if (restartCount > 1) {
             throw Exception('服务器 Range 校验异常，请稍后重试');
           }
-          onProgress(0, release.apkSizeBytes);
+          onProgress(0, expectedSize);
           continue;
         } catch (e) {
           if (e is DioException && CancelToken.isCancel(e) ||
@@ -782,15 +907,15 @@ class AppUpdater {
         await partFile.delete();
         throw Exception('下载的安装包为空文件，请重试');
       }
-      if (release.apkSizeBytes > 0 && downloadedSize != release.apkSizeBytes) {
-        if (downloadedSize > release.apkSizeBytes) {
+      if (expectedSize > 0 && downloadedSize != expectedSize) {
+        if (downloadedSize > expectedSize) {
           await partFile.delete();
           throw Exception(
-            '安装包校验异常（期望 ${formatBytes(release.apkSizeBytes)}，实际 ${formatBytes(downloadedSize)}），已清理损坏分片，请重试',
+            '安装包校验异常（期望 ${formatBytes(expectedSize)}，实际 ${formatBytes(downloadedSize)}），已清理损坏分片，请重试',
           );
         }
         throw Exception(
-          '安装包下载中断（已保存 ${formatBytes(downloadedSize)} / ${formatBytes(release.apkSizeBytes)}），请重试继续下载',
+          '安装包下载中断（已保存 ${formatBytes(downloadedSize)} / ${formatBytes(expectedSize)}），请重试继续下载',
         );
       }
       if (await targetFile.exists()) {
@@ -841,6 +966,65 @@ class AppUpdater {
               : '无法打开安装包，请尝试使用浏览器下载',
         ),
     };
+  }
+
+  /// 跨平台打开或定位已下载的更新包。
+  Future<ApkInstallResult> installOrRevealUpdate(
+    String filePath, {
+    Future<void> Function()? onBeforeWindowsInstallerExit,
+  }) async {
+    if (!isDesktopPlatform) {
+      return installApk(filePath);
+    }
+    final file = File(filePath);
+    if (!await file.exists()) {
+      return const ApkInstallResult(
+        opened: false,
+        message: '找不到已下载的更新包文件，请重新下载',
+      );
+    }
+    try {
+      if (isWindowsPlatform) {
+        if (filePath.toLowerCase().endsWith('.exe')) {
+          final installed = isWindowsInstalledBuild();
+          final args = buildWindowsInstallerArgs(
+            isInstalledBuild: installed,
+            currentPid: pid,
+          );
+          await Process.start(filePath, args, mode: ProcessStartMode.detached);
+          if (onBeforeWindowsInstallerExit != null) {
+            unawaited(
+              Future<void>.delayed(
+                const Duration(milliseconds: 250),
+                () => onBeforeWindowsInstallerExit(),
+              ),
+            );
+          }
+          return ApkInstallResult(
+            opened: true,
+            message: installed
+                ? '已启动静默更新，应用即将退出并自动重启至新版本'
+                : '已启动安装程序，应用即将退出，请按提示完成安装',
+          );
+        }
+        await Process.run('explorer', ['/select,', filePath]);
+        return const ApkInstallResult(
+          opened: true,
+          message: '已在资源管理器中定位更新包，解压覆盖即可完成更新',
+        );
+      }
+      final uri = Uri.directory(file.parent.path);
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      return ApkInstallResult(
+        opened: ok,
+        message: ok ? '已打开更新包所在目录' : '无法打开更新包所在目录，请手动查看：$filePath',
+      );
+    } catch (e) {
+      return ApkInstallResult(
+        opened: false,
+        message: '打开更新包失败：$e',
+      );
+    }
   }
 
   Future<bool> openInBrowser(String url) async {

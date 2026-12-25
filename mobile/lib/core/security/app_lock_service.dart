@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:local_auth/local_auth.dart';
 
+import '../platform/platform_capabilities.dart';
+
 abstract class AppLockBackend {
   Future<bool> isDeviceSupported();
   Future<bool> canCheckBiometrics();
@@ -13,6 +15,7 @@ class LocalAuthAppLockBackend implements AppLockBackend {
 
   @override
   Future<bool> isDeviceSupported() async {
+    if (!supportsBiometricLock) return false;
     try {
       return await _auth.isDeviceSupported();
     } catch (_) {
@@ -22,6 +25,7 @@ class LocalAuthAppLockBackend implements AppLockBackend {
 
   @override
   Future<bool> canCheckBiometrics() async {
+    if (!supportsBiometricLock) return false;
     try {
       return await _auth.canCheckBiometrics;
     } catch (_) {
@@ -31,6 +35,7 @@ class LocalAuthAppLockBackend implements AppLockBackend {
 
   @override
   Future<bool> authenticate({required String localizedReason}) async {
+    if (!supportsBiometricLock) return false;
     try {
       return await _auth.authenticate(
         localizedReason: localizedReason,

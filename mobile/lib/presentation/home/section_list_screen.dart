@@ -8,6 +8,7 @@ import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 
 enum SectionListKind { promote, category, search, latest }
@@ -202,41 +203,77 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
     final gridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
     final showPagination = _page > 1 || (_pageCount != null && _pageCount! > 1) || _hasNext;
 
+    final desktop = isDesktopLayout(context);
+
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
       child: CustomScrollView(
         controller: _scrollCtrl,
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: desktop
+            ? const ClampingScrollPhysics()
+            : const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text(
-              displayTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            previousPageTitle: i18n.s.tabHome,
-            backgroundColor: LiquidTokens.tintedGlassFill(context),
-            border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
-            trailing: _total > 0
-                ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.accentSoft(context),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      i18n.fmt(i18n.s.totalWorksTpl, {'count': _total}),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: LiquidTokens.accent(context),
+          if (desktop)
+            DesktopPageHeader(
+              title: displayTitle,
+              showBack: Navigator.of(context).canPop(),
+              badge: _total > 0
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(7),
                       ),
-                    ),
-                  )
-                : null,
-          ),
-          CupertinoSliverRefreshControl(onRefresh: _load),
-          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+                      child: Text(
+                        i18n.fmt(i18n.s.totalWorksTpl, {'count': _total}),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accent(context),
+                        ),
+                      ),
+                    )
+                  : null,
+              actions: [
+                DesktopHoverButton(
+                  label: i18n.s.reload,
+                  icon: CupertinoIcons.refresh,
+                  variant: DesktopButtonVariant.secondary,
+                  height: 32,
+                  onTap: _load,
+                ),
+              ],
+            )
+          else
+            CupertinoSliverNavigationBar(
+              largeTitle: Text(
+                displayTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              previousPageTitle: i18n.s.tabHome,
+              backgroundColor: LiquidTokens.tintedGlassFill(context),
+              border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
+              trailing: _total > 0
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        i18n.fmt(i18n.s.totalWorksTpl, {'count': _total}),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accent(context),
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
+          if (!desktop) CupertinoSliverRefreshControl(onRefresh: _load),
+          SliverToBoxAdapter(child: SizedBox(height: desktop ? 18 : 14)),
           if (_loading)
             const SkeletonGridSliver(count: 6)
           else if (_error != null)
@@ -297,27 +334,58 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
               ),
             )
           else ...[
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: gridMetrics.crossAxisCount,
-                  mainAxisSpacing: gridMetrics.mainAxisSpacing,
-                  crossAxisSpacing: gridMetrics.crossAxisSpacing,
-                  childAspectRatio: gridMetrics.childAspectRatio,
-                ),
-                delegate: SliverChildBuilderDelegate(
-                  (ctx, idx) {
-                    final album = visibleItems[idx];
-                    return ModernComicCard(
-                      album: album,
-                      onTap: () => openAlbumDetailScreen(context, album.albumId, initialSummary: album),
+            if (desktop)
+              DesktopSliverContentFrame(
+                sliver: SliverLayoutBuilder(
+                  builder: (ctx, constraints) {
+                    final cols = resolveComicGridColumnsForContentWidth(
+                      constraints.crossAxisExtent,
+                      gridSetting,
+                    );
+                    final metrics = resolveComicGridMetrics(cols);
+                    return SliverGrid(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: metrics.crossAxisCount,
+                        mainAxisSpacing: metrics.mainAxisSpacing + 2,
+                        crossAxisSpacing: metrics.crossAxisSpacing + 4,
+                        childAspectRatio: metrics.childAspectRatio + 0.04,
+                      ),
+                      delegate: SliverChildBuilderDelegate(
+                        (ctx, idx) {
+                          final album = visibleItems[idx];
+                          return ModernComicCard(
+                            album: album,
+                            onTap: () => openAlbumDetailScreen(context, album.albumId, initialSummary: album),
+                          );
+                        },
+                        childCount: visibleItems.length,
+                      ),
                     );
                   },
-                  childCount: visibleItems.length,
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: gridMetrics.crossAxisCount,
+                    mainAxisSpacing: gridMetrics.mainAxisSpacing,
+                    crossAxisSpacing: gridMetrics.crossAxisSpacing,
+                    childAspectRatio: gridMetrics.childAspectRatio,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (ctx, idx) {
+                      final album = visibleItems[idx];
+                      return ModernComicCard(
+                        album: album,
+                        onTap: () => openAlbumDetailScreen(context, album.albumId, initialSummary: album),
+                      );
+                    },
+                    childCount: visibleItems.length,
+                  ),
                 ),
               ),
-            ),
             if (showPagination)
               SliverToBoxAdapter(
                 child: LiquidPaginationBar(
@@ -328,7 +396,7 @@ class _SectionListScreenState extends ConsumerState<SectionListScreen> {
                 ),
               ),
           ],
-          const SliverToBoxAdapter(child: SizedBox(height: 48)),
+          SliverToBoxAdapter(child: SizedBox(height: desktop ? 36 : 48)),
         ],
       ),
     );

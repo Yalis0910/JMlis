@@ -12,8 +12,44 @@ import '../../core/network/jm_crypto.dart';
 import '../../core/network/jm_image_decoder.dart';
 import '../../core/storage/secure_credential_store.dart';
 import '../../core/utils/html_cleaner.dart';
+import '../../core/utils/worker_pool.dart';
 import '../models/comic_models.dart';
 import 'comic_data_source.dart';
+
+class _ApiDecryptArgs {
+  final String encoded;
+  final String ts;
+
+  const _ApiDecryptArgs(this.encoded, this.ts);
+}
+
+class _ApiDecryptResult {
+  final bool isJson;
+  final dynamic parsed;
+  final String raw;
+
+  const _ApiDecryptResult({
+    required this.isJson,
+    this.parsed,
+    required this.raw,
+  });
+}
+
+_ApiDecryptResult _decodeApiPayloadWorkerEntry(_ApiDecryptArgs args) {
+  final decoded = JmCrypto.decodeRespData(args.encoded, args.ts);
+  try {
+    return _ApiDecryptResult(
+      isJson: true,
+      parsed: jsonDecode(decoded),
+      raw: decoded,
+    );
+  } on FormatException {
+    return _ApiDecryptResult(
+      isJson: false,
+      raw: decoded,
+    );
+  }
+}
 
 class DirectDomainProbeResult {
   final String domain;
@@ -275,9 +311,11 @@ class DirectJmSource implements ComicDataSource {
     DateTime Function()? clock,
     bool enableBackgroundProbe = true,
     SecureCredentialStore? credentialStore,
+    Duration foregroundHedgeDelay = const Duration(milliseconds: 2500),
   })  : _clock = clock ?? DateTime.now,
         _enableBackgroundProbe = enableBackgroundProbe,
         _credentialStore = credentialStore ?? const FlutterSecureCredentialStore(),
+        _foregroundHedgeDelay = foregroundHedgeDelay,
         _apiHealth = DomainHealthTracker(clock: clock),
         _imageHealth = DomainHealthTracker(clock: clock),
         _ownsDio = dio == null,
@@ -368,6 +406,7 @@ class DirectJmSource implements ComicDataSource {
   final DateTime Function() _clock;
   final bool _enableBackgroundProbe;
   final SecureCredentialStore _credentialStore;
+  final Duration _foregroundHedgeDelay;
   final DomainHealthTracker _apiHealth;
   final DomainHealthTracker _imageHealth;
   final bool _ownsDio;
@@ -924,12 +963,29 @@ class DirectJmSource implements ComicDataSource {
             onSuccessDomain?.call(domain);
             return {};
           }
-          final decoded = JmCrypto.decodeRespData(encoded, '$ts');
+          final String decoded;
           dynamic parsed;
-          try {
-            parsed = jsonDecode(decoded);
-          } on FormatException {
-            if (validate != null) rethrow;
+          var parsedAsJson = true;
+          if (encoded.length >= 16384) {
+            final workerRes = await BackgroundWorkerPool.instance.run<_ApiDecryptArgs, _ApiDecryptResult>(
+              _decodeApiPayloadWorkerEntry,
+              _ApiDecryptArgs(encoded, '$ts'),
+            );
+            decoded = workerRes.raw;
+            parsedAsJson = workerRes.isJson;
+            parsed = workerRes.parsed;
+          } else {
+            decoded = JmCrypto.decodeRespData(encoded, '$ts');
+            try {
+              parsed = jsonDecode(decoded);
+            } on FormatException {
+              parsedAsJson = false;
+            }
+          }
+          if (!parsedAsJson) {
+            if (validate != null) {
+              throw const FormatException('expected JSON payload');
+            }
             commitCookies();
             _apiHealth.recordSuccess(domain, latencyMs: sw.elapsedMilliseconds);
             onSuccessDomain?.call(domain);
@@ -2114,10 +2170,165 @@ class DirectJmSource implements ComicDataSource {
     return list.map((raw) => _parseRawComment(Map<String, dynamic>.from(raw))).toList();
   }
 
+  Future<({Uint8List bytes, int scrambleNum})> _fetchImageFromSingleUrl(
+    ChapterImageItem item,
+    String targetUrl, {
+    required CancelToken? cancelToken,
+  }) async {
+    final host = Uri.tryParse(targetUrl)?.host ?? '';
+    final sw = Stopwatch()..start();
+    try {
+      final resp = await _dio.get<List<int>>(
+        targetUrl,
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.bytes,
+          sendTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 12),
+          headers: {
+            'X-Requested-With': 'com.JMComic3.app',
+            'Referer': 'https://${_orderedApiDomains.first}',
+          },
+        ),
+      );
+      sw.stop();
+      final data = resp.data;
+      final raw = (data == null || data.isEmpty)
+          ? Uint8List(0)
+          : (data is Uint8List ? data : Uint8List.fromList(data));
+      final contentType = resp.headers.value(Headers.contentTypeHeader);
+      if (raw.isEmpty || !JmImageDecoder.isSupportedImageBytes(raw, contentType: contentType)) {
+        _demoteImageHost(host);
+        throw FormatException(
+          'Invalid image payload (${contentType ?? 'unknown'}, ${raw.length}B) from $host',
+        );
+      }
+      _imageHealth.recordSuccess(host, latencyMs: sw.elapsedMilliseconds);
+      final num = JmImageDecoder.getNumByUrl(item.scrambleId, targetUrl);
+      return (bytes: raw, scrambleNum: num);
+    } on _JmApiBusinessException {
+      sw.stop();
+      rethrow;
+    } on DioException catch (e) {
+      sw.stop();
+      if (CancelToken.isCancel(e)) rethrow;
+      _demoteImageHost(host);
+      rethrow;
+    } catch (_) {
+      sw.stop();
+      _demoteImageHost(host);
+      rethrow;
+    }
+  }
+
+  /// Races the top two CDN candidates for a foreground page: launches [secondaryUrl]
+  /// after [_foregroundHedgeDelay] if [primaryUrl] hasn't returned yet, returning
+  /// whichever finishes first and cancelling the loser without demoting healthy hosts.
+  Future<({({Uint8List bytes, int scrambleNum})? value, Object? lastError})> _fetchHedgedPair(
+    ChapterImageItem item,
+    String primaryUrl,
+    String secondaryUrl, {
+    required CancelToken? parentToken,
+  }) async {
+    final primaryToken = CancelToken();
+    final secondaryToken = CancelToken();
+    final winner = Completer<({({Uint8List bytes, int scrambleNum})? value, Object? lastError})>();
+    Object? lastErr;
+    var finishedCount = 0;
+    var secondaryStarted = false;
+    Timer? hedgeTimer;
+
+    void cancelChild(CancelToken child, String reason) {
+      if (!child.isCancelled) {
+        child.cancel(reason);
+      }
+    }
+
+    if (parentToken != null) {
+      parentToken.whenCancel.then((_) {
+        hedgeTimer?.cancel();
+        cancelChild(primaryToken, 'parent cancelled');
+        cancelChild(secondaryToken, 'parent cancelled');
+        if (!winner.isCompleted) {
+          winner.completeError(
+            DioException.requestCancelled(
+              requestOptions: RequestOptions(path: primaryUrl),
+              reason: 'cancelled',
+            ),
+          );
+        }
+      }, onError: (_) {});
+    }
+
+    void launchSecondary() {
+      if (secondaryStarted || winner.isCompleted || (parentToken?.isCancelled ?? false)) {
+        return;
+      }
+      secondaryStarted = true;
+      unawaited(
+        _fetchImageFromSingleUrl(item, secondaryUrl, cancelToken: secondaryToken).then((res) {
+          hedgeTimer?.cancel();
+          if (!winner.isCompleted) {
+            cancelChild(primaryToken, 'hedged winner');
+            winner.complete((value: res, lastError: null));
+          }
+        }).catchError((Object err, StackTrace st) {
+          if (parentToken?.isCancelled ?? false) {
+            if (!winner.isCompleted) winner.completeError(err, st);
+            return;
+          }
+          if (err is DioException && CancelToken.isCancel(err)) {
+            return;
+          }
+          lastErr = err;
+          finishedCount++;
+          if (finishedCount >= 2 && !winner.isCompleted) {
+            winner.complete((value: null, lastError: lastErr));
+          }
+        }),
+      );
+    }
+
+    hedgeTimer = Timer(_foregroundHedgeDelay, launchSecondary);
+
+    unawaited(
+      _fetchImageFromSingleUrl(item, primaryUrl, cancelToken: primaryToken).then((res) {
+        hedgeTimer?.cancel();
+        if (!winner.isCompleted) {
+          if (secondaryStarted) {
+            cancelChild(secondaryToken, 'hedged winner');
+          }
+          winner.complete((value: res, lastError: null));
+        }
+      }).catchError((Object err, StackTrace st) {
+        hedgeTimer?.cancel();
+        if (parentToken?.isCancelled ?? false) {
+          if (!winner.isCompleted) winner.completeError(err, st);
+          return;
+        }
+        if (err is DioException && CancelToken.isCancel(err)) {
+          return;
+        }
+        lastErr = err;
+        finishedCount++;
+        if (!secondaryStarted) {
+          launchSecondary();
+        } else if (finishedCount >= 2 && !winner.isCompleted) {
+          winner.complete((value: null, lastError: lastErr));
+        }
+      }),
+    );
+
+    final result = await winner.future;
+    hedgeTimer.cancel();
+    return result;
+  }
+
   @override
   Future<({Uint8List bytes, int scrambleNum})> fetchChapterImageRaw(
     ChapterImageItem item, {
     CancelToken? cancelToken,
+    bool foreground = false,
   }) async {
     final uri = Uri.tryParse(item.url);
     final candidateUrls = <String>[];
@@ -2138,49 +2349,53 @@ class DirectJmSource implements ComicDataSource {
       candidateUrls.add(item.url);
     }
 
+    if (cancelToken?.isCancelled ?? false) {
+      throw DioException.requestCancelled(
+        requestOptions: RequestOptions(path: candidateUrls.first),
+        reason: 'cancelled',
+      );
+    }
+
+    var startIdx = 0;
     Object? lastErr;
-    for (final targetUrl in candidateUrls) {
+    if (foreground && candidateUrls.length >= 2) {
+      try {
+        final hedged = await _fetchHedgedPair(
+          item,
+          candidateUrls[0],
+          candidateUrls[1],
+          parentToken: cancelToken,
+        );
+        if (hedged.value != null) return hedged.value!;
+        lastErr = hedged.lastError ?? lastErr;
+        startIdx = 2;
+      } on DioException catch (e) {
+        if (CancelToken.isCancel(e)) rethrow;
+        lastErr = e;
+        startIdx = 2;
+      } catch (e) {
+        lastErr = e;
+        startIdx = 2;
+      }
+    }
+
+    for (var i = startIdx; i < candidateUrls.length; i++) {
+      final targetUrl = candidateUrls[i];
       if (cancelToken?.isCancelled ?? false) {
         throw DioException.requestCancelled(requestOptions: RequestOptions(path: targetUrl), reason: 'cancelled');
       }
-      final host = Uri.tryParse(targetUrl)?.host ?? '';
-      final sw = Stopwatch()..start();
       try {
-        final resp = await _dio.get<List<int>>(
+        return await _fetchImageFromSingleUrl(
+          item,
           targetUrl,
           cancelToken: cancelToken,
-          options: Options(
-            responseType: ResponseType.bytes,
-            sendTimeout: const Duration(seconds: 6),
-            receiveTimeout: const Duration(seconds: 12),
-            headers: {
-              'X-Requested-With': 'com.JMComic3.app',
-              'Referer': 'https://${_orderedApiDomains.first}',
-            },
-          ),
         );
-        sw.stop();
-        final raw = Uint8List.fromList(resp.data ?? const []);
-        final contentType = resp.headers.value(Headers.contentTypeHeader);
-        if (raw.isEmpty || !JmImageDecoder.isSupportedImageBytes(raw, contentType: contentType)) {
-          _demoteImageHost(host);
-          lastErr = 'Invalid image payload (${contentType ?? 'unknown'}, ${raw.length}B) from $host';
-          continue;
-        }
-        _imageHealth.recordSuccess(host, latencyMs: sw.elapsedMilliseconds);
-        final num = JmImageDecoder.getNumByUrl(item.scrambleId, targetUrl);
-        return (bytes: raw, scrambleNum: num);
       } on _JmApiBusinessException {
-        sw.stop();
         rethrow;
       } on DioException catch (e) {
-        sw.stop();
         if (CancelToken.isCancel(e)) rethrow;
-        _demoteImageHost(host);
         lastErr = e;
       } catch (e) {
-        sw.stop();
-        _demoteImageHost(host);
         lastErr = e;
       }
     }

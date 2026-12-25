@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  server-and-web:
+  server-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,16 +19,8 @@ jobs:
         run: |
           pip install -e "./server[dev]"
           pytest server/tests -v
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Build web frontend
-        run: |
-          cd web
-          npm ci
-          npm run build
 
-  flutter-app:
+  flutter-android:
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -411,12 +403,154 @@ jobs:
         with:
           name: JMlis-v${{ steps.ver.outputs.version }}-symbols
           path: mobile/build/app/outputs/symbols/
-      - name: Attach APKs to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+
+  flutter-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+      - name: Read app version from pubspec.yaml
+        id: ver
+        working-directory: mobile
+        shell: pwsh
+        env:
+          GH_RUN_NUMBER: ${{ github.run_number }}
+          GH_REF: ${{ github.ref }}
+        run: |
+          $text = Get-Content -Path "pubspec.yaml" -Raw -Encoding UTF8
+          $m = [regex]::Match($text, "(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?")
+          $version = if ($m.Success) { $m.Groups[1].Value } else { "2.0.0" }
+          $pubBuild = if ($m.Success -and $m.Groups[2].Value) { [int]$m.Groups[2].Value } else { 1 }
+          $tagMatch = [regex]::Match($env:GH_REF, "^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$")
+          if ($tagMatch.Success) {
+            $version = $tagMatch.Groups[1].Value
+          }
+          $runNum = if ($env:GH_RUN_NUMBER) { [int]$env:GH_RUN_NUMBER } else { 1 }
+          $buildNum = [math]::Max($pubBuild, $runNum)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_number=$buildNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Bootstrap Windows runner
+        working-directory: mobile
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create . --platforms=windows --project-name jmlis --org com.jmlis.app
+          if (Test-Path "test/widget_test.dart") { Remove-Item -Force "test/widget_test.dart" }
+          $cmakePath = "windows/CMakeLists.txt"
+          $cmakeText = Get-Content -Path $cmakePath -Raw -Encoding UTF8
+          if ($cmakeText -notmatch "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS") {
+            $cmakeText = $cmakeText.Replace(
+              "add_definitions(-DUNICODE -D_UNICODE)",
+              "add_definitions(-DUNICODE -D_UNICODE)`nadd_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)"
+            )
+            Set-Content -Path $cmakePath -Value $cmakeText -Encoding UTF8 -NoNewline
+          }
+          Copy-Item -Force "packaging/windows/runner/win32_window.h" "windows/runner/win32_window.h"
+          Copy-Item -Force "packaging/windows/runner/win32_window.cpp" "windows/runner/win32_window.cpp"
+      - name: Install Flutter packages
+        working-directory: mobile
+        run: flutter pub get
+      - name: Apply JMlis Windows launcher icon
+        working-directory: mobile
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "windows/runner/resources" | Out-Null
+          Copy-Item -Force "assets/icon/app_icon.ico" "windows/runner/resources/app_icon.ico"
+      - name: Analyze Dart code
+        working-directory: mobile
+        run: flutter analyze --no-fatal-infos
+      - name: Run Flutter unit tests
+        working-directory: mobile
+        run: flutter test
+      - name: Build Windows Release
+        working-directory: mobile
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          BUILD_NUM: ${{ steps.ver.outputs.build_number }}
+        run: |
+          flutter build windows --release `
+            --build-name="$env:VER" `
+            --build-number="$env:BUILD_NUM" `
+            --dart-define=APP_VERSION="$env:VER" `
+            --dart-define=APP_BUILD="$env:BUILD_NUM"
+      - name: Package Windows Release ZIP
+        working-directory: mobile
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $srcDir = "build/windows/x64/runner/Release"
+          $outZip = "build/windows/JMlis-v$env:VER-windows-x64.zip"
+          if (Test-Path $outZip) { Remove-Item -Force $outZip }
+          Compress-Archive -Path "$srcDir/*" -DestinationPath $outZip -CompressionLevel Optimal
+          Get-Item $outZip | Select-Object Name, Length
+      - name: Build Windows Installer (Inno Setup)
+        working-directory: mobile
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $iscc = $null
+          $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($cmd) { $iscc = $cmd.Source }
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+          $releaseDir = (Resolve-Path "build/windows/x64/runner/Release").Path
+          $outDir = (Resolve-Path "build/windows").Path
+          & $iscc "/DMyAppVersion=$env:VER" "/DMySourceDir=$releaseDir" "/DMyOutputDir=$outDir" "packaging\windows\jmlis.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+          $setupExe = Join-Path $outDir "JMlis-v$env:VER-windows-x64-setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer not produced: $setupExe"
+          }
+          Get-Item $setupExe | Select-Object Name, Length
+      - name: Upload Windows Installer & Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: JMlis-v${{ steps.ver.outputs.version }}-windows-x64
+          path: |
+            mobile/build/windows/JMlis-v*-windows-x64-setup.exe
+            mobile/build/windows/JMlis-v*-windows-x64.zip
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [flutter-android, flutter-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+          pattern: JMlis-v*
+      - name: Inspect release assets
+        run: |
+          mkdir -p release-files
+          find release-artifacts -type f \( -name "*.apk" -o -name "*.zip" -o -name "*.exe" \) -exec cp {} release-files/ \;
+          ls -lh release-files
+      - name: Attach APKs and Windows ZIP to GitHub Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
-          files: mobile/build/app/outputs/release-apks/*.apk
+          files: release-files/*

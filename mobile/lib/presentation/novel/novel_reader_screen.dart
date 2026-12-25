@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/desktop/desktop_window_service.dart';
 import '../../core/i18n/app_i18n.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/utils/html_cleaner.dart';
 import '../../core/utils/opencc_converter.dart';
 import '../../data/models/comic_models.dart';
@@ -219,6 +223,8 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     }
   }
 
+  final FocusNode _keyboardFocusNode = FocusNode(debugLabel: 'novel_reader');
+
   @override
   void dispose() {
     _scrollSaveTimer?.cancel();
@@ -227,7 +233,70 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     _hudUnmountTimer?.cancel();
     _bannerTimer?.cancel();
     _scrollCtrl.dispose();
+    _keyboardFocusNode.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _handleKeyEvent(
+    FocusNode node,
+    KeyEvent event,
+    NovelChapterMetaModel? prevChap,
+    NovelChapterMetaModel? nextChap,
+  ) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      if (isDesktopPlatform && DesktopWindowService.instance.fullScreenNotifier.value) {
+        unawaited(DesktopWindowService.instance.exitFullScreenIfNeeded());
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.f11 && isDesktopPlatform) {
+      unawaited(DesktopWindowService.instance.toggleFullScreen());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyH) {
+      _toggleHud();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft && prevChap != null) {
+      _switchChapter(prevChap);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight && nextChap != null) {
+      _switchChapter(nextChap);
+      return KeyEventResult.handled;
+    }
+    if (_scrollCtrl.hasClients) {
+      final viewport = _scrollCtrl.position.viewportDimension;
+      double? delta;
+      if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.keyS) {
+        delta = 140;
+      } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.keyW) {
+        delta = -140;
+      } else if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.pageDown) {
+        delta = viewport * 0.82;
+      } else if (key == LogicalKeyboardKey.pageUp) {
+        delta = -viewport * 0.82;
+      }
+      if (delta != null) {
+        final target = (_scrollCtrl.offset + delta)
+            .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        unawaited(
+          _scrollCtrl.animateTo(
+            target,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+          ),
+        );
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   void _showModeBanner(String message) {
@@ -596,9 +665,17 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     final displayChapterTitle = _formatText(rawChapterTitle);
     final displayNovelTitle = _formatText(_novelTitle);
 
+    final horizontalPad = mq.size.width > 820
+        ? math.max(20.0, (mq.size.width - 780.0) * 0.5)
+        : 20.0;
+
     return CupertinoPageScaffold(
       backgroundColor: bg,
-      child: Stack(
+      child: Focus(
+        focusNode: _keyboardFocusNode,
+        autofocus: true,
+        onKeyEvent: (node, event) => _handleKeyEvent(node, event, prevChap, nextChap),
+        child: Stack(
         children: [
           Positioned.fill(
             child: GestureDetector(
@@ -627,9 +704,9 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
                           controller: _scrollCtrl,
                           physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                           padding: EdgeInsets.fromLTRB(
-                            20,
+                            horizontalPad,
                             topPad + 76,
-                            20,
+                            horizontalPad,
                             (bottomPad > 0 ? bottomPad : 14) + 132,
                           ),
                           children: [
@@ -1090,6 +1167,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
               ),
             ),
         ],
+      ),
       ),
     );
   }

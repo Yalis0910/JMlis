@@ -6,8 +6,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/i18n/app_i18n.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/storage/swr_snapshot_store.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
@@ -17,6 +19,7 @@ import '../novel/novel_detail_screen.dart';
 import '../novel/novel_reader_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 
 class LibraryScreen extends ConsumerStatefulWidget {
@@ -947,7 +950,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _loadLanLibrary({bool scan = false}) async {
-    if (ref.read(hybridControllerProvider).activeMode != ActiveMode.lanServer) return;
+    if (!ref.read(hybridControllerProvider).hasLanLibrary) return;
     setState(() => _lanLibLoading = true);
     try {
       final lan = ref.read(hybridControllerProvider.notifier).lanSource;
@@ -1102,7 +1105,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   void _syncDownloadPolling(List<ServerDownloadTask> list) {
     final hasActive = list.any((t) => t.status == 'running' || t.status == 'pending');
-    if (hasActive && _tab == 'downloads' && ref.read(hybridControllerProvider).activeMode == ActiveMode.lanServer) {
+    if (hasActive && _tab == 'downloads' && ref.read(hybridControllerProvider).isFullLanConnected) {
       _dlPollTimer ??= Timer.periodic(const Duration(milliseconds: 2500), (_) {
         if (!mounted || _tab != 'downloads') {
           _dlPollTimer?.cancel();
@@ -1186,7 +1189,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _loadDownloads({bool silent = false}) async {
-    if (ref.read(hybridControllerProvider).activeMode != ActiveMode.lanServer) return;
+    if (!ref.read(hybridControllerProvider).isFullLanConnected) return;
     if (!silent) setState(() => _dlLoading = true);
     try {
       final lan = ref.read(hybridControllerProvider.notifier).lanSource;
@@ -1285,97 +1288,159 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           _loadShelves();
         }
       }
+      final lanConnChanged = prev != null &&
+          prev.connectedServerUrl != next.connectedServerUrl &&
+          next.hasLanLibrary;
+      if (lanConnChanged && _tab == 'lan_lib') {
+        _loadLanLibrary();
+      }
     });
 
-    final activeMode = ref.watch(hybridControllerProvider.select((s) => s.activeMode));
+    final hasLanLibrary = ref.watch(hybridControllerProvider.select((s) => s.hasLanLibrary));
+    final isFullLan = ref.watch(hybridControllerProvider.select((s) => s.isFullLanConnected));
     final account = ref.watch(hybridControllerProvider.select((s) => s.account));
     final history = ref.watch(hybridControllerProvider.select((s) => s.history));
     final bookmarks = ref.watch(hybridControllerProvider.select((s) => s.bookmarks));
     final tracked = ref.watch(hybridControllerProvider.select((s) => s.tracked));
     final trackedUpdates = tracked.where((t) => t.hasUpdate).length;
-    final isLan = activeMode == ActiveMode.lanServer;
     final tabOptions = [
       (value: 'fav', label: i18n.s.libTabFav),
       (value: 'shelves', label: i18n.s.libTabShelves),
       (value: 'tracked', label: i18n.s.libTabTracked),
       (value: 'bookmarks', label: i18n.s.libTabBookmarks),
       (value: 'history', label: i18n.s.libTabHistory),
-      if (isLan) (value: 'lan_lib', label: i18n.s.libTabLanLib),
-      if (isLan) (value: 'downloads', label: i18n.s.libTabDownloads),
+      if (hasLanLibrary) (value: 'lan_lib', label: i18n.s.libTabLanLib),
+      if (isFullLan) (value: 'downloads', label: i18n.s.libTabDownloads),
     ];
     final currentTab = tabOptions.any((t) => t.value == _tab) ? _tab : 'fav';
+
+    final desktop = isDesktopLayout(context);
+    final rawTabSlivers = currentTab == 'fav'
+        ? _buildFavorites(context, account)
+        : currentTab == 'shelves'
+            ? _buildShelves(context)
+            : currentTab == 'tracked'
+                ? _buildTracked(context, tracked)
+                : currentTab == 'bookmarks'
+                    ? _buildBookmarks(context, bookmarks)
+                    : currentTab == 'history'
+                        ? _buildHistory(context, history)
+                        : currentTab == 'lan_lib'
+                            ? _buildLanLibrary(context)
+                            : _buildDownloads(context);
+    final framedTabSlivers = desktop
+        ? rawTabSlivers
+            .map<Widget>(
+              (s) => s is SliverFillRemaining
+                  ? s
+                  : DesktopSliverContentFrame(horizontalPadding: 12, sliver: s),
+            )
+            .toList()
+        : rawTabSlivers;
 
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
       child: CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: desktop
+            ? const ClampingScrollPhysics()
+            : const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text(i18n.s.libraryTitle),
-            backgroundColor: LiquidTokens.tintedGlassFill(context),
-            border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
-          ),
-          CupertinoSliverRefreshControl(
-            onRefresh: () async {
-              if (currentTab == 'fav') {
-                if (ref.read(hybridControllerProvider).favContentType == 'novel') {
-                  await _loadNovelFavorites();
-                } else {
-                  await _loadFavorites(forceRefresh: true);
-                }
-              } else if (currentTab == 'shelves') {
-                await Future.wait([
-                  _loadShelves(),
-                  ref.read(hybridControllerProvider.notifier).refreshOfflineState(),
-                ]);
-              } else if (currentTab == 'tracked') {
-                await _loadCloudTracked();
-              } else if (currentTab == 'lan_lib') {
-                await _loadLanLibrary(scan: true);
-              } else if (currentTab == 'downloads') {
-                await _loadDownloads();
-              }
-            },
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              child: LiquidEditorialTabBar<String>(
-                value: currentTab,
-                items: tabOptions,
-                dotValues: {if (trackedUpdates > 0) 'tracked'},
-                onChanged: (val) {
-                  setState(() => _tab = val);
-                  if (val != 'downloads') {
-                    _dlPollTimer?.cancel();
-                    _dlPollTimer = null;
-                  }
-                  if (val == 'fav') {
-                    if (ref.read(hybridControllerProvider).favContentType == 'novel') {
-                      if (_novelFavs.isEmpty && !_novelFavLoading) _loadNovelFavorites();
-                    } else if (_favResult == null) {
-                      _loadFavorites();
+          if (desktop)
+            DesktopPageHeader(
+              title: i18n.s.libraryTitle,
+              center: Align(
+                alignment: Alignment.centerLeft,
+                child: LiquidEditorialTabBar<String>(
+                  value: currentTab,
+                  items: tabOptions,
+                  dotValues: {if (trackedUpdates > 0) 'tracked'},
+                  onChanged: (val) {
+                    setState(() => _tab = val);
+                    if (val != 'downloads') {
+                      _dlPollTimer?.cancel();
+                      _dlPollTimer = null;
                     }
+                    if (val == 'fav') {
+                      if (ref.read(hybridControllerProvider).favContentType == 'novel') {
+                        if (_novelFavs.isEmpty && !_novelFavLoading) _loadNovelFavorites();
+                      } else if (_favResult == null) {
+                        _loadFavorites();
+                      }
+                    }
+                    if (val == 'tracked') _loadCloudTracked();
+                    if (val == 'shelves') {
+                      _loadShelves();
+                      ref.read(hybridControllerProvider.notifier).refreshOfflineState();
+                    }
+                    if (val == 'lan_lib') _loadLanLibrary();
+                    if (val == 'downloads') _loadDownloads();
+                  },
+                ),
+              ),
+            )
+          else ...[
+            CupertinoSliverNavigationBar(
+              largeTitle: Text(i18n.s.libraryTitle),
+              backgroundColor: LiquidTokens.tintedGlassFill(context),
+              border: Border(bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5)),
+            ),
+            CupertinoSliverRefreshControl(
+              onRefresh: () async {
+                if (currentTab == 'fav') {
+                  if (ref.read(hybridControllerProvider).favContentType == 'novel') {
+                    await _loadNovelFavorites();
+                  } else {
+                    await _loadFavorites(forceRefresh: true);
                   }
-                  if (val == 'tracked') _loadCloudTracked();
-                  if (val == 'shelves') {
-                    _loadShelves();
-                    ref.read(hybridControllerProvider.notifier).refreshOfflineState();
-                  }
-                  if (val == 'lan_lib') _loadLanLibrary();
-                  if (val == 'downloads') _loadDownloads();
-                },
+                } else if (currentTab == 'shelves') {
+                  await Future.wait([
+                    _loadShelves(),
+                    ref.read(hybridControllerProvider.notifier).refreshOfflineState(),
+                  ]);
+                } else if (currentTab == 'tracked') {
+                  await _loadCloudTracked();
+                } else if (currentTab == 'lan_lib') {
+                  await _loadLanLibrary(scan: true);
+                } else if (currentTab == 'downloads') {
+                  await _loadDownloads();
+                }
+              },
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: LiquidEditorialTabBar<String>(
+                  value: currentTab,
+                  items: tabOptions,
+                  dotValues: {if (trackedUpdates > 0) 'tracked'},
+                  onChanged: (val) {
+                    setState(() => _tab = val);
+                    if (val != 'downloads') {
+                      _dlPollTimer?.cancel();
+                      _dlPollTimer = null;
+                    }
+                    if (val == 'fav') {
+                      if (ref.read(hybridControllerProvider).favContentType == 'novel') {
+                        if (_novelFavs.isEmpty && !_novelFavLoading) _loadNovelFavorites();
+                      } else if (_favResult == null) {
+                        _loadFavorites();
+                      }
+                    }
+                    if (val == 'tracked') _loadCloudTracked();
+                    if (val == 'shelves') {
+                      _loadShelves();
+                      ref.read(hybridControllerProvider.notifier).refreshOfflineState();
+                    }
+                    if (val == 'lan_lib') _loadLanLibrary();
+                    if (val == 'downloads') _loadDownloads();
+                  },
+                ),
               ),
             ),
-          ),
-          if (currentTab == 'fav') ..._buildFavorites(context, account)
-          else if (currentTab == 'shelves') ..._buildShelves(context)
-          else if (currentTab == 'tracked') ..._buildTracked(context, tracked)
-          else if (currentTab == 'bookmarks') ..._buildBookmarks(context, bookmarks)
-          else if (currentTab == 'history') ..._buildHistory(context, history)
-          else if (currentTab == 'lan_lib') ..._buildLanLibrary(context)
-          else ..._buildDownloads(context),
-          const SliverToBoxAdapter(child: SizedBox(height: 112)),
+          ],
+          if (desktop) const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          ...framedTabSlivers,
+          SliverToBoxAdapter(child: SizedBox(height: desktop ? 36 : 112)),
         ],
       ),
     );
@@ -1948,7 +2013,121 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ),
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverList(
+        sliver: isDesktopLayout(context)
+            ? SliverLayoutBuilder(
+                builder: (ctx, constraints) {
+                  final cols = constraints.crossAxisExtent >= 1060
+                      ? 3
+                      : (constraints.crossAxisExtent >= 560 ? 2 : 1);
+                  return SliverGrid(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 12,
+                      mainAxisExtent: 108,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                  (ctx, idx) {
+                    final h = history[idx];
+                    final pct = h.totalPages > 0 ? ((h.pageIndex + 1) / h.totalPages).clamp(0.0, 1.0) : 0.0;
+                    final nav = resolveHistoryNavigation(
+                      h,
+                      offlineAlbums: offlineAlbums,
+                      lanLibrary: _lanLibrary,
+                    );
+                    final isNovel = nav.isNovel;
+                    final novelId = isNovel ? novelIdFromHistoryId(h.albumId) : '';
+                    final fallbackTitle = isNovel
+                        ? '${i18n.s.novelLocalBadge} #$novelId'
+                        : 'JM${h.albumId}';
+                    return LiquidSpringControl(
+                      onTap: () {
+                        if (isNovel) {
+                          Navigator.of(context, rootNavigator: true).push(
+                            CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
+                          );
+                        } else if (nav.isPdf) {
+                          showCupertinoDialog<void>(
+                            context: context,
+                            builder: (dCtx) => CupertinoAlertDialog(
+                              title: Text(h.title.isEmpty ? fallbackTitle : i18n.td(h.title)),
+                              content: Text(i18n.s.localPdfAlertMsg),
+                              actions: [
+                                CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(dCtx)),
+                              ],
+                            ),
+                          );
+                        } else if (nav.openReaderDirectly) {
+                          openReaderScreen(
+                            context,
+                            albumId: h.albumId,
+                            photoId: h.photoId,
+                            title: h.title,
+                            source: nav.readerSource,
+                            coverUrl: h.coverUrl,
+                            initialPage: h.pageIndex,
+                          );
+                        } else {
+                          openAlbumDetailScreen(context, h.albumId);
+                        }
+                      },
+                      child: LiquidSolidCard(
+                        borderRadius: 12,
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          children: [
+                            ModernCoverImage(coverUrl: h.coverUrl, width: 60, height: 86, borderRadius: 8),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    h.title.isEmpty ? fallbackTitle : i18n.td(h.title),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.25),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Container(
+                                      height: 4,
+                                      color: LiquidTokens.elevated(ctx),
+                                      alignment: Alignment.centerLeft,
+                                      child: FractionallySizedBox(
+                                        widthFactor: pct,
+                                        child: Container(color: LiquidTokens.accentStrong(ctx)),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    isNovel
+                                        ? i18n.fmt(i18n.s.chapterShortTpl, {'chapter': h.pageIndex + 1})
+                                        : i18n.fmt(i18n.s.pageShortTpl, {'page': h.pageIndex + 1}),
+                                    style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              onPressed: () => ctrl.deleteHistoryItem(h.albumId),
+                              child: const Icon(CupertinoIcons.trash, size: 16, color: CupertinoColors.systemRed),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                      childCount: history.length,
+                    ),
+                  );
+                },
+              )
+            : SliverList(
           delegate: SliverChildBuilderDelegate(
             (ctx, idx) {
               final h = history[idx];
@@ -2244,7 +2423,93 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       else
         SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverList.builder(
+        sliver: isDesktopLayout(context)
+            ? SliverLayoutBuilder(
+                builder: (ctx, constraints) {
+                  final cols = constraints.crossAxisExtent >= 1060
+                      ? 3
+                      : (constraints.crossAxisExtent >= 560 ? 2 : 1);
+                  return SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 12,
+                      mainAxisExtent: 92,
+                    ),
+                    itemCount: tracked.length,
+                itemBuilder: (ctx, idx) {
+                  final t = tracked[idx];
+                  return LiquidSpringControl(
+                    onTap: () => openAlbumDetailScreen(context, t.albumId),
+                    child: LiquidSolidCard(
+                      borderRadius: 12,
+                      padding: const EdgeInsets.all(10),
+                      child: Row(
+                        children: [
+                          ModernCoverImage(coverUrl: t.coverUrl, width: 50, height: 70, borderRadius: 8),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        t.title.isEmpty ? 'JM${t.albumId}' : i18n.td(t.title),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                    if (t.hasUpdate)
+                                      Container(
+                                        margin: const EdgeInsets.only(left: 6),
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: CupertinoColors.systemRed,
+                                          borderRadius: BorderRadius.circular(5),
+                                        ),
+                                        child: const Text(
+                                          'NEW',
+                                          style: TextStyle(color: CupertinoColors.white, fontSize: 9.5, fontWeight: FontWeight.w700),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  i18n.fmt(i18n.s.trackedChapterCountTpl, {'id': t.albumId, 'count': t.knownChapterCount}),
+                                  style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (t.hasUpdate)
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              onPressed: () => ctrl.ackTrackedUpdate(
+                                t.albumId,
+                                knownChapterCount: t.remoteChapterCount > 0 ? t.remoteChapterCount : null,
+                                latestPhotoId: t.latestPhotoId,
+                              ),
+                              child: Icon(CupertinoIcons.checkmark_circle, size: 19, color: LiquidTokens.accentStrong(ctx)),
+                            ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            onPressed: () => ctrl.untrackComic(t.albumId),
+                            child: const Icon(CupertinoIcons.trash, size: 17, color: CupertinoColors.systemRed),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+                  );
+                },
+              )
+            : SliverList.builder(
           itemCount: tracked.length,
           itemBuilder: (ctx, idx) {
             final t = tracked[idx];
@@ -2364,7 +2629,85 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         else
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverList.builder(
+            sliver: isDesktopLayout(context)
+                ? SliverLayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final cols = constraints.crossAxisExtent >= 1060
+                          ? 3
+                          : (constraints.crossAxisExtent >= 560 ? 2 : 1);
+                      return SliverGrid.builder(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 12,
+                          mainAxisExtent: 86,
+                        ),
+                        itemCount: _cloudTracked.length,
+                    itemBuilder: (ctx, idx) {
+                      final item = _cloudTracked[idx];
+                      return LiquidSpringControl(
+                        onTap: () => openAlbumDetailScreen(context, item.albumId),
+                        child: LiquidSolidCard(
+                          borderRadius: 12,
+                          padding: const EdgeInsets.all(10),
+                          child: Row(
+                            children: [
+                              ModernCoverImage(
+                                coverUrl: item.coverUrl,
+                                fallbacks: item.coverFallbacks,
+                                headers: item.coverHeaders,
+                                width: 46,
+                                height: 64,
+                                borderRadius: 7,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      item.title.isEmpty ? 'JM${item.albumId}' : i18n.td(item.title),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'JM${item.albumId}${item.updateAt.isNotEmpty ? ' · ${item.updateAt}' : ''}',
+                                      style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              CupertinoButton(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                onPressed: _togglingCloudTrackedIds.contains(item.albumId)
+                                    ? null
+                                    : () async {
+                                        setState(() => _togglingCloudTrackedIds.add(item.albumId));
+                                        try {
+                                          await ctrl.activeSource.toggleCloudTracking(item.albumId);
+                                          if (mounted) await _loadCloudTracked();
+                                        } catch (e) {
+                                          _showCloudFavError(e);
+                                        } finally {
+                                          if (mounted) setState(() => _togglingCloudTrackedIds.remove(item.albumId));
+                                        }
+                                      },
+                                child: _togglingCloudTrackedIds.contains(item.albumId)
+                                    ? const CupertinoActivityIndicator(radius: 8)
+                                    : const Icon(CupertinoIcons.trash, size: 16, color: CupertinoColors.systemRed),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                      );
+                    },
+                  )
+                : SliverList.builder(
               itemCount: _cloudTracked.length,
               itemBuilder: (ctx, idx) {
                 final item = _cloudTracked[idx];
@@ -2496,7 +2839,97 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     return [
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverList.builder(
+        sliver: isDesktopLayout(context)
+            ? SliverLayoutBuilder(
+                builder: (ctx, constraints) {
+                  final cols = constraints.crossAxisExtent >= 1060
+                      ? 3
+                      : (constraints.crossAxisExtent >= 560 ? 2 : 1);
+                  return SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 12,
+                      mainAxisExtent: 98,
+                    ),
+                    itemCount: bookmarks.length,
+                itemBuilder: (ctx, idx) {
+                  final b = bookmarks[idx];
+                  return LiquidSpringControl(
+                    onTap: () => openReaderScreen(
+                      context,
+                      albumId: b.albumId,
+                      photoId: b.photoId,
+                      title: b.title,
+                      source: b.source,
+                      coverUrl: b.coverUrl,
+                      initialPage: b.pageIndex,
+                    ),
+                    child: LiquidSolidCard(
+                      borderRadius: 12,
+                      padding: const EdgeInsets.all(10),
+                      child: Row(
+                        children: [
+                          ModernCoverImage(coverUrl: b.coverUrl, width: 52, height: 74, borderRadius: 8),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  b.title.isEmpty ? 'JM${b.albumId}' : i18n.td(b.title),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  i18n.fmt(i18n.s.bookmarkPageTpl, {
+                                    'chapter': b.chapterTitle.isNotEmpty ? '${i18n.td(b.chapterTitle)} · ' : '',
+                                    'page': b.pageIndex + 1,
+                                  }),
+                                  style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                ),
+                                if (b.note.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    i18n.fmt(i18n.s.notePrefixTpl, {'note': b.note}),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11.5, color: LiquidTokens.ink(ctx)),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            onPressed: () => _editBookmarkNote(b),
+                            child: Icon(CupertinoIcons.pencil, size: 16, color: LiquidTokens.accentStrong(ctx)),
+                          ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            onPressed: () => ref.read(hybridControllerProvider.notifier).toggleBookmark(
+                                  albumId: b.albumId,
+                                  photoId: b.photoId,
+                                  source: b.source,
+                                  title: b.title,
+                                  chapterTitle: b.chapterTitle,
+                                  coverUrl: b.coverUrl,
+                                  pageIndex: b.pageIndex,
+                                ),
+                            child: const Icon(CupertinoIcons.trash, size: 16, color: CupertinoColors.systemRed),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+                  );
+                },
+              )
+            : SliverList.builder(
           itemCount: bookmarks.length,
           itemBuilder: (ctx, idx) {
             final b = bookmarks[idx];
@@ -2694,6 +3127,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
+  Future<void> _revealSavedFile(String savedPath) async {
+    try {
+      if (isWindowsPlatform) {
+        await Process.run('explorer', ['/select,', savedPath]);
+        return;
+      }
+      final parent = File(savedPath).parent;
+      await launchUrl(Uri.directory(parent.path), mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
   Future<void> _openExportOfflineSheet(OfflineAlbumGroup group) async {
     final i18n = ref.read(appI18nProvider);
     final choice = await showCupertinoModalPopup<({String format, String mode})>(
@@ -2702,14 +3146,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         title: Text(i18n.fmt(i18n.s.exportTitleTpl, {'title': i18n.td(group.title)})),
         message: Text(i18n.s.exportDesc),
         actions: [
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx, (format: 'cbz', mode: 'share')),
-            child: Text(i18n.s.shareCbz),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx, (format: 'zip', mode: 'share')),
-            child: Text(i18n.s.shareZip),
-          ),
+          if (!isDesktopPlatform) ...[
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, (format: 'cbz', mode: 'share')),
+              child: Text(i18n.s.shareCbz),
+            ),
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, (format: 'zip', mode: 'share')),
+              child: Text(i18n.s.shareZip),
+            ),
+          ],
           CupertinoActionSheetAction(
             onPressed: () => Navigator.pop(ctx, (format: 'cbz', mode: 'save')),
             child: Text(i18n.s.saveCbz),
@@ -2798,7 +3244,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             builder: (ctx) => CupertinoAlertDialog(
               title: Text(i18n.s.exportSuccess),
               content: Text(i18n.fmt(i18n.s.exportSavedTpl, {'file': exported.fileName})),
-              actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+              actions: [
+                if (isDesktopPlatform && savedPath.isNotEmpty)
+                  CupertinoDialogAction(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      await _revealSavedFile(savedPath);
+                    },
+                    child: Text(i18n.s.desktopOpenFolder),
+                  ),
+                CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+              ],
             ),
           );
         }
@@ -3967,7 +4423,88 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     return [
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverList.builder(
+        sliver: isDesktopLayout(context)
+            ? SliverLayoutBuilder(
+                builder: (ctx, constraints) {
+                  final cols = constraints.crossAxisExtent >= 1060
+                      ? 3
+                      : (constraints.crossAxisExtent >= 560 ? 2 : 1);
+                  return SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 12,
+                      mainAxisExtent: 82,
+                    ),
+                    itemCount: _dlTasks.length,
+                itemBuilder: (ctx, idx) {
+                  final t = _dlTasks[idx];
+                  final active = t.status == 'running' || t.status == 'pending';
+                  return LiquidSolidCard(
+                    borderRadius: 12,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(
+                                t.title.isEmpty ? 'JM${t.albumId}' : i18n.td(t.title),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                i18n.fmt(i18n.s.serverDlMetaTpl, {
+                                  'status': t.status.toUpperCase(),
+                                  'progress': t.progress,
+                                  'done': t.completedCount,
+                                  'total': t.totalCount,
+                                }),
+                                style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (active)
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            onPressed: () async {
+                              await ref.read(hybridControllerProvider.notifier).lanSource.cancelServerDownload(t.taskId);
+                              _loadDownloads();
+                            },
+                            child: Text(i18n.s.cancel, style: const TextStyle(fontSize: 12.5)),
+                          )
+                        else ...[
+                          if (t.status == 'failed' || t.status == 'cancelled')
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              onPressed: () async {
+                                await ref.read(hybridControllerProvider.notifier).lanSource.retryServerDownload(t.taskId);
+                                _loadDownloads();
+                              },
+                              child: Text(i18n.s.retry, style: const TextStyle(fontSize: 12.5)),
+                            ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            onPressed: () async {
+                              await ref.read(hybridControllerProvider.notifier).lanSource.deleteServerDownload(t.taskId);
+                              _loadDownloads();
+                            },
+                            child: const Icon(CupertinoIcons.trash, size: 16, color: CupertinoColors.systemRed),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+                  );
+                },
+              )
+            : SliverList.builder(
           itemCount: _dlTasks.length,
           itemBuilder: (ctx, idx) {
             final t = _dlTasks[idx];

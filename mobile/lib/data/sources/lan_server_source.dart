@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../../core/utils/html_cleaner.dart';
 import '../models/comic_models.dart';
@@ -22,7 +24,17 @@ class LanServerSource implements ComicDataSource {
             receiveTimeout: const Duration(seconds: 20),
             headers: panelToken.isNotEmpty ? {'X-Panel-Token': panelToken} : null,
           ),
-        );
+        ) {
+    _dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        client.idleTimeout = const Duration(seconds: 30);
+        client.maxConnectionsPerHost = 12;
+        client.autoUncompress = true;
+        return client;
+      },
+    );
+  }
 
   @override
   ActiveMode get mode => ActiveMode.lanServer;
@@ -392,13 +404,16 @@ class LanServerSource implements ComicDataSource {
       cancelToken: cancelToken,
       options: Options(responseType: ResponseType.bytes),
     );
-    return Uint8List.fromList(resp.data ?? const []);
+    final data = resp.data;
+    if (data == null || data.isEmpty) return Uint8List(0);
+    return data is Uint8List ? data : Uint8List.fromList(data);
   }
 
   @override
   Future<({Uint8List bytes, int scrambleNum})> fetchChapterImageRaw(
     ChapterImageItem item, {
     CancelToken? cancelToken,
+    bool foreground = false,
   }) async {
     final bytes = await fetchChapterImageBytes(item, cancelToken: cancelToken);
     // 局域网服务端已提前反混淆完成，直接零混淆透传
@@ -1408,4 +1423,35 @@ class LanServerSource implements ComicDataSource {
       return (shelf: shelf, items: items);
     }).toList();
   }
+
+  Future<LanNetworkInfo> getNetworkInfo() async {
+    final resp = await _dio.get('/api/v2/system/network-info');
+    final data = resp.data is Map && resp.data['data'] is Map
+        ? Map<String, dynamic>.from(resp.data['data'] as Map)
+        : const <String, dynamic>{};
+    final urls = ((data['urls'] as List?) ?? const [])
+        .map((e) => '$e'.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return LanNetworkInfo(
+      port: parseJsonInt(data['port'], 8800),
+      urls: urls,
+      pinEnabled: data['pin_enabled'] == true,
+      pairingUri: '${data['pairing_uri'] ?? ''}'.trim(),
+    );
+  }
+}
+
+class LanNetworkInfo {
+  final int port;
+  final List<String> urls;
+  final bool pinEnabled;
+  final String pairingUri;
+
+  const LanNetworkInfo({
+    this.port = 8800,
+    this.urls = const [],
+    this.pinEnabled = false,
+    this.pairingUri = '',
+  });
 }

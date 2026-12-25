@@ -11,6 +11,7 @@ import '../../data/repositories/hybrid_controller.dart';
 import '../explore/explore_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
 import '../widgets/favorite_tags_widgets.dart';
 import '../widgets/liquid_glass.dart';
 
@@ -1008,17 +1009,20 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
               ),
             ),
           ),
-          if (showCovers)
+          if (showCovers && d.coverUrl.isNotEmpty)
             Positioned.fill(
-              child: Opacity(
-                opacity: 0.28,
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                  child: ModernCoverImage(
-                    coverUrl: d.coverUrl,
-                    fallbacks: d.coverFallbacks,
-                    borderRadius: 0,
-                    allowPreview: false,
+              child: RepaintBoundary(
+                child: Opacity(
+                  opacity: 0.28,
+                  child: ImageFiltered(
+                    imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: ModernCoverImage(
+                      coverUrl: d.coverUrl,
+                      fallbacks: d.coverFallbacks,
+                      borderRadius: 0,
+                      allowPreview: false,
+                      cacheWidthOverride: 96,
+                    ),
                   ),
                 ),
               ),
@@ -1321,31 +1325,32 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         await handleCollectTagAction(context, ref, d.tags.first, onSearchTag: openSearchForTag);
         return;
       }
-      final picked = await showCupertinoModalPopup<String>(
+      final picked = await showAdaptiveSheet<String>(
         context: context,
-        builder: (ctx) => ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-          child: LiquidGlassSurface(
-            variant: LiquidGlassVariant.tinted,
-            borderRadius: LiquidTokens.radiusSheet,
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-            child: SafeArea(
-              top: false,
+        maxWidth: 480,
+        builder: (ctx) {
+          final isDialog = isAdaptiveDialogPresentation(ctx);
+          final inner = SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 18 : 22),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.separator(ctx),
-                        borderRadius: BorderRadius.circular(999),
+                  if (!isDialog) ...[
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: LiquidTokens.separator(ctx),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
+                    const SizedBox(height: 12),
+                  ],
                   Text(i18n.s.tagsCollectTag, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 12),
                   Wrap(
@@ -1353,19 +1358,22 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                     runSpacing: 8,
                     children: [
                       for (final t in d.tags)
-                        GestureDetector(
-                          onTap: () => Navigator.pop(ctx, t),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: (localTags.any((l) => isTagMatched(l, t, i18n)) ||
-                                      (account.isLoggedIn && cloudTags.any((c) => isTagMatched(c.tag, t, i18n))))
-                                  ? LiquidTokens.accentSoft(ctx)
-                                  : LiquidTokens.solid(ctx),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: LiquidTokens.separator(ctx)),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => Navigator.pop(ctx, t),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: (localTags.any((l) => isTagMatched(l, t, i18n)) ||
+                                        (account.isLoggedIn && cloudTags.any((c) => isTagMatched(c.tag, t, i18n))))
+                                    ? LiquidTokens.accentSoft(ctx)
+                                    : LiquidTokens.solid(ctx),
+                                borderRadius: BorderRadius.circular(isDialog ? 8 : 999),
+                                border: Border.all(color: LiquidTokens.separator(ctx)),
+                              ),
+                              child: Text('#${i18n.td(t)}', style: const TextStyle(fontSize: 13)),
                             ),
-                            child: Text('#${i18n.td(t)}', style: const TextStyle(fontSize: 13)),
                           ),
                         ),
                     ],
@@ -1373,8 +1381,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 ],
               ),
             ),
-          ),
-        ),
+          );
+          if (isDialog) return inner;
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              child: inner,
+            ),
+          );
+        },
       );
       if (picked != null && context.mounted) {
         await handleCollectTagAction(context, ref, picked, onSearchTag: openSearchForTag);
@@ -1905,8 +1922,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   }
 
   Future<void> _openQuickBlockSheet(ComicDetail d) async {
-    await showCupertinoModalPopup<void>(
+    await showAdaptiveSheet<void>(
       context: context,
+      maxWidth: 480,
       builder: (ctx) => Consumer(
         builder: (ctx, ref, _) {
           final i18n = ref.watch(appI18nProvider);
@@ -1926,18 +1944,16 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             }
           }
 
-          return ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-            child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.tinted,
-              borderRadius: LiquidTokens.radiusSheet,
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+          final isDialog = isAdaptiveDialogPresentation(ctx);
+          final inner = SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 20 : 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!isDialog) ...[
                     Center(
                       child: Container(
                         width: 40,
@@ -1949,20 +1965,23 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text(i18n.s.albumQuickBlockTitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                    if (d.authors.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        i18n.s.albumQuickBlockAuthors,
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(ctx)),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final a in d.authors)
-                            GestureDetector(
+                  ],
+                  Text(i18n.s.albumQuickBlockTitle, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                  if (d.authors.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      i18n.s.albumQuickBlockAuthors,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(ctx)),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final a in d.authors)
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
                               onTap: () => toggleItem(a, BlockRuleScope.author),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1970,7 +1989,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                   color: _findMatchingBlockRule(blockedTags, a, BlockRuleScope.author, i18n) != null
                                       ? CupertinoColors.destructiveRed.withValues(alpha: 0.14)
                                       : LiquidTokens.solid(ctx),
-                                  borderRadius: BorderRadius.circular(999),
+                                  borderRadius: BorderRadius.circular(isDialog ? 8 : 999),
                                   border: Border.all(
                                     color: _findMatchingBlockRule(blockedTags, a, BlockRuleScope.author, i18n) != null
                                         ? CupertinoColors.destructiveRed
@@ -1980,22 +1999,25 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                 child: Text(i18n.td(a), style: const TextStyle(fontSize: 12.5)),
                               ),
                             ),
-                        ],
-                      ),
-                    ],
-                    if (d.tags.isNotEmpty) ...[
-                      const SizedBox(height: 14),
-                      Text(
-                        i18n.s.albumQuickBlockTags,
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(ctx)),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final tag in d.tags)
-                            GestureDetector(
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (d.tags.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      i18n.s.albumQuickBlockTags,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: LiquidTokens.muted(ctx)),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final tag in d.tags)
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
                               onTap: () => toggleItem(tag, BlockRuleScope.tag),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -2003,7 +2025,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                   color: _findMatchingBlockRule(blockedTags, tag, BlockRuleScope.tag, i18n) != null
                                       ? CupertinoColors.destructiveRed.withValues(alpha: 0.14)
                                       : LiquidTokens.solid(ctx),
-                                  borderRadius: BorderRadius.circular(999),
+                                  borderRadius: BorderRadius.circular(isDialog ? 8 : 999),
                                   border: Border.all(
                                     color: _findMatchingBlockRule(blockedTags, tag, BlockRuleScope.tag, i18n) != null
                                         ? CupertinoColors.destructiveRed
@@ -2013,12 +2035,21 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                 child: Text('#${i18n.td(tag)}', style: const TextStyle(fontSize: 12.5)),
                               ),
                             ),
-                        ],
-                      ),
-                    ],
+                          ),
+                      ],
+                    ),
                   ],
-                ),
+                ],
               ),
+            ),
+          );
+          if (isDialog) return inner;
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+            child: LiquidGlassSurface(
+              variant: LiquidGlassVariant.tinted,
+              borderRadius: LiquidTokens.radiusSheet,
+              child: inner,
             ),
           );
         },
@@ -2103,6 +2134,26 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         ? const <ComicEpisode>[]
         : (_epReverse ? d.episodes.reversed.toList() : d.episodes);
     final bottomInset = MediaQuery.of(context).padding.bottom;
+
+    if (d != null && !_loading && isDesktopLayout(context)) {
+      return _buildDesktopDetailPage(
+        context: context,
+        d: d,
+        i18n: i18n,
+        showCovers: showCovers,
+        isLoggedIn: isLoggedIn,
+        isTracked: isTracked,
+        isBlockedCollapsed: isBlockedCollapsed,
+        blockedMatch: blockedMatch,
+        blockedTags: blockedTags,
+        episodes: episodes,
+        historyMatch: historyMatch,
+        cachedPhotoIds: cachedPhotoIds,
+        taskByPhotoId: taskByPhotoId,
+        activeAlbumTasks: activeAlbumTasks,
+        downloadButtonLabel: downloadButtonLabel,
+      );
+    }
 
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
@@ -2449,6 +2500,799 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                       ),
                   ],
                 ),
+    );
+  }
+
+  Widget _buildDesktopDetailPage({
+    required BuildContext context,
+    required ComicDetail d,
+    required AppI18n i18n,
+    required bool showCovers,
+    required bool isLoggedIn,
+    required bool isTracked,
+    required bool isBlockedCollapsed,
+    required ParsedBlockRule? blockedMatch,
+    required List<String> blockedTags,
+    required List<ComicEpisode> episodes,
+    required HistoryRecord? historyMatch,
+    required Set<String> cachedPhotoIds,
+    required Map<String, OfflineDownloadTask> taskByPhotoId,
+    required List<OfflineDownloadTask> activeAlbumTasks,
+    required String downloadButtonLabel,
+  }) {
+    final account = ref.watch(hybridControllerProvider.select((s) => s.account));
+    final cloudTags = ref.watch(hybridControllerProvider.select((s) => s.cloudFavoriteTags));
+    final localTags = ref.watch(hybridControllerProvider.select((s) => s.settings.localFavoriteTags));
+    final visibleRelated = filterBlockedComics(d.related, blockedTags).take(12).toList();
+    final albumCode = _formatAlbumCode(d.albumId.isNotEmpty ? d.albumId : widget.albumId);
+
+    void openSearchQuery(String q) {
+      Navigator.of(context).push(
+        CupertinoPageRoute(
+          builder: (_) => ExploreScreen(initialQuery: q, initialSearchType: 'all'),
+        ),
+      );
+    }
+
+    return CupertinoPageScaffold(
+      backgroundColor: LiquidTokens.canvas(context),
+      child: Stack(
+        children: [
+          CustomScrollView(
+            physics: const ClampingScrollPhysics(),
+            slivers: [
+              DesktopSliverContentFrame(
+                maxWidth: 1240,
+                sliver: SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 22, 0, 20),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: Container(
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    LiquidTokens.lightSceneDeep,
+                                    LiquidTokens.lightScene,
+                                    Color(0xFF2D535E),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (showCovers && d.coverUrl.isNotEmpty)
+                            Positioned.fill(
+                              child: RepaintBoundary(
+                                child: Opacity(
+                                  opacity: 0.24,
+                                  child: ImageFiltered(
+                                    imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                                    child: ModernCoverImage(
+                                      coverUrl: d.coverUrl,
+                                      fallbacks: d.coverFallbacks,
+                                      borderRadius: 0,
+                                      allowPreview: false,
+                                      cacheWidthOverride: 96,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(26, 20, 28, 26),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    DesktopHoverButton(
+                                      label: i18n.s.back,
+                                      icon: CupertinoIcons.chevron_back,
+                                      variant: DesktopButtonVariant.ghost,
+                                      onDarkScene: true,
+                                      height: 32,
+                                      onTap: () => Navigator.of(context).pop(),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        onTap: () => _copyAlbumId(d.albumId.isNotEmpty ? d.albumId : widget.albumId),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                          decoration: BoxDecoration(
+                                            color: CupertinoColors.white.withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(7),
+                                            border: Border.all(
+                                              color: CupertinoColors.white.withValues(alpha: 0.22),
+                                              width: 0.7,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                albumCode,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: LiquidTokens.lightIce,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 5),
+                                              const Icon(
+                                                CupertinoIcons.doc_on_doc,
+                                                size: 12,
+                                                color: LiquidTokens.lightIce,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    if (isLoggedIn) ...[
+                                      DesktopHoverButton(
+                                        label: _cloudTracked ? i18n.s.cloudTracking : i18n.s.cloudTrack,
+                                        icon: _cloudTracked ? CupertinoIcons.cloud_fill : CupertinoIcons.cloud,
+                                        active: _cloudTracked,
+                                        variant: DesktopButtonVariant.ghost,
+                                        onDarkScene: true,
+                                        height: 32,
+                                        loading: _cloudTrackBusy,
+                                        onTap: _cloudTrackBusy ? null : _toggleCloudTrack,
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    DesktopHoverButton(
+                                      label: isTracked ? i18n.s.tracking : i18n.s.track,
+                                      icon: isTracked ? CupertinoIcons.bell_fill : CupertinoIcons.bell,
+                                      active: isTracked,
+                                      variant: DesktopButtonVariant.ghost,
+                                      onDarkScene: true,
+                                      height: 32,
+                                      loading: _trackBusy,
+                                      onTap: _trackBusy ? null : () => _toggleTrack(d),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 20),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(13),
+                                        border: Border.all(
+                                          color: CupertinoColors.white.withValues(alpha: 0.28),
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: CupertinoColors.black.withValues(alpha: 0.36),
+                                            blurRadius: 24,
+                                            offset: const Offset(0, 12),
+                                          ),
+                                        ],
+                                      ),
+                                      child: ModernCoverImage(
+                                        coverUrl: d.coverUrl,
+                                        fallbacks: d.coverFallbacks,
+                                        width: 196,
+                                        height: 272,
+                                        borderRadius: 12,
+                                        tapToPreview: true,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 26),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            i18n.td(d.title),
+                                            style: const TextStyle(
+                                              fontSize: 23,
+                                              fontWeight: FontWeight.w700,
+                                              height: 1.28,
+                                              color: CupertinoColors.white,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 10),
+                                          Text(
+                                            [
+                                              i18n.fmt(i18n.s.viewsCountTpl, {'count': d.views}),
+                                              i18n.fmt(i18n.s.likesCountTpl, {'count': d.likes}),
+                                              if (d.pageCount > 0) i18n.fmt(i18n.s.pagesUnitTpl, {'count': d.pageCount}),
+                                              if (d.pubDate.isNotEmpty && d.pubDate != '0')
+                                                i18n.fmt(i18n.s.pubDateTpl, {'date': d.pubDate}),
+                                            ].join('  ·  '),
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              color: CupertinoColors.white.withValues(alpha: 0.80),
+                                            ),
+                                          ),
+                                          if (d.authors.isNotEmpty || d.works.isNotEmpty || d.actors.isNotEmpty) ...[
+                                            const SizedBox(height: 14),
+                                            Wrap(
+                                              spacing: 7,
+                                              runSpacing: 7,
+                                              children: [
+                                                for (final a in d.authors)
+                                                  MouseRegion(
+                                                    cursor: SystemMouseCursors.click,
+                                                    child: GestureDetector(
+                                                      onTap: () => openSearchQuery(a),
+                                                      child: Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                                                        decoration: BoxDecoration(
+                                                          color: LiquidTokens.lightIce.withValues(alpha: 0.22),
+                                                          borderRadius: BorderRadius.circular(7),
+                                                        ),
+                                                        child: Text(
+                                                          i18n.fmt(i18n.s.authorBadgeTpl, {'name': i18n.td(a)}),
+                                                          style: const TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: LiquidTokens.lightSaltMist,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                for (final w in d.works)
+                                                  MouseRegion(
+                                                    cursor: SystemMouseCursors.click,
+                                                    child: GestureDetector(
+                                                      onTap: () => openSearchQuery(w),
+                                                      child: Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                                                        decoration: BoxDecoration(
+                                                          color: const Color(0x3393C5FD),
+                                                          borderRadius: BorderRadius.circular(7),
+                                                        ),
+                                                        child: Text(
+                                                          i18n.fmt(i18n.s.workBadgeTpl, {'name': i18n.td(w)}),
+                                                          style: const TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: CupertinoColors.white,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                for (final act in d.actors)
+                                                  MouseRegion(
+                                                    cursor: SystemMouseCursors.click,
+                                                    child: GestureDetector(
+                                                      onTap: () => openSearchQuery(act),
+                                                      child: Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                                                        decoration: BoxDecoration(
+                                                          color: const Color(0x33F4A2A6),
+                                                          borderRadius: BorderRadius.circular(7),
+                                                        ),
+                                                        child: Text(
+                                                          i18n.fmt(i18n.s.actorBadgeTpl, {'name': i18n.td(act)}),
+                                                          style: const TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: CupertinoColors.white,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ],
+                                          const SizedBox(height: 24),
+                                          if (!isBlockedCollapsed)
+                                            Wrap(
+                                              spacing: 10,
+                                              runSpacing: 10,
+                                              children: [
+                                                DesktopHoverButton(
+                                                  label: historyMatch != null
+                                                      ? i18n.fmt(i18n.s.continueReadingPageTpl, {'page': historyMatch.pageIndex + 1})
+                                                      : (d.episodes.length == 1 && d.pageCount > 0
+                                                          ? i18n.fmt(i18n.s.startReadingPagesTpl, {'pages': d.pageCount})
+                                                          : i18n.s.startReading),
+                                                  icon: CupertinoIcons.book_fill,
+                                                  variant: DesktopButtonVariant.secondary,
+                                                  onDarkScene: true,
+                                                  height: 40,
+                                                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                                                  fontSize: 13.5,
+                                                  onTap: d.episodes.isEmpty
+                                                      ? null
+                                                      : () async {
+                                                          await openReaderScreen(
+                                                            context,
+                                                            albumId: d.albumId,
+                                                            photoId: historyMatch?.photoId ?? d.episodes.first.photoId,
+                                                            title: d.title,
+                                                            coverUrl: d.coverUrl,
+                                                            initialPage: historyMatch?.pageIndex ?? 0,
+                                                            episodes: d.episodes,
+                                                          );
+                                                          if (mounted) _loadLocalShelfStatus();
+                                                        },
+                                                ),
+                                                if (isLoggedIn)
+                                                  DesktopHoverButton(
+                                                    label: _isFavorite ? i18n.s.favorited : i18n.s.favorite,
+                                                    icon: _isFavorite ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
+                                                    active: _isFavorite,
+                                                    variant: DesktopButtonVariant.secondary,
+                                                    onDarkScene: true,
+                                                    height: 40,
+                                                    loading: _favBusy,
+                                                    onTap: _favBusy ? null : _toggleFavorite,
+                                                  ),
+                                                GestureDetector(
+                                                  onLongPress: () => _openLocalShelfPicker(d),
+                                                  child: DesktopHoverButton(
+                                                    label: _localShelfIds.length > 1
+                                                        ? i18n.fmt(i18n.s.localFavSavedCountTpl, {'count': _localShelfIds.length})
+                                                        : i18n.s.localFavBtn,
+                                                    icon: _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                                    active: _localShelfIds.isNotEmpty,
+                                                    variant: DesktopButtonVariant.secondary,
+                                                    onDarkScene: true,
+                                                    height: 40,
+                                                    loading: _localFavBusy,
+                                                    onTap: _localFavBusy ? null : () => _handleLocalFavTap(d),
+                                                  ),
+                                                ),
+                                                DesktopHoverButton(
+                                                  label: downloadButtonLabel,
+                                                  icon: cachedPhotoIds.isNotEmpty
+                                                      ? CupertinoIcons.checkmark_circle_fill
+                                                      : CupertinoIcons.arrow_down_to_line,
+                                                  variant: DesktopButtonVariant.secondary,
+                                                  onDarkScene: true,
+                                                  height: 40,
+                                                  loading: activeAlbumTasks.isNotEmpty,
+                                                  onTap: () => _openDownloadSheet(d),
+                                                ),
+                                              ],
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (isBlockedCollapsed)
+                DesktopSliverContentFrame(
+                  maxWidth: 960,
+                  sliver: SliverToBoxAdapter(
+                    child: LiquidSolidCard(
+                      padding: const EdgeInsets.all(22),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(CupertinoIcons.nosign, size: 19, color: CupertinoColors.destructiveRed),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  i18n.fmt(i18n.s.albumBlockedBannerTitleTpl, {'rule': blockedMatch!.raw}),
+                                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            i18n.s.albumBlockedBannerDesc,
+                            style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
+                          ),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              DesktopHoverButton(
+                                label: i18n.s.back,
+                                variant: DesktopButtonVariant.secondary,
+                                onTap: () => Navigator.of(context).pop(),
+                              ),
+                              const SizedBox(width: 10),
+                              DesktopHoverButton(
+                                label: i18n.s.albumBlockedReveal,
+                                variant: DesktopButtonVariant.primary,
+                                onTap: () => setState(() => _revealBlocked = true),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else
+                DesktopSliverContentFrame(
+                  maxWidth: 1240,
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 64,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (d.tags.isNotEmpty || d.authors.isNotEmpty) ...[
+                                LiquidSolidCard(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Wrap(
+                                    spacing: 7,
+                                    runSpacing: 7,
+                                    children: [
+                                      for (final t in d.tags)
+                                        MouseRegion(
+                                          cursor: SystemMouseCursors.click,
+                                          child: GestureDetector(
+                                            onTap: () => openSearchQuery(t),
+                                            onLongPress: () => handleCollectTagAction(context, ref, t, onSearchTag: openSearchQuery),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                                              decoration: BoxDecoration(
+                                                color: (localTags.any((l) => isTagMatched(l, t, i18n)) ||
+                                                        (account.isLoggedIn && cloudTags.any((c) => isTagMatched(c.tag, t, i18n))))
+                                                    ? LiquidTokens.accentSoft(context)
+                                                    : LiquidTokens.elevated(context),
+                                                borderRadius: BorderRadius.circular(7),
+                                                border: Border.all(color: LiquidTokens.separator(context), width: 0.7),
+                                              ),
+                                              child: Text(
+                                                '#${i18n.td(t)}',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: (localTags.any((l) => isTagMatched(l, t, i18n)) ||
+                                                          (account.isLoggedIn && cloudTags.any((c) => isTagMatched(c.tag, t, i18n))))
+                                                      ? LiquidTokens.accentStrong(context)
+                                                      : LiquidTokens.ink(context),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      if (d.tags.isNotEmpty)
+                                        DesktopHoverButton(
+                                          label: i18n.s.tagsCollectTag,
+                                          icon: CupertinoIcons.bookmark_fill,
+                                          variant: DesktopButtonVariant.secondary,
+                                          height: 28,
+                                          fontSize: 11.5,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                                          onTap: () => handleCollectTagAction(context, ref, d.tags.first, onSearchTag: openSearchQuery),
+                                        ),
+                                      DesktopHoverButton(
+                                        label: i18n.s.albumQuickBlock,
+                                        icon: CupertinoIcons.nosign,
+                                        variant: DesktopButtonVariant.danger,
+                                        height: 28,
+                                        fontSize: 11.5,
+                                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                                        onTap: () => _openQuickBlockSheet(d),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
+                              if (d.description.trim().isNotEmpty) ...[
+                                LiquidSolidCard(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Text(
+                                    i18n.td(d.description.trim()),
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.6,
+                                      color: LiquidTokens.ink(context),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
+                              LiquidSolidCard(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          i18n.fmt(i18n.s.tabChaptersTpl, {'count': d.episodes.length}),
+                                          style: TextStyle(
+                                            fontSize: 15.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: LiquidTokens.ink(context),
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        DesktopHoverButton(
+                                          label: _epReverse ? i18n.s.reverseOrder : i18n.s.forwardOrder,
+                                          icon: CupertinoIcons.arrow_up_arrow_down,
+                                          variant: DesktopButtonVariant.ghost,
+                                          height: 28,
+                                          fontSize: 12,
+                                          onTap: () => setState(() => _epReverse = !_epReverse),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        DesktopHoverButton(
+                                          label: i18n.s.downloadBtn,
+                                          icon: CupertinoIcons.arrow_down_to_line,
+                                          variant: DesktopButtonVariant.secondary,
+                                          height: 28,
+                                          fontSize: 12,
+                                          onTap: () => _openDownloadSheet(d),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    if (episodes.isEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 20),
+                                        child: Center(
+                                          child: Text(
+                                            i18n.s.noChapters,
+                                            style: TextStyle(color: LiquidTokens.muted(context), fontSize: 13),
+                                          ),
+                                        ),
+                                      )
+                                    else
+                                      LayoutBuilder(
+                                        builder: (ctx, constraints) {
+                                          final cols = constraints.maxWidth >= 640 ? 4 : (constraints.maxWidth >= 420 ? 3 : 2);
+                                          return GridView.builder(
+                                            shrinkWrap: true,
+                                            physics: const NeverScrollableScrollPhysics(),
+                                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                              crossAxisCount: cols,
+                                              mainAxisSpacing: 8,
+                                              crossAxisSpacing: 8,
+                                              mainAxisExtent: 44,
+                                            ),
+                                            itemCount: episodes.length,
+                                            itemBuilder: (_, idx) {
+                                              final ep = episodes[idx];
+                                              final isLastRead = historyMatch?.photoId == ep.photoId;
+                                              final isCached = cachedPhotoIds.contains(ep.photoId);
+                                              final task = taskByPhotoId[ep.photoId];
+                                              final label = ep.name.trim().isNotEmpty
+                                                  ? i18n.td(ep.name.trim())
+                                                  : i18n.fmt(i18n.s.chapterLabelTpl, {'index': ep.index, 'name': ''}).trim();
+                                              return MouseRegion(
+                                                cursor: SystemMouseCursors.click,
+                                                child: GestureDetector(
+                                                  onTap: () async {
+                                                    await openReaderScreen(
+                                                      context,
+                                                      albumId: d.albumId,
+                                                      photoId: ep.photoId,
+                                                      title: d.title,
+                                                      coverUrl: d.coverUrl,
+                                                      initialPage: isLastRead ? (historyMatch?.pageIndex ?? 0) : 0,
+                                                      episodes: d.episodes,
+                                                    );
+                                                    if (mounted) _loadLocalShelfStatus();
+                                                  },
+                                                  child: Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                                    decoration: BoxDecoration(
+                                                      color: isLastRead
+                                                          ? LiquidTokens.accentSoft(ctx)
+                                                          : LiquidTokens.elevated(ctx).withValues(alpha: 0.72),
+                                                      borderRadius: BorderRadius.circular(9),
+                                                      border: Border.all(
+                                                        color: isLastRead
+                                                            ? LiquidTokens.accent(ctx).withValues(alpha: 0.55)
+                                                            : LiquidTokens.separator(ctx),
+                                                        width: 0.8,
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      children: [
+                                                        Expanded(
+                                                          child: Text(
+                                                            label,
+                                                            maxLines: 1,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 12.5,
+                                                              fontWeight: isLastRead ? FontWeight.w700 : FontWeight.w500,
+                                                              color: isLastRead
+                                                                  ? LiquidTokens.accentStrong(ctx)
+                                                                  : LiquidTokens.ink(ctx),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        if (task != null && task.status.isActive)
+                                                          const CupertinoActivityIndicator(radius: 6)
+                                                        else if (isCached)
+                                                          Icon(
+                                                            CupertinoIcons.checkmark_circle_fill,
+                                                            size: 13,
+                                                            color: LiquidTokens.isDark(ctx)
+                                                                ? LiquidTokens.successDark
+                                                                : LiquidTokens.successLight,
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          );
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              if (visibleRelated.isNotEmpty) ...[
+                                const SizedBox(height: 22),
+                                DesktopHorizontalShelf(
+                                  title: i18n.s.relatedComics,
+                                  itemCount: visibleRelated.length,
+                                  height: 266,
+                                  itemSpacing: 12,
+                                  itemBuilder: (ctx, i) {
+                                    final rel = visibleRelated[i];
+                                    return SizedBox(
+                                      width: 158,
+                                      child: ModernComicCard(
+                                        album: rel,
+                                        onTap: () => openAlbumDetailScreen(
+                                          context,
+                                          rel.albumId,
+                                          initialSummary: rel,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 22),
+                        Expanded(
+                          flex: 36,
+                          child: LiquidSolidCard(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        i18n.fmt(i18n.s.tabCommentsTpl, {'count': d.commentCount}),
+                                        style: TextStyle(
+                                          fontSize: 15.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: LiquidTokens.ink(context),
+                                        ),
+                                      ),
+                                    ),
+                                    DesktopHoverButton(
+                                      label: i18n.s.postCommentTitle,
+                                      icon: CupertinoIcons.chat_bubble_text,
+                                      variant: DesktopButtonVariant.secondary,
+                                      height: 28,
+                                      fontSize: 12,
+                                      onTap: () => _openPostComment(),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                if (_commentsLoading)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 28),
+                                    child: Center(child: CupertinoActivityIndicator()),
+                                  )
+                                else if (_comments.isEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 28),
+                                    child: Center(
+                                      child: Text(
+                                        i18n.s.noComments,
+                                        style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
+                                      ),
+                                    ),
+                                  )
+                                else ...[
+                                  for (final c in _comments)
+                                    CommentCardTile(
+                                      comment: c,
+                                      onReply: () => _openPostComment(replyTo: c),
+                                    ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      DesktopHoverButton(
+                                        label: i18n.s.prevPage,
+                                        variant: DesktopButtonVariant.ghost,
+                                        height: 30,
+                                        onTap: _commentPage > 1
+                                            ? () => _loadCommentsPage(_commentPage - 1)
+                                            : null,
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                                        child: Text(
+                                          '$_commentPage',
+                                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                      DesktopHoverButton(
+                                        label: i18n.s.nextPage,
+                                        variant: DesktopButtonVariant.ghost,
+                                        height: 30,
+                                        onTap: _comments.length >= 10
+                                            ? () => _loadCommentsPage(_commentPage + 1)
+                                            : null,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 40)),
+            ],
+          ),
+          if (_actionBanner != null)
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: 24,
+              child: IgnorePointer(
+                child: Center(
+                  child: LiquidGlassSurface(
+                    variant: LiquidGlassVariant.tinted,
+                    onDarkScene: true,
+                    borderRadius: 10,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                    child: Text(
+                      _actionBanner!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: CupertinoColors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

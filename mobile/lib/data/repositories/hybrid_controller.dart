@@ -10,9 +10,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/desktop/desktop_lan_server.dart';
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/storage/media_disk_cache.dart';
+import '../../core/storage/offline_storage_helper.dart';
 import '../../core/storage/secure_credential_store.dart';
 import '../../core/utils/opencc_converter.dart';
 import '../models/comic_models.dart';
@@ -52,6 +55,15 @@ class HybridSettings {
   final AppLanguage language;
   final RemoteConversionMode remoteConversionMode;
   final int gridColumns;
+  final bool desktopLanHostEnabled;
+  final int desktopLanHostPort;
+  final String desktopLanHostPin;
+  final String offlineDownloadDir;
+  final String customHiddenCoverPath;
+
+  static const String defaultDesktopServerUrl = 'http://127.0.0.1:8800';
+  static const String defaultMobileServerUrl = 'http://192.168.1.10:8800';
+  static const int defaultDesktopLanHostPort = 8800;
 
   static const List<String> defaultLocalFavoriteTags = [
     '同人',
@@ -63,9 +75,9 @@ class HybridSettings {
     '韩漫',
   ];
 
-  /// Normalizes persisted/user grid column counts: `0` means Auto, `2..4` fixed.
+  /// Normalizes persisted/user grid column counts: `0` means Auto, `2..6` fixed.
   static int sanitizeGridColumns(int value) =>
-      (value == 2 || value == 3 || value == 4) ? value : 0;
+      (value >= 2 && value <= 6) ? value : 0;
 
   const HybridSettings({
     this.serverUrl = 'http://192.168.1.10:8800',
@@ -98,6 +110,11 @@ class HybridSettings {
     this.language = AppLanguage.zhHans,
     this.remoteConversionMode = RemoteConversionMode.auto,
     this.gridColumns = 0,
+    this.desktopLanHostEnabled = false,
+    this.desktopLanHostPort = defaultDesktopLanHostPort,
+    this.desktopLanHostPin = '',
+    this.offlineDownloadDir = '',
+    this.customHiddenCoverPath = '',
   });
 
   bool get darkMode => themeMode == AppThemeMode.dark;
@@ -141,6 +158,11 @@ class HybridSettings {
     AppLanguage? language,
     RemoteConversionMode? remoteConversionMode,
     int? gridColumns,
+    bool? desktopLanHostEnabled,
+    int? desktopLanHostPort,
+    String? desktopLanHostPin,
+    String? offlineDownloadDir,
+    String? customHiddenCoverPath,
   }) =>
       HybridSettings(
         serverUrl: serverUrl ?? this.serverUrl,
@@ -178,12 +200,18 @@ class HybridSettings {
         language: language ?? this.language,
         remoteConversionMode: remoteConversionMode ?? this.remoteConversionMode,
         gridColumns: sanitizeGridColumns(gridColumns ?? this.gridColumns),
+        desktopLanHostEnabled: desktopLanHostEnabled ?? this.desktopLanHostEnabled,
+        desktopLanHostPort: (desktopLanHostPort ?? this.desktopLanHostPort).clamp(1024, 65535),
+        desktopLanHostPin: desktopLanHostPin ?? this.desktopLanHostPin,
+        offlineDownloadDir: offlineDownloadDir ?? this.offlineDownloadDir,
+        customHiddenCoverPath: customHiddenCoverPath ?? this.customHiddenCoverPath,
       );
 }
 
 class LanProbeResult {
   final bool lanReachable;
   final bool pinAuthFailed;
+  final bool isSyncOnlyHost;
   final int latencyMs;
   final String matchedUrl;
   final String message;
@@ -191,6 +219,7 @@ class LanProbeResult {
   const LanProbeResult({
     required this.lanReachable,
     this.pinAuthFailed = false,
+    this.isSyncOnlyHost = false,
     this.latencyMs = 0,
     this.matchedUrl = '',
     required this.message,
@@ -203,7 +232,9 @@ class HybridState {
   final bool probing;
   final int? lanLatencyMs;
   final String? connectedServerUrl;
+  final bool lanSyncOnly;
   final bool pinAuthRequired;
+  final DesktopLanHostStatus desktopLanHost;
   final bool checkingUpdate;
   final AppReleaseInfo? latestRelease;
   final List<HistoryRecord> history;
@@ -225,7 +256,9 @@ class HybridState {
     this.probing = false,
     this.lanLatencyMs,
     this.connectedServerUrl,
+    this.lanSyncOnly = false,
     this.pinAuthRequired = false,
+    this.desktopLanHost = const DesktopLanHostStatus(),
     this.checkingUpdate = false,
     this.latestRelease,
     this.history = const [],
@@ -242,14 +275,22 @@ class HybridState {
     this.resolvedTagsVersion = 0,
   });
 
+  bool get isFullLanConnected =>
+      activeMode == ActiveMode.lanServer && connectedServerUrl != null && !lanSyncOnly;
+  bool get hasLanSync => connectedServerUrl != null;
+  bool get hasLanLibrary => connectedServerUrl != null;
+  bool get isDesktopSyncConnected => connectedServerUrl != null && lanSyncOnly;
+
   HybridState copyWith({
     HybridSettings? settings,
     ActiveMode? activeMode,
     bool? probing,
     int? lanLatencyMs,
     String? connectedServerUrl,
+    bool? lanSyncOnly,
     bool clearLanTelemetry = false,
     bool? pinAuthRequired,
+    DesktopLanHostStatus? desktopLanHost,
     bool? checkingUpdate,
     AppReleaseInfo? latestRelease,
     bool clearLatestRelease = false,
@@ -272,7 +313,9 @@ class HybridState {
         probing: probing ?? this.probing,
         lanLatencyMs: clearLanTelemetry ? null : (lanLatencyMs ?? this.lanLatencyMs),
         connectedServerUrl: clearLanTelemetry ? null : (connectedServerUrl ?? this.connectedServerUrl),
+        lanSyncOnly: clearLanTelemetry ? false : (lanSyncOnly ?? this.lanSyncOnly),
         pinAuthRequired: pinAuthRequired ?? this.pinAuthRequired,
+        desktopLanHost: desktopLanHost ?? this.desktopLanHost,
         checkingUpdate: checkingUpdate ?? this.checkingUpdate,
         latestRelease: clearLatestRelease ? null : (latestRelease ?? this.latestRelease),
         history: history ?? this.history,
@@ -290,7 +333,8 @@ class HybridState {
       );
 }
 
-class HybridController extends StateNotifier<HybridState> {
+class HybridController extends StateNotifier<HybridState>
+    implements DesktopLanSyncDelegate {
   static bool initialAppLockEnabled = false;
   static int initialAppLockTimeoutSeconds = 60;
 
@@ -366,6 +410,12 @@ class HybridController extends StateNotifier<HybridState> {
   static const _kDeletedShelves = 'hybrid_deleted_shelves';
   static const _kDeletedShelfItems = 'hybrid_deleted_shelf_items';
   static const _kFavContentType = 'hybrid_fav_content_type';
+  static const _kDesktopLanHostEnabled = 'hybrid_desktop_lan_host_enabled';
+  static const _kDesktopLanHostPort = 'hybrid_desktop_lan_host_port';
+  static const _kDesktopLanHostPin = 'hybrid_desktop_lan_host_pin';
+  static const _kDesktopLanHostSalt = 'hybrid_desktop_lan_host_salt';
+  static const _kOfflineDownloadDir = 'hybrid_offline_download_dir';
+  static const _kCustomHiddenCoverPath = 'hybrid_custom_hidden_cover_path';
 
   final Map<String, List<String>> _resolvedTagsCache = <String, List<String>>{};
   final Set<String> _attemptedEmptyTagIds = <String>{};
@@ -373,8 +423,29 @@ class HybridController extends StateNotifier<HybridState> {
 
   final SecureCredentialStore _credentialStore = const FlutterSecureCredentialStore();
   late final DirectJmSource _directSource = DirectJmSource(credentialStore: _credentialStore);
+  late final DesktopLanServer _desktopLanServer = DesktopLanServer(
+    delegate: this,
+    onClientActivity: _onDesktopLanClientActivity,
+  );
   LanServerSource? _lanSource;
-  String? _cachedOfflineRootPath;
+  String _desktopLanHostSalt = '';
+
+  @override
+  void dispose() {
+    unawaited(_desktopLanServer.stop());
+    super.dispose();
+  }
+
+  void _onDesktopLanClientActivity(String clientIp, int timestampMs) {
+    if (!mounted) return;
+    state = state.copyWith(
+      desktopLanHost: state.desktopLanHost.copyWith(
+        lastSyncAtMs: timestampMs,
+        lastClientIp: clientIp,
+      ),
+    );
+  }
+  String? _defaultOfflineRootPath;
   bool _startupUpdateChecked = false;
   bool _offlineWorkerRunning = false;
   final Map<String, CancelToken> _offlineCancelTokens = {};
@@ -502,7 +573,10 @@ class HybridController extends StateNotifier<HybridState> {
         ? CoverPrivacyMode.values[privacyIdx.clamp(0, CoverPrivacyMode.values.length - 1)]
         : ((prefs.getBool(_kShowCovers) ?? true) ? CoverPrivacyMode.show : CoverPrivacyMode.hide);
 
-    final rawServerUrl = prefs.getString(_kServerUrl) ?? 'http://192.168.1.10:8800';
+    final rawServerUrl = prefs.getString(_kServerUrl) ??
+        (isDesktopPlatform
+            ? HybridSettings.defaultDesktopServerUrl
+            : HybridSettings.defaultMobileServerUrl);
     final rawProxyUrl = prefs.getString(_kProxyUrl) ?? '';
     final rawProxyUser = prefs.getString(_kProxyUsername) ?? '';
     final rawProxyPass = prefs.getString(_kProxyPassword) ?? '';
@@ -524,6 +598,12 @@ class HybridController extends StateNotifier<HybridState> {
 
     final langIdx = prefs.getInt(_kLanguage) ?? 0;
     final convIdx = prefs.getInt(_kRemoteConversionMode) ?? 0;
+    _desktopLanHostSalt = prefs.getString(_kDesktopLanHostSalt) ?? '';
+    final hostEnabled = prefs.getBool(_kDesktopLanHostEnabled) ?? false;
+    final hostPort = (prefs.getInt(_kDesktopLanHostPort) ?? HybridSettings.defaultDesktopLanHostPort).clamp(1024, 65535);
+    final hostPin = prefs.getString(_kDesktopLanHostPin) ?? '';
+    final offlineDir = normalizeOfflineStoragePath(prefs.getString(_kOfflineDownloadDir) ?? '');
+    final customHiddenCover = (prefs.getString(_kCustomHiddenCoverPath) ?? '').trim();
     final loaded = HybridSettings(
       serverUrl: rawServerUrl,
       panelToken: prefs.getString(_kPanelToken) ?? '',
@@ -561,6 +641,11 @@ class HybridController extends StateNotifier<HybridState> {
       language: AppLanguage.values[langIdx.clamp(0, AppLanguage.values.length - 1)],
       remoteConversionMode: RemoteConversionMode.values[convIdx.clamp(0, RemoteConversionMode.values.length - 1)],
       gridColumns: HybridSettings.sanitizeGridColumns(prefs.getInt(_kGridColumns) ?? 0),
+      desktopLanHostEnabled: hostEnabled,
+      desktopLanHostPort: hostPort,
+      desktopLanHostPin: hostPin,
+      offlineDownloadDir: offlineDir,
+      customHiddenCoverPath: customHiddenCover,
     );
     if (loaded.convertRemoteToSimplified) {
       unawaited(OpenCcManager.instance.ensureInitialized());
@@ -587,7 +672,134 @@ class HybridController extends StateNotifier<HybridState> {
     );
     unawaited(_cleanupStaleExportTempFiles());
     await refreshOfflineState(normalizeInterruptedTasks: true);
+    if (isDesktopPlatform && loaded.desktopLanHostEnabled) {
+      await _applyDesktopLanHost(
+        enabled: true,
+        port: loaded.desktopLanHostPort,
+        pin: loaded.desktopLanHostPin,
+      );
+    }
     await probeAndSwitch();
+  }
+
+  Future<String> _ensureDesktopLanSalt() async {
+    if (_desktopLanHostSalt.isNotEmpty) return _desktopLanHostSalt;
+    final prefs = await SharedPreferences.getInstance();
+    final existing = prefs.getString(_kDesktopLanHostSalt) ?? '';
+    if (existing.isNotEmpty) {
+      _desktopLanHostSalt = existing;
+      return existing;
+    }
+    final generated = generateDesktopLanSalt();
+    _desktopLanHostSalt = generated;
+    await prefs.setString(_kDesktopLanHostSalt, generated);
+    return generated;
+  }
+
+  Future<DesktopLanHostStatus> _applyDesktopLanHost({
+    required bool enabled,
+    required int port,
+    required String pin,
+  }) async {
+    final safePort = port.clamp(1024, 65535);
+    final cleanPin = pin.trim();
+    if (!enabled) {
+      final stopped = await _desktopLanServer.stop();
+      if (mounted) {
+        state = state.copyWith(
+          desktopLanHost: stopped.copyWith(port: safePort),
+        );
+      }
+      return stopped;
+    }
+    final salt = await _ensureDesktopLanSalt();
+    if (mounted) {
+      state = state.copyWith(
+        desktopLanHost: state.desktopLanHost.copyWith(
+          starting: true,
+          port: safePort,
+          pinEnabled: cleanPin.isNotEmpty,
+          clearError: true,
+        ),
+      );
+    }
+    final nextStatus = await _desktopLanServer.start(
+      port: safePort,
+      pin: cleanPin,
+      salt: salt,
+    );
+    if (mounted) {
+      state = state.copyWith(desktopLanHost: nextStatus);
+    }
+    return nextStatus;
+  }
+
+  Future<DesktopLanHostStatus> configureDesktopLanHost({
+    required bool enabled,
+    int? port,
+    String? pin,
+  }) async {
+    final nextPort = (port ?? state.settings.desktopLanHostPort).clamp(1024, 65535);
+    final nextPin = (pin ?? state.settings.desktopLanHostPin).trim();
+    await updateSettings(
+      state.settings.copyWith(
+        desktopLanHostEnabled: enabled,
+        desktopLanHostPort: nextPort,
+        desktopLanHostPin: nextPin,
+      ),
+    );
+    final status = await _applyDesktopLanHost(
+      enabled: enabled,
+      port: nextPort,
+      pin: nextPin,
+    );
+    // Avoid accidentally staying connected to self if port changed while running
+    if (status.running && _isSelfDesktopLanUrl(state.connectedServerUrl ?? '')) {
+      state = state.copyWith(
+        activeMode: ActiveMode.directJm,
+        clearLanTelemetry: true,
+        pinAuthRequired: false,
+      );
+    }
+    return status;
+  }
+
+  Future<DesktopLanHostStatus> refreshDesktopLanHost() async {
+    if (!_desktopLanServer.isRunning) {
+      if (state.settings.desktopLanHostEnabled) {
+        return _applyDesktopLanHost(
+          enabled: true,
+          port: state.settings.desktopLanHostPort,
+          pin: state.settings.desktopLanHostPin,
+        );
+      }
+      return state.desktopLanHost;
+    }
+    final status = await _desktopLanServer.refreshNetworkInfo();
+    if (mounted) {
+      state = state.copyWith(desktopLanHost: status);
+    }
+    return status;
+  }
+
+  bool _isSelfDesktopLanUrl(String url) {
+    if (!isDesktopPlatform || !state.desktopLanHost.running) return false;
+    final clean = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty) return false;
+    final parsed = Uri.tryParse(clean);
+    if (parsed == null) return false;
+    final hostPort = state.desktopLanHost.port;
+    final uriPort = parsed.hasPort
+        ? parsed.port
+        : (parsed.scheme.toLowerCase() == 'https' ? 443 : 80);
+    final host = parsed.host.toLowerCase();
+    if ((host == '127.0.0.1' || host == 'localhost' || host == '::1') &&
+        uriPort == hostPort) {
+      return true;
+    }
+    return state.desktopLanHost.lanUrls.any(
+      (u) => u.trim().replaceAll(RegExp(r'/+$'), '') == clean,
+    );
   }
 
   LanServerSource get lanSource => _getLanSource();
@@ -701,6 +913,21 @@ class HybridController extends StateNotifier<HybridState> {
           ? incoming.remoteConversionMode
           : latest.remoteConversionMode,
       gridColumns: incoming.gridColumns != base.gridColumns ? incoming.gridColumns : latest.gridColumns,
+      desktopLanHostEnabled: incoming.desktopLanHostEnabled != base.desktopLanHostEnabled
+          ? incoming.desktopLanHostEnabled
+          : latest.desktopLanHostEnabled,
+      desktopLanHostPort: incoming.desktopLanHostPort != base.desktopLanHostPort
+          ? incoming.desktopLanHostPort
+          : latest.desktopLanHostPort,
+      desktopLanHostPin: incoming.desktopLanHostPin != base.desktopLanHostPin
+          ? incoming.desktopLanHostPin
+          : latest.desktopLanHostPin,
+      offlineDownloadDir: incoming.offlineDownloadDir != base.offlineDownloadDir
+          ? incoming.offlineDownloadDir
+          : latest.offlineDownloadDir,
+      customHiddenCoverPath: incoming.customHiddenCoverPath != base.customHiddenCoverPath
+          ? incoming.customHiddenCoverPath
+          : latest.customHiddenCoverPath,
     );
   }
 
@@ -771,6 +998,11 @@ class HybridController extends StateNotifier<HybridState> {
     await prefs.setInt(_kLanguage, sanitized.language.index);
     await prefs.setInt(_kRemoteConversionMode, sanitized.remoteConversionMode.index);
     await prefs.setInt(_kGridColumns, sanitized.gridColumns);
+    await prefs.setBool(_kDesktopLanHostEnabled, sanitized.desktopLanHostEnabled);
+    await prefs.setInt(_kDesktopLanHostPort, sanitized.desktopLanHostPort);
+    await prefs.setString(_kDesktopLanHostPin, sanitized.desktopLanHostPin);
+    await prefs.setString(_kOfflineDownloadDir, sanitized.offlineDownloadDir);
+    await prefs.setString(_kCustomHiddenCoverPath, sanitized.customHiddenCoverPath);
     if (sanitized.convertRemoteToSimplified) {
       unawaited(OpenCcManager.instance.ensureInitialized());
     }
@@ -799,7 +1031,7 @@ class HybridController extends StateNotifier<HybridState> {
         prev.preference != sanitized.preference) {
       _lanSource = null;
       await probeAndSwitch();
-    } else if (state.activeMode == ActiveMode.lanServer) {
+    } else if (state.hasLanSync) {
       if (prev.blockedTags.join('|') != sanitized.blockedTags.join('|')) {
         final ts = prefs.getInt(_kBlockedTagsUpdatedAt) ?? DateTime.now().millisecondsSinceEpoch;
         unawaited(
@@ -853,6 +1085,7 @@ class HybridController extends StateNotifier<HybridState> {
         final body = res.data;
         final data = body is Map ? body['data'] : null;
         final pinEnabled = data is Map && data['pin_enabled'] == true;
+        final isSyncOnly = data is Map && data['server_kind'] == 'desktop_sync';
         if (pinEnabled) {
           final cleanToken = panelToken.trim();
           if (cleanToken.isEmpty) {
@@ -862,7 +1095,7 @@ class HybridController extends StateNotifier<HybridState> {
               pinAuthFailed: true,
               latencyMs: sw.elapsedMilliseconds,
               matchedUrl: cleanBase,
-              message: '服务端已开启 PIN 锁，请扫码配对、填写 Token 或输入 PIN 解锁',
+              message: '服务端已开启 PIN 锁，请配对、填写 Token 或输入 PIN 解锁',
             );
           }
           final authRes = await dio.get(
@@ -879,7 +1112,7 @@ class HybridController extends StateNotifier<HybridState> {
               pinAuthFailed: true,
               latencyMs: sw.elapsedMilliseconds,
               matchedUrl: cleanBase,
-              message: 'PIN Token 无效或已过期，请重新扫码配对或输入 PIN 解锁',
+              message: 'PIN Token 无效或已过期，请重新配对或输入 PIN 解锁',
             );
           }
           if (authRes.statusCode != 200) {
@@ -895,9 +1128,12 @@ class HybridController extends StateNotifier<HybridState> {
         }
         return LanProbeResult(
           lanReachable: true,
+          isSyncOnlyHost: isSyncOnly,
           latencyMs: sw.elapsedMilliseconds,
           matchedUrl: cleanBase,
-          message: '局域网服务端连接成功 (${sw.elapsedMilliseconds}ms)',
+          message: isSyncOnly
+              ? '已连接电脑局域网同步服务 (${sw.elapsedMilliseconds}ms)'
+              : '局域网服务端连接成功 (${sw.elapsedMilliseconds}ms)',
         );
       }
       sw.stop();
@@ -968,11 +1204,61 @@ class HybridController extends StateNotifier<HybridState> {
       return const LanProbeResult(lanReachable: false, message: '已切换为仅直连模式');
     }
 
+    final configuredUrl = state.settings.serverUrl.trim();
+    if (_isSelfDesktopLanUrl(configuredUrl)) {
+      state = state.copyWith(
+        activeMode: ActiveMode.directJm,
+        probing: false,
+        clearLanTelemetry: true,
+        pinAuthRequired: false,
+      );
+      await refreshAccount();
+      return const LanProbeResult(lanReachable: false, message: '本机正在作为局域网共享主机运行');
+    }
+
     state = state.copyWith(probing: true);
-    final probe = await _probeSingleServer(state.settings.serverUrl, state.settings.panelToken);
+    var probe = await _probeSingleServer(configuredUrl, state.settings.panelToken);
+    final selfUsingDefaultPort =
+        isDesktopPlatform && state.desktopLanHost.running && state.desktopLanHost.port == 8800;
+    if (!probe.lanReachable &&
+        !probe.pinAuthFailed &&
+        isDesktopPlatform &&
+        !selfUsingDefaultPort &&
+        (configuredUrl.isEmpty ||
+            configuredUrl.replaceAll(RegExp(r'/+$'), '') == HybridSettings.defaultMobileServerUrl)) {
+      final localProbe = await _probeSingleServer(
+        HybridSettings.defaultDesktopServerUrl,
+        state.settings.panelToken,
+      );
+      if (localProbe.lanReachable || localProbe.pinAuthFailed) {
+        probe = localProbe;
+        _lanSource = null;
+        state = state.copyWith(
+          settings: state.settings.copyWith(serverUrl: HybridSettings.defaultDesktopServerUrl),
+        );
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(_kServerUrl, HybridSettings.defaultDesktopServerUrl);
+        } catch (_) {}
+      }
+    }
     if (probe.lanReachable) {
+      if (probe.isSyncOnlyHost) {
+        state = state.copyWith(
+          activeMode: ActiveMode.directJm,
+          lanSyncOnly: true,
+          probing: false,
+          lanLatencyMs: probe.latencyMs,
+          connectedServerUrl: probe.matchedUrl,
+          pinAuthRequired: false,
+        );
+        _refreshInMemoryLanCoverUrls();
+        await Future.wait([_syncWithLan(), refreshAccount()]);
+        return probe;
+      }
       state = state.copyWith(
         activeMode: ActiveMode.lanServer,
+        lanSyncOnly: false,
         probing: false,
         lanLatencyMs: probe.latencyMs,
         connectedServerUrl: probe.matchedUrl,
@@ -1154,7 +1440,7 @@ class HybridController extends StateNotifier<HybridState> {
         (e) => e.toJson(),
       );
     }
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.hasLanSync) {
       await _syncWithLan();
     }
   }
@@ -1166,7 +1452,7 @@ class HybridController extends StateNotifier<HybridState> {
     state = state.copyWith(history: next);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistory, jsonEncode(next.map((e) => e.toJson()).toList()));
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.hasLanSync) {
       try {
         await _getLanSource().deleteHistoryItem(albumId);
         return;
@@ -1195,7 +1481,7 @@ class HybridController extends StateNotifier<HybridState> {
     state = state.copyWith(history: const []);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistory, '[]');
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.hasLanSync) {
       try {
         await _getLanSource().clearHistory();
         await prefs.remove(_kHistoryTombstones);
@@ -1306,7 +1592,7 @@ class HybridController extends StateNotifier<HybridState> {
       bmTombs.add(changed);
     }
     await _writeTombstoneList(_kBookmarkTombstones, bmTombs, (e) => e.toJson());
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.hasLanSync) {
       try {
         await _getLanSource().mergeBookmarks([changed]);
         if (changed.deleted) {
@@ -1824,8 +2110,12 @@ class HybridController extends StateNotifier<HybridState> {
       );
     }
     TrackedComicRecord saved = record;
-    if (state.activeMode == ActiveMode.lanServer) {
-      saved = await lanSource.trackComic(record);
+    if (state.hasLanSync) {
+      try {
+        saved = await lanSource.trackComic(record);
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final next = [saved, ...state.tracked.where((t) => t.albumId != detail.albumId)];
     state = state.copyWith(tracked: next);
@@ -1839,7 +2129,7 @@ class HybridController extends StateNotifier<HybridState> {
     final next = state.tracked.where((t) => t.albumId != albumId).toList();
     state = state.copyWith(tracked: next);
     await _persistTracked(next);
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.hasLanSync) {
       try {
         await lanSource.untrackComic(albumId);
         return;
@@ -1866,16 +2156,20 @@ class HybridController extends StateNotifier<HybridState> {
 
   Future<void> ackTrackedUpdate(String albumId, {int? knownChapterCount, String? latestPhotoId}) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (state.activeMode == ActiveMode.lanServer) {
-      final updated = await lanSource.ackTrackedUpdate(
-        albumId,
-        knownChapterCount: knownChapterCount,
-        latestPhotoId: latestPhotoId,
-      );
-      final next = state.tracked.map((t) => t.albumId == albumId ? updated : t).toList();
-      state = state.copyWith(tracked: next);
-      await _persistTracked(next);
-      return;
+    if (state.hasLanSync) {
+      try {
+        final updated = await lanSource.ackTrackedUpdate(
+          albumId,
+          knownChapterCount: knownChapterCount,
+          latestPhotoId: latestPhotoId,
+        );
+        final next = state.tracked.map((t) => t.albumId == albumId ? updated : t).toList();
+        state = state.copyWith(tracked: next);
+        await _persistTracked(next);
+        return;
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final next = state.tracked.map((t) {
       if (t.albumId != albumId) return t;
@@ -1891,7 +2185,7 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<({int checked, int updates})> checkTrackedUpdates({String? albumId}) async {
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.isFullLanConnected) {
       final res = await lanSource.checkTrackedUpdates(albumId: albumId);
       final merged = albumId == null
           ? res.items
@@ -1944,12 +2238,15 @@ class HybridController extends StateNotifier<HybridState> {
       });
       state = state.copyWith(tracked: next);
       await _persistTracked(next);
+      if (state.hasLanSync) {
+        unawaited(lanSource.mergeTracked(next).catchError((_) => next));
+      }
     }
     return (checked: checked, updates: updates);
   }
 
   Future<int> importCloudTrackingToLocal() async {
-    if (state.activeMode == ActiveMode.lanServer) {
+    if (state.isFullLanConnected) {
       final res = await lanSource.importCloudTracked();
       state = state.copyWith(tracked: res.items);
       await _persistTracked(res.items);
@@ -2001,19 +2298,241 @@ class HybridController extends StateNotifier<HybridState> {
       final next = [...added, ...state.tracked];
       state = state.copyWith(tracked: next);
       await _persistTracked(next);
+      if (state.hasLanSync) {
+        unawaited(lanSource.mergeTracked(next).catchError((_) => next));
+      }
     }
     return added.length;
   }
 
-  Future<Directory> _offlineRootDir() async {
-    final cached = _cachedOfflineRootPath;
+  Future<String> getDefaultOfflineDownloadDir() async {
+    final cached = _defaultOfflineRootPath;
     if (cached != null && cached.isNotEmpty) {
-      return Directory(cached);
+      return cached;
     }
     final dir = await getApplicationDocumentsDirectory();
-    final path = '${dir.path}/offline';
-    _cachedOfflineRootPath = path;
-    return Directory(path);
+    final path = normalizeOfflineStoragePath('${dir.path}${Platform.pathSeparator}offline');
+    _defaultOfflineRootPath = path;
+    return path;
+  }
+
+  Future<String> getEffectiveOfflineDownloadDir() async {
+    final custom = normalizeOfflineStoragePath(state.settings.offlineDownloadDir);
+    if (custom.isNotEmpty) {
+      return custom;
+    }
+    return getDefaultOfflineDownloadDir();
+  }
+
+  Future<Directory> _offlineRootDir() async {
+    return Directory(await getEffectiveOfflineDownloadDir());
+  }
+
+  bool get hasActiveOfflineDownloads =>
+      _offlineWorkerRunning ||
+      state.offlineTasks.any(
+        (t) => t.status == OfflineTaskStatus.running || t.status == OfflineTaskStatus.queued,
+      );
+
+  Future<bool> currentOfflineDirHasContent() async {
+    return hasOfflineStorageContent(await _offlineRootDir());
+  }
+
+  Future<OfflineMigrationResult> configureOfflineDownloadDir({
+    required String targetPath,
+    required bool migrateExisting,
+  }) async {
+    return _runOfflineIo(() async {
+      if (hasActiveOfflineDownloads) {
+        throw const OfflineDirChangeException(
+          'active_downloads',
+          '当前有正在进行的下载任务，请先暂停或等待完成后再更改目录',
+        );
+      }
+
+      final oldRoot = await getEffectiveOfflineDownloadDir();
+      final isResetToDefault = targetPath.trim().isEmpty;
+      final newRoot = isResetToDefault
+          ? await getDefaultOfflineDownloadDir()
+          : normalizeOfflineStoragePath(targetPath);
+
+      if (newRoot.isEmpty) {
+        throw const OfflineDirChangeException(
+          'invalid_target',
+          '所选目录不可写或无法访问，请更换其他路径',
+        );
+      }
+
+      if (isSameStoragePath(oldRoot, newRoot)) {
+        if (isResetToDefault && state.settings.offlineDownloadDir.isNotEmpty) {
+          await updateSettings(state.settings.copyWith(offlineDownloadDir: ''));
+        }
+        return OfflineMigrationResult(
+          movedFiles: 0,
+          movedBytes: 0,
+          targetPath: newRoot,
+        );
+      }
+
+      if (migrateExisting &&
+          (isNestedStoragePath(oldRoot, newRoot) || isNestedStoragePath(newRoot, oldRoot))) {
+        throw const OfflineDirChangeException(
+          'nested_path',
+          '目标目录不能与当前目录互为父子目录，请选择其他位置',
+        );
+      }
+
+      try {
+        await validateOfflineStorageTarget(newRoot);
+      } catch (e) {
+        throw OfflineDirChangeException(
+          'invalid_target',
+          '所选目录不可写或无法访问：$e',
+        );
+      }
+
+      final persistedValue = isResetToDefault ? '' : newRoot;
+      if (migrateExisting && await hasOfflineStorageContent(Directory(oldRoot))) {
+        final result = await Isolate.run(
+          () => migrateOfflineStorageSync(
+            OfflineMigrationArgs(
+              sourceRoot: oldRoot,
+              targetRoot: newRoot,
+            ),
+          ),
+        );
+        await updateSettings(state.settings.copyWith(offlineDownloadDir: persistedValue));
+        await refreshOfflineState(normalizeInterruptedTasks: false);
+        return result;
+      }
+
+      await updateSettings(state.settings.copyWith(offlineDownloadDir: persistedValue));
+      await refreshOfflineState(normalizeInterruptedTasks: false);
+      return OfflineMigrationResult(
+        movedFiles: 0,
+        movedBytes: 0,
+        targetPath: newRoot,
+      );
+    });
+  }
+
+  Future<bool> openOfflineDownloadDir() async {
+    try {
+      final dir = await _offlineRootDir();
+      await dir.create(recursive: true);
+      if (Platform.isWindows) {
+        await Process.start(
+          'explorer.exe',
+          [dir.path.replaceAll('/', r'\')],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      }
+      if (Platform.isMacOS) {
+        await Process.start('open', [dir.path], mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (Platform.isLinux) {
+        await Process.start('xdg-open', [dir.path], mode: ProcessStartMode.detached);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static const int maxCustomHiddenCoverBytes = 20 * 1024 * 1024;
+  static const List<String> _allowedHiddenCoverExts = [
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.webp',
+    '.gif',
+    '.bmp',
+  ];
+
+  Future<Directory> _customHiddenCoverDir() async {
+    final support = await getApplicationSupportDirectory();
+    return Directory('${support.path}${Platform.pathSeparator}custom_hidden_cover');
+  }
+
+  Future<String> setCustomHiddenCover(String sourcePath) async {
+    final cleanSrc = sourcePath.trim();
+    if (cleanSrc.isEmpty) {
+      throw const FormatException('Empty cover path');
+    }
+    final srcFile = File(cleanSrc);
+    if (!await srcFile.exists()) {
+      throw FileSystemException('Selected cover file does not exist', cleanSrc);
+    }
+    final length = await srcFile.length();
+    if (length <= 0 || length > maxCustomHiddenCoverBytes) {
+      throw const FormatException('Invalid cover image size');
+    }
+
+    final lowerName = cleanSrc.toLowerCase();
+    var ext = '.png';
+    for (final candidate in _allowedHiddenCoverExts) {
+      if (lowerName.endsWith(candidate)) {
+        ext = candidate;
+        break;
+      }
+    }
+
+    final dir = await _customHiddenCoverDir();
+    await dir.create(recursive: true);
+    final destFile = File(
+      '${dir.path}${Platform.pathSeparator}cover_${DateTime.now().millisecondsSinceEpoch}$ext',
+    );
+    await srcFile.copy(destFile.path);
+
+    final prevPath = state.settings.customHiddenCoverPath.trim();
+    if (prevPath.isNotEmpty) {
+      try {
+        await PaintingBinding.instance.imageCache.evict(FileImage(File(prevPath)));
+      } catch (_) {}
+    }
+
+    await updateSettings(state.settings.copyWith(customHiddenCoverPath: destFile.path));
+
+    try {
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last.split('/').last;
+        if (name.startsWith('cover_') && entity.path != destFile.path) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    return destFile.path;
+  }
+
+  Future<void> clearCustomHiddenCover() async {
+    final prevPath = state.settings.customHiddenCoverPath.trim();
+    if (prevPath.isNotEmpty) {
+      try {
+        await PaintingBinding.instance.imageCache.evict(FileImage(File(prevPath)));
+      } catch (_) {}
+    }
+    await updateSettings(state.settings.copyWith(customHiddenCoverPath: ''));
+    try {
+      final dir = await _customHiddenCoverDir();
+      if (await dir.exists()) {
+        await for (final entity in dir.list()) {
+          if (entity is! File) continue;
+          final name = entity.path.split(Platform.pathSeparator).last.split('/').last;
+          if (name.startsWith('cover_')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   Future<File?> getCachedPageFile(String photoId, int index) async {
@@ -2024,6 +2543,27 @@ class HybridController extends StateNotifier<HybridState> {
       if (await file.exists()) return file;
     }
     return null;
+  }
+
+  /// Lists all cached offline page paths for [photoId] in a single directory scan,
+  /// returning an empty map immediately if the chapter directory does not exist.
+  Future<Map<int, String>> listCachedChapterPagePaths(String photoId) async {
+    if (photoId.isEmpty) return const <int, String>{};
+    final root = await _offlineRootDir();
+    final chapterDir = Directory('${root.path}/$photoId');
+    if (!await chapterDir.exists()) {
+      return const <int, String>{};
+    }
+    final result = <int, String>{};
+    try {
+      await for (final entity in chapterDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final idx = parseOfflinePageIndexFromPath(entity.path);
+        if (idx == null || idx <= 0) continue;
+        result.putIfAbsent(idx, () => entity.path);
+      }
+    } catch (_) {}
+    return result;
   }
 
   Future<File> _offlineIndexFile() async {
@@ -2245,7 +2785,7 @@ class HybridController extends StateNotifier<HybridState> {
     ];
     if (candidates.isEmpty) return '';
     final headers = <String, String>{};
-    if (state.activeMode == ActiveMode.lanServer && state.settings.panelToken.isNotEmpty) {
+    if (state.hasLanSync && state.settings.panelToken.isNotEmpty) {
       headers['X-Panel-Token'] = state.settings.panelToken;
     }
     final dio = Dio(
@@ -2774,13 +3314,13 @@ class HybridController extends StateNotifier<HybridState> {
     return addedCount;
   }
 
-  /// 将「电脑书库」已下载作品通过局域网高速转存到手机离线目录。
+  /// 将「局域网书库」已下载作品通过局域网高速转存到本地离线目录。
   Future<int> enqueueLanLibraryOffline(
     LocalLibraryItem item, {
     String? folderId,
   }) async {
-    if (state.activeMode != ActiveMode.lanServer) {
-      throw Exception('请先连接局域网服务端后再缓存电脑书库');
+    if (!state.hasLanLibrary) {
+      throw Exception('请先连接局域网服务端后再缓存局域网书库');
     }
     if (item.format == 'pdf') {
       throw Exception('暂不支持将 PDF 缓存为图片章节');
@@ -2959,8 +3499,8 @@ class HybridController extends StateNotifier<HybridState> {
       final ComicDataSource src;
       final List<ChapterImageItem> items;
       if (task.fromLanLibrary) {
-        if (state.activeMode != ActiveMode.lanServer) {
-          throw Exception('请先连接局域网服务端后再缓存电脑书库');
+        if (!state.hasLanLibrary) {
+          throw Exception('请先连接局域网服务端后再缓存局域网书库');
         }
         final lan = lanSource;
         src = lan;
@@ -2979,16 +3519,21 @@ class HybridController extends StateNotifier<HybridState> {
 
       await chapterDir.create(recursive: true);
 
-      // 统计已存在的完整页，支持断点续传跳过已下载页
+      // 统计已存在的完整页，支持断点续传跳过已下载页（单次目录扫描替代 5×N 串行 exists）
+      final existingPagePaths = await listCachedChapterPagePaths(task.photoId);
       final pendingItems = <ChapterImageItem>[];
       var doneCount = 0;
       for (final item in items) {
-        final f = await getCachedPageFile(task.photoId, item.index);
-        if (f != null && await f.length() > 0) {
-          doneCount++;
-        } else {
-          pendingItems.add(item);
+        final existingPath = existingPagePaths[item.index];
+        if (existingPath != null) {
+          try {
+            if (await File(existingPath).length() > 0) {
+              doneCount++;
+              continue;
+            }
+          } catch (_) {}
         }
+        pendingItems.add(item);
       }
 
       _updateTaskInState(
@@ -3002,7 +3547,9 @@ class HybridController extends StateNotifier<HybridState> {
       );
 
       var cursor = 0;
-      final workerCount = math.min(3, pendingItems.length);
+      var lastProgressPushMs = 0;
+      final maxConc = isDesktopPlatform ? 5 : 4;
+      final workerCount = math.min(maxConc, pendingItems.length);
       Future<void> runWorker() async {
         while (true) {
           if (cancelToken.isCancelled) return;
@@ -3022,15 +3569,21 @@ class HybridController extends StateNotifier<HybridState> {
           }
           await partFile.rename(targetFile.path);
           doneCount++;
-          _updateTaskInState(
-            task.taskId,
-            (cur) => cur.copyWith(
-              completedPages: doneCount,
-              totalPages: items.length,
-              updatedAt: DateTime.now().millisecondsSinceEpoch,
-            ),
-            persist: true,
-          );
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (doneCount >= items.length ||
+              doneCount == 1 ||
+              (nowMs - lastProgressPushMs) >= 250) {
+            lastProgressPushMs = nowMs;
+            _updateTaskInState(
+              task.taskId,
+              (cur) => cur.copyWith(
+                completedPages: doneCount,
+                totalPages: items.length,
+                updatedAt: nowMs,
+              ),
+              persist: true,
+            );
+          }
         }
       }
 
@@ -3273,8 +3826,12 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<List<LocalShelfModel>> listShelves() async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      return lanSource.listShelves();
+    if (state.hasLanSync) {
+      try {
+        return await lanSource.listShelves();
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final shelves = await _readDeviceShelves();
     final itemsMap = await _readDeviceShelfItemsMap();
@@ -3303,8 +3860,12 @@ class HybridController extends StateNotifier<HybridState> {
   Future<LocalShelfModel> saveShelf(String name, {String? shelfId}) async {
     final clean = name.trim();
     if (clean.isEmpty) throw Exception('书单名称不能为空');
-    if (state.activeMode == ActiveMode.lanServer) {
-      return lanSource.saveShelf(clean, shelfId: shelfId);
+    if (state.hasLanSync) {
+      try {
+        return await lanSource.saveShelf(clean, shelfId: shelfId);
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     final shelves = await _readDeviceShelves();
@@ -3336,9 +3897,13 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<void> deleteShelf(String shelfId) async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      await lanSource.deleteShelf(shelfId);
-      return;
+    if (state.hasLanSync) {
+      try {
+        await lanSource.deleteShelf(shelfId);
+        return;
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     final shelves = await _readDeviceShelves();
@@ -3363,8 +3928,12 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<List<String>> listAlbumShelves(String albumId) async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      return lanSource.listAlbumShelves(albumId);
+    if (state.hasLanSync) {
+      try {
+        return await lanSource.listAlbumShelves(albumId);
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final itemsMap = await _readDeviceShelfItemsMap();
     final out = <String>[];
@@ -3377,8 +3946,12 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<List<LocalShelfItemModel>> listShelfItems(String shelfId) async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      return lanSource.listShelfItems(shelfId);
+    if (state.hasLanSync) {
+      try {
+        return await lanSource.listShelfItems(shelfId);
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final itemsMap = await _readDeviceShelfItemsMap();
     return itemsMap[shelfId] ?? const [];
@@ -3392,16 +3965,20 @@ class HybridController extends StateNotifier<HybridState> {
     String coverUrl = '',
     List<String> tags = const [],
   }) async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      await lanSource.addShelfItem(
-        shelfId,
-        albumId: albumId,
-        title: title,
-        author: author,
-        coverUrl: coverUrl,
-        tags: tags,
-      );
-      return;
+    if (state.hasLanSync) {
+      try {
+        await lanSource.addShelfItem(
+          shelfId,
+          albumId: albumId,
+          title: title,
+          author: author,
+          coverUrl: coverUrl,
+          tags: tags,
+        );
+        return;
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     final itemsMap = await _readDeviceShelfItemsMap();
@@ -3450,9 +4027,13 @@ class HybridController extends StateNotifier<HybridState> {
   }
 
   Future<void> removeShelfItem(String shelfId, String albumId) async {
-    if (state.activeMode == ActiveMode.lanServer) {
-      await lanSource.removeShelfItem(shelfId, albumId);
-      return;
+    if (state.hasLanSync) {
+      try {
+        await lanSource.removeShelfItem(shelfId, albumId);
+        return;
+      } catch (_) {
+        if (!state.lanSyncOnly) rethrow;
+      }
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     final itemsMap = await _readDeviceShelfItemsMap();
@@ -3517,6 +4098,778 @@ class HybridController extends StateNotifier<HybridState> {
 
     final updatedShelfIds = await listAlbumShelves(albumId);
     return (added: added, shelf: targetShelf, shelfIds: updatedShelfIds);
+  }
+
+  // ---------- DesktopLanSyncDelegate (内置纯 Dart 局域网主机服务端实现) ----------
+
+  @override
+  Future<List<HistoryRecord>> handleLanMergeHistory(List<HistoryRecord> incoming) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final prefs = await SharedPreferences.getInstance();
+        final tombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+        final byId = <String, HistoryRecord>{};
+
+        void consider(HistoryRecord rec) {
+          final id = rec.albumId.trim();
+          if (id.isEmpty) return;
+          final cur = byId[id];
+          if (cur == null ||
+              rec.updatedAt > cur.updatedAt ||
+              (rec.updatedAt == cur.updatedAt && rec.deleted && !cur.deleted)) {
+            byId[id] = rec;
+          }
+        }
+
+        for (final h in state.history) {
+          consider(h);
+        }
+        for (final t in tombs) {
+          consider(t);
+        }
+        for (final h in incoming) {
+          consider(h);
+        }
+
+        final alive = byId.values.where((h) => !h.deleted).toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        final kept = alive.take(100).toList();
+        final nextTombs = byId.values.where((h) => h.deleted).toList();
+
+        state = state.copyWith(history: kept);
+        await prefs.setString(_kHistory, jsonEncode(kept.map((e) => e.toJson()).toList()));
+        await _writeTombstoneList(_kHistoryTombstones, nextTombs, (e) => e.toJson());
+        return kept;
+      });
+
+  @override
+  Future<void> handleLanDeleteHistoryItem(String albumId) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final existing = state.history.where((h) => h.albumId == albumId).toList();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final next = state.history.where((h) => h.albumId != albumId).toList();
+        state = state.copyWith(history: next);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kHistory, jsonEncode(next.map((e) => e.toJson()).toList()));
+        final tombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+        tombs.removeWhere((t) => t.albumId == albumId);
+        tombs.add(
+          HistoryRecord(
+            albumId: albumId,
+            photoId: existing.isNotEmpty ? existing.first.photoId : '0',
+            source: existing.isNotEmpty ? existing.first.source : 'online',
+            title: existing.isNotEmpty ? existing.first.title : '',
+            pageIndex: 0,
+            totalPages: 0,
+            updatedAt: now,
+            deleted: true,
+          ),
+        );
+        await _writeTombstoneList(_kHistoryTombstones, tombs, (e) => e.toJson());
+      });
+
+  @override
+  Future<void> handleLanClearHistory() =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final prev = List<HistoryRecord>.from(state.history);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        state = state.copyWith(history: const []);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kHistory, '[]');
+        final tombs = await _readTombstoneList<HistoryRecord>(_kHistoryTombstones, HistoryRecord.fromJson);
+        for (final h in prev) {
+          tombs.removeWhere((t) => t.albumId == h.albumId);
+          tombs.add(
+            HistoryRecord(
+              albumId: h.albumId,
+              photoId: h.photoId,
+              source: h.source,
+              title: h.title,
+              pageIndex: 0,
+              totalPages: 0,
+              updatedAt: now,
+              deleted: true,
+            ),
+          );
+        }
+        await _writeTombstoneList(_kHistoryTombstones, tombs, (e) => e.toJson());
+      });
+
+  @override
+  Future<List<BookmarkRecord>> handleLanMergeBookmarks(List<BookmarkRecord> incoming) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final prefs = await SharedPreferences.getInstance();
+        final tombs = await _readTombstoneList<BookmarkRecord>(_kBookmarkTombstones, BookmarkRecord.fromJson);
+        final byId = <String, BookmarkRecord>{};
+
+        void consider(BookmarkRecord rec) {
+          final id = rec.bookmarkId.trim();
+          if (id.isEmpty) return;
+          final cur = byId[id];
+          if (cur == null ||
+              rec.updatedAt > cur.updatedAt ||
+              (rec.updatedAt == cur.updatedAt && rec.deleted && !cur.deleted)) {
+            byId[id] = rec;
+          }
+        }
+
+        for (final b in state.bookmarks) {
+          consider(b);
+        }
+        for (final t in tombs) {
+          consider(t);
+        }
+        for (final b in incoming) {
+          consider(b);
+        }
+
+        final alive = byId.values.where((b) => !b.deleted).toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        final nextTombs = byId.values.where((b) => b.deleted).toList();
+
+        state = state.copyWith(bookmarks: alive);
+        await prefs.setString(_kBookmarks, jsonEncode(alive.map((e) => e.toJson()).toList()));
+        await _writeTombstoneList(_kBookmarkTombstones, nextTombs, (e) => e.toJson());
+        return alive;
+      });
+
+  @override
+  Future<void> handleLanDeleteBookmark(String bookmarkId) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final existing = state.bookmarks.where((b) => b.bookmarkId == bookmarkId).toList();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final next = state.bookmarks.where((b) => b.bookmarkId != bookmarkId).toList();
+        state = state.copyWith(bookmarks: next);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kBookmarks, jsonEncode(next.map((e) => e.toJson()).toList()));
+        final tombs = await _readTombstoneList<BookmarkRecord>(_kBookmarkTombstones, BookmarkRecord.fromJson);
+        tombs.removeWhere((t) => t.bookmarkId == bookmarkId);
+        tombs.add(
+          BookmarkRecord(
+            bookmarkId: bookmarkId,
+            albumId: existing.isNotEmpty ? existing.first.albumId : '',
+            photoId: existing.isNotEmpty ? existing.first.photoId : '',
+            source: existing.isNotEmpty ? existing.first.source : 'online',
+            title: existing.isNotEmpty ? existing.first.title : '',
+            pageIndex: existing.isNotEmpty ? existing.first.pageIndex : 0,
+            createdAt: existing.isNotEmpty ? existing.first.createdAt : now,
+            updatedAt: now,
+            deleted: true,
+          ),
+        );
+        await _writeTombstoneList(_kBookmarkTombstones, tombs, (e) => e.toJson());
+      });
+
+  @override
+  Future<List<TrackedComicRecord>> handleLanListTracked() async => state.tracked;
+
+  @override
+  Future<List<TrackedComicRecord>> handleLanMergeTracked(List<TrackedComicRecord> incoming) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final tombs = await _readTombstoneList<TrackedComicRecord>(
+          _kTrackedTombstones,
+          TrackedComicRecord.fromJson,
+        );
+        final byId = <String, TrackedComicRecord>{};
+
+        void consider(TrackedComicRecord rec) {
+          final id = rec.albumId.trim();
+          if (id.isEmpty) return;
+          final cur = byId[id];
+          if (cur == null ||
+              rec.updatedAt > cur.updatedAt ||
+              (rec.updatedAt == cur.updatedAt && rec.deleted && !cur.deleted)) {
+            byId[id] = rec;
+          }
+        }
+
+        for (final t in state.tracked) {
+          consider(t);
+        }
+        for (final t in tombs) {
+          consider(t);
+        }
+        for (final t in incoming) {
+          consider(t);
+        }
+
+        final alive = byId.values.where((t) => !t.deleted).toList()
+          ..sort((a, b) {
+            if (a.hasUpdate != b.hasUpdate) return a.hasUpdate ? -1 : 1;
+            return b.updatedAt.compareTo(a.updatedAt);
+          });
+        final nextTombs = byId.values.where((t) => t.deleted).toList();
+
+        state = state.copyWith(tracked: alive);
+        await _persistTracked(alive);
+        await _writeTombstoneList(_kTrackedTombstones, nextTombs, (e) => e.toJson());
+        return alive;
+      });
+
+  @override
+  Future<TrackedComicRecord> handleLanUpsertTracked(TrackedComicRecord item) async {
+    final merged = await handleLanMergeTracked([item]);
+    return merged.firstWhere(
+      (t) => t.albumId == item.albumId,
+      orElse: () => item,
+    );
+  }
+
+  @override
+  Future<void> handleLanUntrackComic(String albumId) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final existing = state.tracked.where((t) => t.albumId == albumId).toList();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final next = state.tracked.where((t) => t.albumId != albumId).toList();
+        state = state.copyWith(tracked: next);
+        await _persistTracked(next);
+        final tombs = await _readTombstoneList<TrackedComicRecord>(
+          _kTrackedTombstones,
+          TrackedComicRecord.fromJson,
+        );
+        tombs.removeWhere((t) => t.albumId == albumId);
+        tombs.add(
+          TrackedComicRecord(
+            albumId: albumId,
+            title: existing.isNotEmpty ? existing.first.title : '',
+            coverUrl: existing.isNotEmpty ? existing.first.coverUrl : '',
+            knownChapterCount: existing.isNotEmpty ? existing.first.knownChapterCount : 1,
+            latestPhotoId: existing.isNotEmpty ? existing.first.latestPhotoId : '',
+            updatedAt: now,
+            deleted: true,
+          ),
+        );
+        await _writeTombstoneList(_kTrackedTombstones, tombs, (e) => e.toJson());
+      });
+
+  @override
+  Future<TrackedComicRecord> handleLanAckTracked(
+    String albumId, {
+    int? knownChapterCount,
+    String? latestPhotoId,
+  }) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        TrackedComicRecord? updated;
+        final next = state.tracked.map((t) {
+          if (t.albumId != albumId) return t;
+          updated = t.copyWith(
+            hasUpdate: false,
+            knownChapterCount: knownChapterCount ??
+                (t.remoteChapterCount > 0 ? t.remoteChapterCount : t.knownChapterCount),
+            latestPhotoId: (latestPhotoId != null && latestPhotoId.isNotEmpty)
+                ? latestPhotoId
+                : t.latestPhotoId,
+            updatedAt: now,
+          );
+          return updated!;
+        }).toList();
+        state = state.copyWith(tracked: next);
+        await _persistTracked(next);
+        return updated ??
+            TrackedComicRecord(
+              albumId: albumId,
+              knownChapterCount: knownChapterCount ?? 1,
+              latestPhotoId: latestPhotoId ?? '',
+              updatedAt: now,
+            );
+      });
+
+  @override
+  Future<SyncPreferencesResult> handleLanGetPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    return SyncPreferencesResult(
+      blockedTags: state.settings.blockedTags,
+      blockedTagsUpdatedAt: prefs.getInt(_kBlockedTagsUpdatedAt) ?? 0,
+      localFavoriteTags: state.settings.localFavoriteTags,
+      localFavoriteTagsUpdatedAt: prefs.getInt(_kLocalFavoriteTagsUpdatedAt) ?? 0,
+    );
+  }
+
+  @override
+  Future<SyncPreferencesResult> handleLanUpdatePreferences({
+    List<String>? blockedTags,
+    int? blockedTagsUpdatedAt,
+    List<String>? localFavoriteTags,
+    int? localFavoriteTagsUpdatedAt,
+    bool merge = false,
+  }) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final prefs = await SharedPreferences.getInstance();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        var nextBlocked = state.settings.blockedTags;
+        var nextBlockedTs = prefs.getInt(_kBlockedTagsUpdatedAt) ?? 0;
+        var nextFav = state.settings.localFavoriteTags;
+        var nextFavTs = prefs.getInt(_kLocalFavoriteTagsUpdatedAt) ?? 0;
+
+        if (blockedTags != null) {
+          final incomingTs = blockedTagsUpdatedAt ?? now;
+          if (merge) {
+            final seen = <String>{for (final t in nextBlocked) t.trim().toLowerCase()};
+            final combined = <String>[...nextBlocked];
+            for (final t in blockedTags) {
+              final clean = t.trim();
+              if (clean.isNotEmpty && seen.add(clean.toLowerCase())) {
+                combined.add(clean);
+              }
+            }
+            nextBlocked = combined;
+            nextBlockedTs = math.max(nextBlockedTs, incomingTs);
+          } else if (incomingTs >= nextBlockedTs) {
+            nextBlocked = blockedTags;
+            nextBlockedTs = incomingTs;
+          }
+          await prefs.setStringList(_kBlockedTags, nextBlocked);
+          await prefs.setInt(_kBlockedTagsUpdatedAt, nextBlockedTs);
+        }
+
+        if (localFavoriteTags != null) {
+          final incomingTs = localFavoriteTagsUpdatedAt ?? now;
+          if (merge) {
+            final seen = <String>{for (final t in nextFav) t.trim().toLowerCase()};
+            final combined = <String>[...nextFav];
+            for (final t in localFavoriteTags) {
+              final clean = t.trim();
+              if (clean.isNotEmpty && seen.add(clean.toLowerCase())) {
+                combined.add(clean);
+              }
+            }
+            nextFav = combined;
+            nextFavTs = math.max(nextFavTs, incomingTs);
+          } else if (incomingTs >= nextFavTs) {
+            nextFav = localFavoriteTags;
+            nextFavTs = incomingTs;
+          }
+          await prefs.setStringList(_kLocalFavoriteTags, nextFav);
+          await prefs.setInt(_kLocalFavoriteTagsUpdatedAt, nextFavTs);
+        }
+
+        state = state.copyWith(
+          settings: state.settings.copyWith(
+            blockedTags: nextBlocked,
+            localFavoriteTags: nextFav,
+          ),
+        );
+        return SyncPreferencesResult(
+          blockedTags: nextBlocked,
+          blockedTagsUpdatedAt: nextBlockedTs,
+          localFavoriteTags: nextFav,
+          localFavoriteTagsUpdatedAt: nextFavTs,
+        );
+      });
+
+  @override
+  Future<List<LocalShelfModel>> handleLanListShelves() async {
+    final shelves = await _readDeviceShelves();
+    final itemsMap = await _readDeviceShelfItemsMap();
+    return shelves
+        .map(
+          (s) => LocalShelfModel(
+            shelfId: s.shelfId,
+            name: s.name,
+            description: s.description,
+            itemCount: itemsMap[s.shelfId]?.length ?? 0,
+            updatedAt: s.updatedAt,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
+
+  @override
+  Future<LocalShelfModel> handleLanSaveShelf(String name, {String? shelfId}) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final shelves = await _readDeviceShelves();
+        final itemsMap = await _readDeviceShelfItemsMap();
+        final id = (shelfId != null && shelfId.isNotEmpty) ? shelfId : 'local_shelf_$now';
+        final existingIdx = shelves.indexWhere((s) => s.shelfId == id);
+        final updated = LocalShelfModel(
+          shelfId: id,
+          name: name.trim(),
+          description: existingIdx >= 0 ? shelves[existingIdx].description : '',
+          itemCount: itemsMap[id]?.length ?? 0,
+          updatedAt: now,
+        );
+        if (existingIdx >= 0) {
+          shelves[existingIdx] = updated;
+        } else {
+          shelves.insert(0, updated);
+        }
+        await _writeDeviceShelves(shelves);
+        final delShelves = await _readTombstoneList<LocalShelfModel>(_kDeletedShelves, LocalShelfModel.fromJson);
+        if (delShelves.any((s) => s.shelfId == id)) {
+          await _writeTombstoneList(
+            _kDeletedShelves,
+            delShelves.where((s) => s.shelfId != id).toList(),
+            (e) => e.toJson(),
+          );
+        }
+        return updated;
+      });
+
+  @override
+  Future<void> handleLanDeleteShelf(String shelfId) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final shelves = await _readDeviceShelves();
+        final removed = shelves.where((s) => s.shelfId == shelfId).toList();
+        shelves.removeWhere((s) => s.shelfId == shelfId);
+        await _writeDeviceShelves(shelves);
+        final itemsMap = await _readDeviceShelfItemsMap();
+        itemsMap.remove(shelfId);
+        await _writeDeviceShelfItemsMap(itemsMap);
+
+        final delShelves = await _readTombstoneList<LocalShelfModel>(_kDeletedShelves, LocalShelfModel.fromJson);
+        delShelves.removeWhere((s) => s.shelfId == shelfId);
+        delShelves.add(
+          LocalShelfModel(
+            shelfId: shelfId,
+            name: removed.isNotEmpty ? removed.first.name : '已删除书单',
+            updatedAt: now,
+            deleted: true,
+          ),
+        );
+        await _writeTombstoneList(_kDeletedShelves, delShelves, (e) => e.toJson());
+      });
+
+  @override
+  Future<List<String>> handleLanListAlbumShelves(String albumId) async {
+    final itemsMap = await _readDeviceShelfItemsMap();
+    final out = <String>[];
+    itemsMap.forEach((sid, list) {
+      if (list.any((it) => it.albumId == albumId)) {
+        out.add(sid);
+      }
+    });
+    return out;
+  }
+
+  @override
+  Future<List<LocalShelfItemModel>> handleLanListShelfItems(String shelfId) async {
+    final itemsMap = await _readDeviceShelfItemsMap();
+    return itemsMap[shelfId] ?? const [];
+  }
+
+  @override
+  Future<void> handleLanAddShelfItem(String shelfId, LocalShelfItemModel item) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final itemsMap = await _readDeviceShelfItemsMap();
+        final current = List<LocalShelfItemModel>.from(itemsMap[shelfId] ?? const []);
+        current.removeWhere((it) => it.albumId == item.albumId);
+        current.insert(
+          0,
+          LocalShelfItemModel(
+            shelfId: shelfId,
+            albumId: item.albumId,
+            title: item.title,
+            author: item.author,
+            coverUrl: item.coverUrl,
+            tags: item.tags,
+            updatedAt: item.updatedAt > 0 ? item.updatedAt : now,
+          ),
+        );
+        itemsMap[shelfId] = current;
+        await _writeDeviceShelfItemsMap(itemsMap);
+
+        final delItems = await _readTombstoneList<LocalShelfItemModel>(
+          _kDeletedShelfItems,
+          LocalShelfItemModel.fromJson,
+        );
+        if (delItems.any((it) => it.shelfId == shelfId && it.albumId == item.albumId)) {
+          await _writeTombstoneList(
+            _kDeletedShelfItems,
+            delItems.where((it) => !(it.shelfId == shelfId && it.albumId == item.albumId)).toList(),
+            (e) => e.toJson(),
+          );
+        }
+        final shelves = await _readDeviceShelves();
+        final idx = shelves.indexWhere((s) => s.shelfId == shelfId);
+        if (idx >= 0) {
+          final old = shelves[idx];
+          shelves[idx] = LocalShelfModel(
+            shelfId: old.shelfId,
+            name: old.name,
+            description: old.description,
+            itemCount: current.length,
+            updatedAt: now,
+          );
+          await _writeDeviceShelves(shelves);
+        }
+      });
+
+  @override
+  Future<void> handleLanRemoveShelfItem(String shelfId, String albumId) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final itemsMap = await _readDeviceShelfItemsMap();
+        final current = List<LocalShelfItemModel>.from(itemsMap[shelfId] ?? const []);
+        current.removeWhere((it) => it.albumId == albumId);
+        itemsMap[shelfId] = current;
+        await _writeDeviceShelfItemsMap(itemsMap);
+
+        final delItems = await _readTombstoneList<LocalShelfItemModel>(
+          _kDeletedShelfItems,
+          LocalShelfItemModel.fromJson,
+        );
+        delItems.removeWhere((it) => it.shelfId == shelfId && it.albumId == albumId);
+        delItems.add(
+          LocalShelfItemModel(
+            shelfId: shelfId,
+            albumId: albumId,
+            title: '',
+            updatedAt: now,
+            deleted: true,
+          ),
+        );
+        await _writeTombstoneList(_kDeletedShelfItems, delItems, (e) => e.toJson());
+      });
+
+  @override
+  Future<List<({LocalShelfModel shelf, List<LocalShelfItemModel> items})>> handleLanMergeShelves({
+    required List<LocalShelfModel> shelves,
+    required List<LocalShelfItemModel> items,
+  }) =>
+      _runSerial(() => _syncLanTail, (f) => _syncLanTail = f, () async {
+        final localShelves = await _readDeviceShelves();
+        final delShelves = await _readTombstoneList<LocalShelfModel>(
+          _kDeletedShelves,
+          LocalShelfModel.fromJson,
+        );
+        final shelfById = <String, LocalShelfModel>{};
+
+        void considerShelf(LocalShelfModel s) {
+          final id = s.shelfId.trim();
+          if (id.isEmpty) return;
+          final cur = shelfById[id];
+          if (cur == null ||
+              s.updatedAt > cur.updatedAt ||
+              (s.updatedAt == cur.updatedAt && s.deleted && !cur.deleted)) {
+            shelfById[id] = s;
+          }
+        }
+
+        for (final s in localShelves) {
+          considerShelf(s);
+        }
+        for (final s in delShelves) {
+          considerShelf(s);
+        }
+        for (final s in shelves) {
+          considerShelf(s);
+        }
+
+        final aliveShelves = shelfById.values.where((s) => !s.deleted).toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        final validShelfIds = aliveShelves.map((s) => s.shelfId).toSet();
+        final nextDelShelves = shelfById.values.where((s) => s.deleted).toList();
+
+        final localItemsMap = await _readDeviceShelfItemsMap();
+        final delItems = await _readTombstoneList<LocalShelfItemModel>(
+          _kDeletedShelfItems,
+          LocalShelfItemModel.fromJson,
+        );
+        final itemByKey = <String, LocalShelfItemModel>{};
+
+        void considerItem(LocalShelfItemModel it) {
+          final key = '${it.shelfId}|${it.albumId}';
+          if (it.shelfId.isEmpty || it.albumId.isEmpty) return;
+          final cur = itemByKey[key];
+          if (cur == null ||
+              it.updatedAt > cur.updatedAt ||
+              (it.updatedAt == cur.updatedAt && it.deleted && !cur.deleted)) {
+            itemByKey[key] = it;
+          }
+        }
+
+        for (final list in localItemsMap.values) {
+          for (final it in list) {
+            considerItem(it);
+          }
+        }
+        for (final it in delItems) {
+          considerItem(it);
+        }
+        for (final it in items) {
+          considerItem(it);
+        }
+
+        final nextItemsMap = <String, List<LocalShelfItemModel>>{
+          for (final s in aliveShelves) s.shelfId: <LocalShelfItemModel>[],
+        };
+        final nextDelItems = <LocalShelfItemModel>[];
+        for (final it in itemByKey.values) {
+          if (it.deleted) {
+            nextDelItems.add(it);
+          } else if (validShelfIds.contains(it.shelfId)) {
+            nextItemsMap.putIfAbsent(it.shelfId, () => <LocalShelfItemModel>[]).add(it);
+          }
+        }
+        for (final list in nextItemsMap.values) {
+          list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        }
+
+        final normalizedShelves = aliveShelves
+            .map(
+              (s) => LocalShelfModel(
+                shelfId: s.shelfId,
+                name: s.name,
+                description: s.description,
+                itemCount: nextItemsMap[s.shelfId]?.length ?? 0,
+                updatedAt: s.updatedAt,
+              ),
+            )
+            .toList();
+
+        await _writeDeviceShelves(normalizedShelves);
+        await _writeDeviceShelfItemsMap(nextItemsMap);
+        await _writeTombstoneList(_kDeletedShelves, nextDelShelves, (e) => e.toJson());
+        await _writeTombstoneList(_kDeletedShelfItems, nextDelItems, (e) => e.toJson());
+
+        return [
+          for (final s in normalizedShelves)
+            (shelf: s, items: nextItemsMap[s.shelfId] ?? const <LocalShelfItemModel>[]),
+        ];
+      });
+
+  @override
+  Future<List<({LocalShelfModel shelf, List<LocalShelfItemModel> items})>> handleLanGetShelvesSnapshot() async {
+    final shelves = await handleLanListShelves();
+    final itemsMap = await _readDeviceShelfItemsMap();
+    return [
+      for (final s in shelves)
+        (shelf: s, items: itemsMap[s.shelfId] ?? const <LocalShelfItemModel>[]),
+    ];
+  }
+
+  Future<void> _ensureOfflineReadyForHost({bool rescan = false}) async {
+    if (!state.offlineReady || rescan) {
+      await refreshOfflineState();
+    }
+  }
+
+  OfflineAlbumGroup? _findOfflineAlbumGroup(String albumId) {
+    for (final g in state.offlineAlbums) {
+      if (g.albumId == albumId) return g;
+    }
+    return null;
+  }
+
+  Future<int> _computeChapterDirBytes(String photoId) async {
+    final root = await _offlineRootDir();
+    final dir = Directory('${root.path}/$photoId');
+    if (!await dir.exists()) return 0;
+    var total = 0;
+    try {
+      await for (final entity in dir.list()) {
+        if (entity is File && isSupportedOfflineImageName(entity.path)) {
+          try {
+            total += await entity.length();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  @override
+  Future<List<LocalLibraryItem>> handleLanListLibrary({bool rescan = false}) async {
+    await _ensureOfflineReadyForHost(rescan: rescan);
+    final out = <LocalLibraryItem>[];
+    for (final g in state.offlineAlbums) {
+      if (g.chapters.isEmpty) continue;
+      var sizeBytes = 0;
+      for (final ch in g.chapters) {
+        sizeBytes += await _computeChapterDirBytes(ch.photoId);
+      }
+      out.add(
+        LocalLibraryItem(
+          albumId: g.albumId,
+          title: g.title,
+          author: g.author,
+          format: 'folder',
+          chapterCount: g.chapters.length,
+          pageCount: g.totalPages,
+          sizeBytes: sizeBytes,
+          coverUrl: '/api/v2/library/${Uri.encodeComponent(g.albumId)}/cover',
+          fromJmlis: g.isJmSource,
+        ),
+      );
+    }
+    return out;
+  }
+
+  @override
+  Future<List<ComicEpisode>?> handleLanGetLibraryAlbum(String albumId) async {
+    await _ensureOfflineReadyForHost();
+    final group = _findOfflineAlbumGroup(albumId);
+    if (group == null || group.chapters.isEmpty) return null;
+    return group.chapters
+        .asMap()
+        .entries
+        .map(
+          (e) => ComicEpisode(
+            photoId: e.value.photoId,
+            index: e.value.chapterIndex > 0 ? e.value.chapterIndex : e.key + 1,
+            name: e.value.chapterTitle,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<List<({int index, String fileName})>?> handleLanGetLibraryChapterPages(
+    String albumId,
+    String chapterId,
+  ) async {
+    await _ensureOfflineReadyForHost();
+    final group = _findOfflineAlbumGroup(albumId);
+    if (group == null || !group.chapters.any((c) => c.photoId == chapterId)) {
+      return null;
+    }
+    final images = await listOfflineChapterImages(chapterId);
+    return [
+      for (final img in images)
+        (
+          index: img.index,
+          fileName: img.localPath != null
+              ? img.localPath!.split(Platform.pathSeparator).last.split('/').last
+              : '${img.index}.jpg',
+        ),
+    ];
+  }
+
+  @override
+  Future<File?> handleLanGetLibraryCoverFile(String albumId) async {
+    await _ensureOfflineReadyForHost();
+    final group = _findOfflineAlbumGroup(albumId);
+    if (group == null) return null;
+    if (group.localCoverPath.isNotEmpty) {
+      final f = File(group.localCoverPath);
+      if (await f.exists() && await f.length() > 0) return f;
+    }
+    if (group.chapters.isNotEmpty) {
+      final firstImages = await listOfflineChapterImages(group.chapters.first.photoId);
+      if (firstImages.isNotEmpty && firstImages.first.localPath != null) {
+        final f = File(firstImages.first.localPath!);
+        if (await f.exists()) return f;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<File?> handleLanGetLibraryPageFile(
+    String albumId,
+    String chapterId,
+    int pageIndex,
+  ) async {
+    await _ensureOfflineReadyForHost();
+    final group = _findOfflineAlbumGroup(albumId);
+    if (group == null || !group.chapters.any((c) => c.photoId == chapterId)) {
+      return null;
+    }
+    return getCachedPageFile(chapterId, pageIndex);
   }
 }
 

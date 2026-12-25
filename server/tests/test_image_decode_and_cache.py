@@ -434,3 +434,29 @@ def test_probe_domains_image_head_fallback_and_html_rejection(monkeypatch):
     assert len(api_get) == 1
     assert api_get[0][3] == 7
 
+
+def test_image_disk_cache_cached_etag_and_temp_cleanup(tmp_path: Path):
+    from app.services.image_proxy import compute_image_etag
+
+    stale_tmp = tmp_path / "orphan.img.tmp.123.456"
+    stale_tmp.write_bytes(b"partial")
+
+    cache = ImageDiskCache(cache_dir=tmp_path, max_files=10, max_size_mb=10)
+    assert not stale_tmp.exists()
+
+    payload = b"\xff\xd8\xff\xe0hello-cached-image"
+    put_etag = cache.put("page|test|1", payload)
+    assert put_etag == compute_image_etag(payload)
+
+    hit = cache.get_with_etag("page|test|1")
+    assert hit is not None
+    assert hit[0] == payload
+    assert hit[1] == put_etag
+
+    # Cold restart should lazily repopulate ETag on first hit.
+    reopened = ImageDiskCache(cache_dir=tmp_path, max_files=10, max_size_mb=10)
+    reopened_hit = reopened.get_with_etag("page|test|1")
+    assert reopened_hit is not None
+    assert reopened_hit[0] == payload
+    assert reopened_hit[1] == put_etag
+
