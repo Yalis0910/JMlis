@@ -3246,18 +3246,27 @@ class DirectJmSource implements ComicDataSource {
   }
 
   @override
-  Future<List<CommentItemModel>> getNovelComments(String novelId, {String? chapterId, int page = 1}) async {
+  Future<({List<CommentItemModel> comments, int total, int page})> getNovelComments(
+    String novelId, {
+    String? chapterId,
+    int page = 1,
+  }) async {
     final raw = await _reqApi('/forum', query: {
       'nid': novelId,
-      'mode': 'all',
+      'mode': 'novel',
       'page': page,
       if (chapterId != null && chapterId.isNotEmpty) 'ncid': chapterId,
     });
     final d = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
-    return ((d['list'] as List?) ?? const [])
+    final list = ((d['list'] as List?) ?? const [])
         .whereType<Map>()
         .map((e) => _parseRawComment(Map<String, dynamic>.from(e)))
         .toList();
+    return (
+      comments: list,
+      total: max(parseJsonInt(d['total'], list.length), list.length),
+      page: page,
+    );
   }
 
   @override

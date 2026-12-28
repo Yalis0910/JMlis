@@ -1332,7 +1332,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           final isDialog = isAdaptiveDialogPresentation(ctx);
           final inner = SafeArea(
             top: false,
-            child: Padding(
+            child: SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 18 : 22),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1383,12 +1383,15 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             ),
           );
           if (isDialog) return inner;
-          return ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-            child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.tinted,
-              borderRadius: LiquidTokens.radiusSheet,
-              child: inner,
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.80),
+            child: ClipRRect(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+              child: LiquidGlassSurface(
+                variant: LiquidGlassVariant.tinted,
+                borderRadius: LiquidTokens.radiusSheet,
+                child: inner,
+              ),
             ),
           );
         },
@@ -1947,7 +1950,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           final isDialog = isAdaptiveDialogPresentation(ctx);
           final inner = SafeArea(
             top: false,
-            child: Padding(
+            child: SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(18, isDialog ? 16 : 12, 18, isDialog ? 20 : 24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2044,12 +2047,15 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             ),
           );
           if (isDialog) return inner;
-          return ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-            child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.tinted,
-              borderRadius: LiquidTokens.radiusSheet,
-              child: inner,
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.80),
+            child: ClipRRect(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+              child: LiquidGlassSurface(
+                variant: LiquidGlassVariant.tinted,
+                borderRadius: LiquidTokens.radiusSheet,
+                child: inner,
+              ),
             ),
           );
         },

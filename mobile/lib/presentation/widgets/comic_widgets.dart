@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
@@ -2022,14 +2023,21 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
       ),
     );
     if (isDialog) return inner;
+    final media = MediaQuery.of(context);
+    final maxViewport = math.max(0.0, media.size.height - media.viewInsets.bottom);
+    final upper = math.min(maxViewport, media.size.height * 0.84);
+    final maxSheetHeight = (maxViewport * 0.86).clamp(math.min(220.0, upper), upper).toDouble();
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-        child: LiquidGlassSurface(
-          variant: LiquidGlassVariant.tinted,
-          borderRadius: LiquidTokens.radiusSheet,
-          child: inner,
+      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxSheetHeight),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
+          child: LiquidGlassSurface(
+            variant: LiquidGlassVariant.tinted,
+            borderRadius: LiquidTokens.radiusSheet,
+            child: inner,
+          ),
         ),
       ),
     );

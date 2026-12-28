@@ -76,8 +76,10 @@ ParsedProxyConfig? parseProxyConfig(
 class _TrackedHttpClient {
   final WeakReference<HttpClient> ref;
   final SecurityContext? context;
+  final bool bypassLanHost;
 
-  _TrackedHttpClient(HttpClient client, this.context) : ref = WeakReference(client);
+  _TrackedHttpClient(HttpClient client, this.context, {this.bypassLanHost = true})
+      : ref = WeakReference(client);
 }
 
 /// 全局网络代理管理器：支持 HTTP(含账密认证) 与 SOCKS5，关闭时直连并自动绕过局域网地址。
@@ -137,24 +139,37 @@ class AppProxyManager {
     _clients.removeWhere((entry) {
       final client = entry.ref.target;
       if (client == null) return true;
-      _configureClient(client, context: entry.context);
+      _configureClient(client, context: entry.context, bypassLanHost: entry.bypassLanHost);
       return false;
     });
   }
 
-  HttpClient attachClient(HttpClient client, {SecurityContext? context}) {
-    _configureClient(client, context: context);
-    _clients.add(_TrackedHttpClient(client, context));
+  bool isLanHost(String host) {
+    final normalized = host.trim().toLowerCase();
+    return _lanHost.isNotEmpty && normalized == _lanHost;
+  }
+
+  HttpClient attachClient(
+    HttpClient client, {
+    SecurityContext? context,
+    bool bypassLanHost = true,
+  }) {
+    _configureClient(client, context: context, bypassLanHost: bypassLanHost);
+    _clients.removeWhere((entry) {
+      final target = entry.ref.target;
+      return target == null || identical(target, client);
+    });
+    _clients.add(_TrackedHttpClient(client, context, bypassLanHost: bypassLanHost));
     return client;
   }
 
-  bool _shouldBypass(Uri uri) {
+  bool _shouldBypass(Uri uri, {bool bypassLanHost = true}) {
     final host = uri.host.toLowerCase();
     if (host.isEmpty) return true;
     if (host == 'localhost' || host == '::1' || host.endsWith('.local')) {
       return true;
     }
-    if (_lanHost.isNotEmpty && host == _lanHost) {
+    if (bypassLanHost && _lanHost.isNotEmpty && host == _lanHost) {
       return true;
     }
     final ip = InternetAddress.tryParse(host);
@@ -187,9 +202,19 @@ class AppProxyManager {
     return false;
   }
 
-  void _configureClient(HttpClient client, {SecurityContext? context}) {
+  void _configureClient(
+    HttpClient client, {
+    SecurityContext? context,
+    bool bypassLanHost = true,
+  }) {
     final cfg = isProxyActive ? _activeProxy : null;
-    _applyProxyConfig(client, cfg, context: context, respectLanBypass: true);
+    _applyProxyConfig(
+      client,
+      cfg,
+      context: context,
+      respectLanBypass: true,
+      bypassLanHost: bypassLanHost,
+    );
   }
 
   void _applyProxyConfig(
@@ -197,8 +222,10 @@ class AppProxyManager {
     ParsedProxyConfig? cfg, {
     SecurityContext? context,
     bool respectLanBypass = true,
+    bool bypassLanHost = true,
   }) {
-    bool shouldBypass(Uri uri) => respectLanBypass && _shouldBypass(uri);
+    bool shouldBypass(Uri uri) =>
+        respectLanBypass && _shouldBypass(uri, bypassLanHost: bypassLanHost);
 
     if (cfg == null) {
       client.connectionFactory = null;

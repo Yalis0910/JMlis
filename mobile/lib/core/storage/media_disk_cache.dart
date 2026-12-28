@@ -175,6 +175,15 @@ class _LruBucket {
 class MediaDiskCache {
   static const String bucketCovers = 'covers';
   static const String bucketPages = 'pages';
+  static const String bucketPluginsPrefix = 'plugins/';
+
+  static String pluginBucketName(String pluginKey) {
+    final safe = pluginKey.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9][a-z0-9_-]{1,31}$').hasMatch(safe)) {
+      throw ArgumentError('Invalid plugin bucket key: $pluginKey');
+    }
+    return '$bucketPluginsPrefix$safe';
+  }
 
   static final MediaDiskCache instance = MediaDiskCache();
 
@@ -189,6 +198,7 @@ class MediaDiskCache {
   Future<Directory>? _rootFuture;
   int _tmpSeq = 0;
   int _generation = 0;
+  final Map<String, int> _pluginGenerations = {};
 
   static HttpClientAdapter _buildOptimalAdapter() {
     return IOHttpClientAdapter(
@@ -256,7 +266,20 @@ class MediaDiskCache {
     return name;
   }
 
-  _LruBucket _bucketOf(String name) => _buckets[name] ?? _buckets[bucketCovers]!;
+  _LruBucket _bucketOf(String name) {
+    final existing = _buckets[name];
+    if (existing != null) return existing;
+    if (name.startsWith(bucketPluginsPrefix)) {
+      final created = _LruBucket(
+        name: name.replaceAll('/', Platform.pathSeparator),
+        maxFiles: 1000,
+        maxBytes: 128 * 1024 * 1024,
+      );
+      _buckets[name] = created;
+      return created;
+    }
+    return _buckets[bucketCovers]!;
+  }
 
   Future<Directory> _resolveRoot() {
     final cached = _resolvedRoot;
@@ -321,6 +344,9 @@ class MediaDiskCache {
   }
 
   Future<File> putBytes(String bucketName, String key, Uint8List bytes) async {
+    if (key.isEmpty) {
+      throw ArgumentError.value(key, 'key', 'Cache key must not be empty');
+    }
     final root = await _resolveRoot();
     final bucket = _bucketOf(bucketName);
     await bucket.ensureInit(root);
@@ -408,13 +434,16 @@ class MediaDiskCache {
       sharedFuture = existing;
     } else {
       final startGen = _generation;
+      final startBucketGen = _pluginGenerations[bucketName] ?? 0;
       final future = () async {
         final hit = await getFile(bucketName, key);
         if (hit != null) return hit;
 
         final client = dio ?? _dio;
         for (final rawUrl in urls) {
-          if (startGen != _generation) return null;
+          if (startGen != _generation || startBucketGen != (_pluginGenerations[bucketName] ?? 0)) {
+            return null;
+          }
           final url = rawUrl.trim();
           if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
           try {
@@ -432,7 +461,9 @@ class MediaDiskCache {
             if (!JmImageDecoder.isSupportedImageBytes(bytes, contentType: contentType)) {
               continue;
             }
-            if (startGen != _generation) return null;
+            if (startGen != _generation || startBucketGen != (_pluginGenerations[bucketName] ?? 0)) {
+              return null;
+            }
             return await putBytes(bucketName, key, bytes);
           } catch (_) {
             continue;
@@ -479,11 +510,39 @@ class MediaDiskCache {
     );
   }
 
+  Future<int> getPluginBucketBytes(String pluginKey) async {
+    final name = pluginBucketName(pluginKey);
+    final root = await _resolveRoot();
+    final bucket = _bucketOf(name);
+    await bucket.ensureInit(root);
+    return bucket.totalBytes;
+  }
+
+  Future<void> clearPluginBucket(String pluginKey) async {
+    final name = pluginBucketName(pluginKey);
+    _pluginGenerations[name] = (_pluginGenerations[name] ?? 0) + 1;
+    final root = await _resolveRoot();
+    final bucket = _buckets.remove(name);
+    final prefix = '$name|';
+    _inFlight.removeWhere((k, _) => k.startsWith(prefix));
+    final dirPath = bucket?.dir?.path ??
+        '${root.path}${Platform.pathSeparator}${name.replaceAll('/', Platform.pathSeparator)}';
+    bucket?._entries.clear();
+    if (bucket != null) bucket.totalBytes = 0;
+    final dir = Directory(dirPath);
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
+
   Future<void> clearAll() async {
     _generation++;
     await ensureInitialized();
     _inFlight.clear();
     _hashCache.clear();
+    _pluginGenerations.clear();
     for (final bucket in _buckets.values) {
       bucket._entries.clear();
       bucket.totalBytes = 0;
@@ -499,5 +558,14 @@ class MediaDiskCache {
         }
       } catch (_) {}
     }
+    _buckets.removeWhere((k, _) => k.startsWith(bucketPluginsPrefix));
+    // Also remove lazily-unopened plugin cache directories left from prior sessions.
+    final root = await _resolveRoot();
+    final pluginsRoot = Directory('${root.path}${Platform.pathSeparator}plugins');
+    try {
+      if (await pluginsRoot.exists()) {
+        await pluginsRoot.delete(recursive: true);
+      }
+    } catch (_) {}
   }
 }

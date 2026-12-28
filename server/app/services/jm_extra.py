@@ -386,7 +386,7 @@ class JMNovelCreatorMixin:
 
     def get_novel_comments(self, novel_id: str, chapter_id: Optional[str] = None, page: int = 1) -> Dict[str, Any]:
         client = self.get_api_client()
-        params: Dict[str, Any] = {"nid": str(novel_id), "mode": "all", "page": max(1, int(page))}
+        params: Dict[str, Any] = {"nid": str(novel_id), "mode": "novel", "page": max(1, int(page))}
         if chapter_id:
             params["ncid"] = str(chapter_id)
         resp = client.req_api("/forum", params=params)
@@ -394,7 +394,7 @@ class JMNovelCreatorMixin:
         comments = self._normalize_novel_comment_list(data.get("list"))
         return {
             "comments": comments,
-            "total": self._to_int(data.get("total"), len(comments)),
+            "total": max(self._to_int(data.get("total"), len(comments)), len(comments)),
             "page": max(1, int(page)),
         }
 

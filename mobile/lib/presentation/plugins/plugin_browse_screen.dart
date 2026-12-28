@@ -1,0 +1,1813 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/i18n/app_i18n.dart';
+import '../../data/models/comic_models.dart';
+import '../../data/repositories/hybrid_controller.dart';
+import '../../plugins/models/plugin_models.dart';
+import '../../plugins/providers/plugin_controller.dart';
+import '../../plugins/runtime/browser_transport.dart';
+import '../../plugins/storage/plugin_library_store.dart';
+import '../theme/liquid_glass_theme.dart';
+import '../widgets/comic_widgets.dart';
+import '../widgets/desktop_ui.dart';
+import '../widgets/liquid_glass.dart';
+import 'plugin_detail_screen.dart';
+import 'plugin_widgets.dart';
+
+class PluginBrowseScreen extends ConsumerStatefulWidget {
+  final String pluginKey;
+  final String? initialQuery;
+  final Map<String, dynamic>? initialFilters;
+  final bool initialFavorites;
+
+  const PluginBrowseScreen({
+    super.key,
+    required this.pluginKey,
+    this.initialQuery,
+    this.initialFilters,
+    this.initialFavorites = false,
+  });
+
+  @override
+  ConsumerState<PluginBrowseScreen> createState() => _PluginBrowseScreenState();
+}
+
+enum _BrowseMode { feed, localShelf, originFavorites, search }
+
+enum _LocalShelfSort { recentFavorite, recentProgress, title }
+
+class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  CancelToken _activeCancel = CancelToken();
+  CancelToken _foldersCancel = CancelToken();
+  Timer? _suggestDebounce;
+  CancelToken _suggestCancel = CancelToken();
+  List<String> _suggestions = const [];
+  int _suggestGen = 0;
+
+  String _feedKey = '';
+  Map<String, String> _feedOptions = {};
+  final Map<String, dynamic> _searchFilters = {};
+  final Map<String, List<PluginOptionChoice>> _dynamicOptions = {};
+  final Set<String> _loadingDynamicKeys = {};
+  String? _layoutOverride;
+  String _activeQuery = '';
+  _BrowseMode _mode = _BrowseMode.feed;
+  _BrowseMode _lastNonSearchMode = _BrowseMode.feed;
+  _LocalShelfSort _localSort = _LocalShelfSort.recentFavorite;
+  List<PluginFavoriteFolder> _favoriteFolders = const [];
+  bool _favoriteFoldersLoaded = false;
+  bool _loadingFavoriteFolders = false;
+  String _selectedFavoriteFolder = '';
+
+  List<PluginWorkItem> _items = const [];
+  int _page = 1;
+  int? _totalPages;
+  bool _hasNext = false;
+  final Map<int, String> _pageCursors = {};
+  bool _loading = false;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final plugin = ref.read(pluginControllerProvider.notifier).pluginByKey(widget.pluginKey);
+    if (plugin != null) {
+      _feedKey = plugin.manifest.defaultFeed.isNotEmpty
+          ? plugin.manifest.defaultFeed
+          : (plugin.manifest.feeds.isNotEmpty ? plugin.manifest.feeds.first.key : '');
+      _initFeedOptions(plugin.manifest);
+      for (final f in plugin.manifest.searchFilters) {
+        if (f.defaultValue.isNotEmpty) _searchFilters[f.key] = f.defaultValue;
+      }
+      if (widget.initialFilters != null && widget.initialFilters!.isNotEmpty) {
+        _searchFilters.addAll(widget.initialFilters!);
+      }
+    }
+    final hasInitialQuery =
+        widget.initialQuery != null && widget.initialQuery!.trim().isNotEmpty;
+    final hasInitialFilters =
+        widget.initialFilters != null && widget.initialFilters!.isNotEmpty;
+    if (hasInitialQuery || hasInitialFilters) {
+      _activeQuery = (widget.initialQuery ?? '').trim();
+      _searchCtrl.text = _activeQuery;
+      _mode = _BrowseMode.search;
+      if (plugin != null && plugin.manifest.feeds.isNotEmpty) {
+        _lastNonSearchMode = _BrowseMode.feed;
+      } else if (plugin != null && plugin.manifest.capabilities.favorites) {
+        _lastNonSearchMode = _BrowseMode.originFavorites;
+      } else {
+        _lastNonSearchMode = _BrowseMode.localShelf;
+      }
+    } else if (plugin != null &&
+        plugin.manifest.capabilities.favorites &&
+        widget.initialFavorites) {
+      _mode = _BrowseMode.originFavorites;
+      _lastNonSearchMode = _mode;
+    } else if (plugin != null && plugin.manifest.feeds.isNotEmpty) {
+      _mode = _BrowseMode.feed;
+      _lastNonSearchMode = _mode;
+    } else if (plugin != null && plugin.manifest.capabilities.favorites) {
+      _mode = _BrowseMode.originFavorites;
+      _lastNonSearchMode = _mode;
+    } else {
+      _mode = _BrowseMode.localShelf;
+      _lastNonSearchMode = _mode;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(ref.read(pluginLibraryProvider.notifier).ensureLoaded());
+      if (_mode == _BrowseMode.localShelf) return;
+      if (plugin != null) {
+        if (_mode == _BrowseMode.originFavorites) {
+          unawaited(_ensureFavoriteFolders(plugin.manifest));
+        } else {
+          _ensureDynamicOptions(plugin.manifest);
+        }
+      }
+      _resetAndLoad();
+    });
+  }
+
+  void _initFeedOptions(PluginManifest manifest) {
+    _feedOptions = {};
+    final feed = manifest.feeds.where((f) => f.key == _feedKey).firstOrNull;
+    if (feed != null) {
+      for (final opt in feed.options) {
+        if (opt.defaultValue.isNotEmpty) _feedOptions[opt.key] = opt.defaultValue;
+      }
+    }
+  }
+
+  String _dynamicKey(String scope, String? feed, String filter) =>
+      '$scope:${feed ?? ''}:$filter';
+
+  List<PluginOptionChoice> _choicesFor(
+    String scope,
+    String? feed,
+    PluginFilterDef opt,
+  ) {
+    final loaded = _dynamicOptions[_dynamicKey(scope, feed, opt.key)];
+    if (loaded != null && loaded.isNotEmpty) return loaded;
+    return opt.options;
+  }
+
+  void _ensureDynamicOptions(PluginManifest m) {
+    if (!m.capabilities.filterOptions) return;
+    if (_mode == _BrowseMode.localShelf || _mode == _BrowseMode.originFavorites) return;
+    final isSearch = _mode == _BrowseMode.search;
+    final scope = isSearch ? 'search' : 'feed';
+    final feed = isSearch ? null : _feedKey;
+    final activeFeed = isSearch
+        ? null
+        : m.feeds.where((f) => f.key == _feedKey).firstOrNull;
+    final defs = isSearch
+        ? m.searchFilters
+        : (activeFeed?.options ?? const <PluginFilterDef>[]);
+    for (final opt in defs) {
+      if (!opt.isDynamic && opt.options.length > 1) continue;
+      final cacheKey = _dynamicKey(scope, feed, opt.key);
+      if (_dynamicOptions.containsKey(cacheKey) || _loadingDynamicKeys.contains(cacheKey)) {
+        continue;
+      }
+      _loadingDynamicKeys.add(cacheKey);
+      if (mounted) setState(() {});
+      unawaited(() async {
+        try {
+          final choices = await ref
+              .read(pluginControllerProvider.notifier)
+              .fetchFilterOptions(
+                widget.pluginKey,
+                scope: scope,
+                feed: feed,
+                filter: opt.key,
+              );
+          if (mounted && choices.isNotEmpty) {
+            setState(() => _dynamicOptions[cacheKey] = choices);
+          }
+        } catch (_) {
+          // Keep static fallback choices when dynamic option loading fails.
+        } finally {
+          _loadingDynamicKeys.remove(cacheKey);
+          if (mounted) setState(() {});
+        }
+      }());
+    }
+  }
+
+  Future<void> _ensureFavoriteFolders(
+    PluginManifest m, {
+    bool force = false,
+  }) async {
+    if (!m.capabilities.favoriteFolders) return;
+    if (!force && (_favoriteFoldersLoaded || _loadingFavoriteFolders)) return;
+    if (!_foldersCancel.isCancelled) _foldersCancel.cancel('reload');
+    final token = CancelToken();
+    _foldersCancel = token;
+    if (mounted) setState(() => _loadingFavoriteFolders = true);
+    try {
+      final folders = await ref
+          .read(pluginControllerProvider.notifier)
+          .fetchFavoriteFolders(widget.pluginKey, cancelToken: token);
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _favoriteFolders = folders;
+        _favoriteFoldersLoaded = true;
+        if (_selectedFavoriteFolder.isNotEmpty &&
+            !folders.any((f) => f.id == _selectedFavoriteFolder)) {
+          _selectedFavoriteFolder = '';
+        }
+      });
+    } catch (_) {
+      // Keep _favoriteFoldersLoaded false so retrying or logging in reloads folders.
+      // Primary LOGIN_REQUIRED/network error is surfaced by fetchFavorites().
+    } finally {
+      if (mounted && !token.isCancelled) {
+        setState(() => _loadingFavoriteFolders = false);
+      }
+    }
+  }
+
+  void _enterLocalShelfMode() {
+    if (!_activeCancel.isCancelled) _activeCancel.cancel('local_shelf');
+    _clearSuggestions();
+    setState(() {
+      _mode = _BrowseMode.localShelf;
+      _lastNonSearchMode = _BrowseMode.localShelf;
+      _activeQuery = '';
+      _searchCtrl.clear();
+      _loading = false;
+      _error = null;
+    });
+    unawaited(ref.read(pluginLibraryProvider.notifier).ensureLoaded());
+    if (_scrollCtrl.hasClients) {
+      unawaited(
+        _scrollCtrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  void _enterFavoritesMode(PluginManifest m) {
+    _clearSuggestions();
+    setState(() {
+      _activeQuery = '';
+      _searchCtrl.clear();
+      _mode = _BrowseMode.originFavorites;
+      _lastNonSearchMode = _BrowseMode.originFavorites;
+    });
+    unawaited(_ensureFavoriteFolders(m));
+    _resetAndLoad();
+  }
+
+  Future<void> _openAccountAndRefresh(InstalledPluginRecord plugin) async {
+    final before = ref.read(pluginControllerProvider).accountStatuses[widget.pluginKey];
+    await showPluginAccountSheet(context, ref, plugin);
+    if (!mounted) return;
+    if (_mode == _BrowseMode.localShelf) return;
+    final after = ref.read(pluginControllerProvider).accountStatuses[widget.pluginKey];
+    final changed = before?.loggedIn != after?.loggedIn ||
+        before?.username != after?.username ||
+        before?.checkedAtMs != after?.checkedAtMs;
+    if (changed || _error != null) {
+      if (_mode == _BrowseMode.originFavorites) {
+        _favoriteFoldersLoaded = false;
+        unawaited(_ensureFavoriteFolders(plugin.manifest, force: true));
+      }
+      unawaited(_loadPage(_page));
+    }
+  }
+
+  @override
+  void dispose() {
+    _suggestDebounce?.cancel();
+    if (!_suggestCancel.isCancelled) _suggestCancel.cancel('disposed');
+    if (!_activeCancel.isCancelled) _activeCancel.cancel('disposed');
+    if (!_foldersCancel.isCancelled) _foldersCancel.cancel('disposed');
+    _scrollCtrl.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _clearSuggestions({bool updateUi = true}) {
+    _suggestDebounce?.cancel();
+    _suggestGen++;
+    if (!_suggestCancel.isCancelled) _suggestCancel.cancel('cleared');
+    _suggestCancel = CancelToken();
+    if (updateUi && _suggestions.isNotEmpty && mounted) {
+      setState(() => _suggestions = const []);
+    } else {
+      _suggestions = const [];
+    }
+  }
+
+  void _onSearchChanged(PluginManifest m, String raw) {
+    if (!m.capabilities.searchSuggestions) return;
+    _suggestDebounce?.cancel();
+    if (!_suggestCancel.isCancelled) _suggestCancel.cancel('typing');
+    _suggestCancel = CancelToken();
+    final gen = ++_suggestGen;
+    final query = raw.trim();
+    if (query.isEmpty) {
+      if (_suggestions.isNotEmpty && mounted) {
+        setState(() => _suggestions = const []);
+      }
+      return;
+    }
+    _suggestDebounce = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted || gen != _suggestGen) return;
+      final token = _suggestCancel;
+      unawaited(() async {
+        try {
+          final items = await ref
+              .read(pluginControllerProvider.notifier)
+              .fetchSearchSuggestions(
+                widget.pluginKey,
+                query,
+                cancelToken: token,
+              );
+          if (!mounted || gen != _suggestGen || token.isCancelled) return;
+          setState(() => _suggestions = items);
+        } catch (_) {
+          if (!mounted || gen != _suggestGen || token.isCancelled) return;
+          if (_suggestions.isNotEmpty) {
+            setState(() => _suggestions = const []);
+          }
+        }
+      }());
+    });
+  }
+
+  bool _useLandscapeGrid(PluginManifest m, List<PluginWorkItem> items) {
+    final withAspect = items.where((it) => it.coverAspect != null).toList(growable: false);
+    if (withAspect.isNotEmpty) {
+      final landscapeCount = withAspect.where((it) => it.coverAspect! > 1.15).length;
+      return landscapeCount * 2 >= withAspect.length;
+    }
+    return m.type == PluginMediaType.video;
+  }
+
+  bool _isBlockedByRules(PluginWorkItem item, List<ParsedBlockRule> compiledRules) {
+    if (compiledRules.isEmpty) return false;
+    return matchComicWithCompiledRules(
+          title: item.title,
+          authors: item.authors,
+          tags: item.tags,
+          category: item.category,
+          rules: compiledRules,
+        ) !=
+        null;
+  }
+
+  void _resetAndLoad() {
+    _pageCursors.clear();
+    _totalPages = null;
+    _hasNext = false;
+    unawaited(_loadPage(1, scrollToTop: true));
+  }
+
+  void _changePage(int nextPage) {
+    final safePage = nextPage < 1 ? 1 : nextPage;
+    if (safePage == _page && !_loading && _error == null) return;
+    unawaited(_loadPage(safePage, scrollToTop: true));
+  }
+
+  Future<void> _loadPage(int targetPage, {bool scrollToTop = false}) async {
+    if (_mode == _BrowseMode.localShelf) return;
+    final safePage = targetPage < 1 ? 1 : targetPage;
+    if (!_activeCancel.isCancelled) _activeCancel.cancel('reload');
+    _activeCancel = CancelToken();
+    if (scrollToTop && _scrollCtrl.hasClients) {
+      unawaited(
+        _scrollCtrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+    setState(() {
+      _page = safePage;
+      _loading = true;
+      _error = null;
+      _items = const [];
+    });
+
+    final token = _activeCancel;
+    final ctrl = ref.read(pluginControllerProvider.notifier);
+
+    try {
+      final PluginWorkPage res;
+      if (_mode == _BrowseMode.search) {
+        res = await ctrl.search(
+          widget.pluginKey,
+          keyword: _activeQuery,
+          page: safePage,
+          cursor: _pageCursors[safePage],
+          filters: _searchFilters,
+          cancelToken: token,
+        );
+      } else if (_mode == _BrowseMode.originFavorites) {
+        res = await ctrl.fetchFavorites(
+          widget.pluginKey,
+          folder: _selectedFavoriteFolder.isEmpty ? null : _selectedFavoriteFolder,
+          page: safePage,
+          cursor: _pageCursors[safePage],
+          cancelToken: token,
+        );
+      } else {
+        res = await ctrl.fetchFeed(
+          widget.pluginKey,
+          feedKey: _feedKey,
+          page: safePage,
+          cursor: _pageCursors[safePage],
+          options: _feedOptions,
+          cancelToken: token,
+        );
+      }
+      if (!mounted || token.isCancelled) return;
+      final resolvedPage = res.page > 0 ? res.page : safePage;
+      setState(() {
+        _items = res.items;
+        _page = resolvedPage;
+        _hasNext = res.hasNext;
+        if (res.totalPages != null && res.totalPages! > 0) {
+          _totalPages = res.totalPages;
+        }
+        if (res.cursor != null && res.cursor!.isNotEmpty) {
+          _pageCursors[resolvedPage + 1] = res.cursor!;
+        }
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _error = e;
+        _loading = false;
+      });
+    }
+  }
+
+  List<String> _activeTagFilters() {
+    final raw = _searchFilters['tags'];
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      return [raw.trim()];
+    }
+    return const [];
+  }
+
+  void _clearTagFilter(String tag) {
+    final current = _activeTagFilters();
+    final next = current.where((t) => t != tag).toList(growable: false);
+    setState(() {
+      if (next.isEmpty) {
+        _searchFilters.remove('tags');
+        if (_activeQuery.isEmpty) {
+          _mode = _lastNonSearchMode;
+          if (_mode == _BrowseMode.localShelf) {
+            _loading = false;
+            _error = null;
+          }
+        }
+      } else {
+        _searchFilters['tags'] = next;
+      }
+    });
+    if (_mode == _BrowseMode.localShelf) {
+      if (!_activeCancel.isCancelled) _activeCancel.cancel('local_shelf');
+      unawaited(ref.read(pluginLibraryProvider.notifier).ensureLoaded());
+      return;
+    }
+    _resetAndLoad();
+  }
+
+  void _submitSearch(String raw) {
+    _clearSuggestions();
+    final q = raw.trim();
+    final plugin = ref.read(pluginControllerProvider.notifier).pluginByKey(widget.pluginKey);
+    if (q.isEmpty) {
+      final hasTags = _activeTagFilters().isNotEmpty;
+      setState(() {
+        _activeQuery = '';
+        if (!hasTags) {
+          _mode = _lastNonSearchMode;
+          if (_mode == _BrowseMode.localShelf) {
+            _loading = false;
+            _error = null;
+          }
+        } else {
+          _mode = _BrowseMode.search;
+        }
+      });
+      if (_mode == _BrowseMode.localShelf) {
+        if (!_activeCancel.isCancelled) _activeCancel.cancel('local_shelf');
+        unawaited(ref.read(pluginLibraryProvider.notifier).ensureLoaded());
+        return;
+      }
+    } else {
+      setState(() {
+        _mode = _BrowseMode.search;
+        _activeQuery = q;
+      });
+    }
+    if (plugin != null) {
+      if (_mode == _BrowseMode.originFavorites) {
+        unawaited(_ensureFavoriteFolders(plugin.manifest));
+      } else {
+        _ensureDynamicOptions(plugin.manifest);
+      }
+    }
+    _resetAndLoad();
+  }
+
+  String _formatProgressBadge(PluginProgressRecord p) {
+    return switch (p.mediaType) {
+      PluginMediaType.video =>
+        '${(p.positionSeconds ~/ 60).toString().padLeft(2, '0')}:${(p.positionSeconds % 60).toString().padLeft(2, '0')}',
+      PluginMediaType.novel => '第 ${p.pageIndex + 1} 章',
+      PluginMediaType.comic => '第 ${p.pageIndex + 1} 页',
+    };
+  }
+
+  Widget _buildFilterRow({
+    required BuildContext context,
+    required String scope,
+    required String? feed,
+    required PluginFilterDef opt,
+    required String? selectedValue,
+    required ValueChanged<String> onSelect,
+    required bool desktop,
+  }) {
+    final key = _dynamicKey(scope, feed, opt.key);
+    final loading = _loadingDynamicKeys.contains(key);
+    final choices = _choicesFor(scope, feed, opt);
+    final chips = <Widget>[
+      for (final choice in choices)
+        Padding(
+          padding: const EdgeInsets.only(right: 6, bottom: 2),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              color: selectedValue == choice.value
+                  ? LiquidTokens.accentSoft(context)
+                  : LiquidTokens.solid(context),
+              borderRadius: BorderRadius.circular(999),
+              onPressed: () => onSelect(choice.value),
+              child: Text(
+                choice.label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selectedValue == choice.value ? FontWeight.w600 : FontWeight.w500,
+                  color: selectedValue == choice.value
+                      ? LiquidTokens.accentStrong(context)
+                      : LiquidTokens.muted(context),
+                ),
+              ),
+            ),
+          ),
+        ),
+    ];
+
+    final label = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '${opt.label}：',
+          style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+        ),
+        if (loading) ...[
+          const SizedBox(width: 2),
+          const CupertinoActivityIndicator(radius: 7),
+          const SizedBox(width: 6),
+        ],
+      ],
+    );
+
+    if (desktop && choices.length > 8) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 6,
+          children: [label, ...chips],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [label, ...chips],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEditorialCard({
+    required BuildContext context,
+    required PluginManifest manifest,
+    required PluginWorkItem item,
+    required AppI18n i18n,
+    required Color accentColor,
+    required bool fixedHeight,
+    VoidCallback? onRemoveLocalFavorite,
+  }) {
+    final metaParts = <String>[
+      if (item.authors.isNotEmpty) item.authors.join(' / '),
+      if (item.category.isNotEmpty) item.category,
+      if (item.views != null && item.views! > 0) '${formatPluginCount(item.views!)}次',
+      if (item.likes.isNotEmpty) '👍 ${item.likes}',
+      if (item.uploaded.isNotEmpty) item.uploaded,
+      if (item.pages != null) '${item.pages}P',
+      if (item.cover.isEmpty && item.duration.isNotEmpty) item.duration,
+    ];
+    final landscapeCover = (item.coverAspect != null && item.coverAspect! > 1.15) ||
+        (item.coverAspect == null && manifest.type == PluginMediaType.video);
+    final coverW = landscapeCover ? 124.0 : 72.0;
+    final coverH = landscapeCover ? 76.0 : 104.0;
+    final hasMeta = metaParts.isNotEmpty;
+    final hasSubtitle = item.subtitle.isNotEmpty;
+    final hasTags = item.tags.isNotEmpty;
+    final displayTags = item.tags.take(4).toList(growable: false);
+
+    final bodyColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: fixedHeight ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                i18n.td(item.title),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.3,
+                  color: LiquidTokens.ink(context),
+                ),
+              ),
+            ),
+            if (item.badge.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  i18n.td(item.badge),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (hasMeta) ...[
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              Icon(
+                item.authors.isNotEmpty ? CupertinoIcons.person : CupertinoIcons.tag,
+                size: 12,
+                color: LiquidTokens.muted(context),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  i18n.td(metaParts.join(' · ')),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (hasSubtitle) ...[
+          const SizedBox(height: 5),
+          Text(
+            i18n.td(item.subtitle),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              color: LiquidTokens.muted(context).withValues(alpha: 0.92),
+            ),
+          ),
+        ],
+        if (hasTags) ...[
+          if (fixedHeight) const Spacer() else const SizedBox(height: 6),
+          ClipRect(
+            child: Wrap(
+              spacing: 5,
+              runSpacing: 4,
+              children: [
+                for (final tag in displayTags)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.elevated(context),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      i18n.td(tag),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: LiquidTokens.muted(context),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: () => Navigator.of(context, rootNavigator: true).push(
+          CupertinoPageRoute(
+            builder: (_) => PluginDetailScreen(
+              pluginKey: widget.pluginKey,
+              workId: item.id,
+              preview: item,
+            ),
+          ),
+        ),
+        child: LiquidSolidCard(
+          borderRadius: 14,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (item.cover.isNotEmpty) ...[
+                item.duration.isNotEmpty
+                    ? SizedBox(
+                        width: coverW,
+                        height: coverH,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            PluginCoverImage(
+                              pluginKey: widget.pluginKey,
+                              url: item.cover,
+                              width: coverW,
+                              height: coverH,
+                              borderRadius: 10,
+                              fallbackIcon: pluginMediaTypeIcon(manifest.type),
+                            ),
+                            Positioned(
+                              right: 4,
+                              bottom: 4,
+                              child: PluginCoverDurationBadge(duration: item.duration),
+                            ),
+                          ],
+                        ),
+                      )
+                    : PluginCoverImage(
+                        pluginKey: widget.pluginKey,
+                        url: item.cover,
+                        width: coverW,
+                        height: coverH,
+                        borderRadius: 10,
+                        fallbackIcon: pluginMediaTypeIcon(manifest.type),
+                      ),
+                const SizedBox(width: 12),
+              ] else
+                Container(
+                  width: 3.5,
+                  height: 38,
+                  margin: const EdgeInsets.only(top: 2, right: 12),
+                  decoration: BoxDecoration(
+                    color: accentColor.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              Expanded(
+                child: fixedHeight ? ClipRect(child: bodyColumn) : bodyColumn,
+              ),
+              if (onRemoveLocalFavorite != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: CupertinoButton(
+                    padding: const EdgeInsets.all(4),
+                    minimumSize: const Size(28, 28),
+                    onPressed: onRemoveLocalFavorite,
+                    child: Icon(
+                      CupertinoIcons.xmark_circle_fill,
+                      size: 18,
+                      color: LiquidTokens.muted(context).withValues(alpha: 0.72),
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.only(left: 6, top: 2),
+                  child: Icon(
+                    CupertinoIcons.chevron_right,
+                    size: 14,
+                    color: LiquidTokens.muted(context).withValues(alpha: 0.6),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pluginState = ref.watch(pluginControllerProvider);
+    final plugin = pluginState.plugins.where((p) => p.key == widget.pluginKey).firstOrNull ??
+        ref.read(pluginControllerProvider.notifier).pluginByKey(widget.pluginKey);
+    if (plugin == null) {
+      return CupertinoPageScaffold(
+        navigationBar: const CupertinoNavigationBar(middle: Text('插件不存在')),
+        child: const Center(child: Text('未找到该插件')),
+      );
+    }
+    final m = plugin.manifest;
+    final i18n = ref.watch(appI18nProvider);
+    final blockedRules = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final compiledRules = compileBlockRules(blockedRules);
+    final libState = ref.watch(pluginLibraryProvider);
+    final localFavorites = libState.favoritesForPlugin(widget.pluginKey);
+    final isLocalShelfMode = _mode == _BrowseMode.localShelf;
+    final isOriginFavMode = _mode == _BrowseMode.originFavorites;
+    final isSearchMode = _mode == _BrowseMode.search;
+    final desktop = isDesktopLayout(context);
+
+    final List<PluginWorkItem> visibleItems;
+    if (isLocalShelfMode) {
+      final sorted = List<PluginFavoriteRecord>.from(localFavorites);
+      switch (_localSort) {
+        case _LocalShelfSort.recentFavorite:
+          sorted.sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+        case _LocalShelfSort.recentProgress:
+          sorted.sort((a, b) {
+            final pa = libState.progressFor(widget.pluginKey, a.workId)?.updatedAtMs ?? 0;
+            final pb = libState.progressFor(widget.pluginKey, b.workId)?.updatedAtMs ?? 0;
+            final cmp = pb.compareTo(pa);
+            return cmp != 0 ? cmp : b.updatedAtMs.compareTo(a.updatedAtMs);
+          });
+        case _LocalShelfSort.title:
+          sorted.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      }
+      visibleItems = sorted.map((fav) {
+        final prog = libState.progressFor(widget.pluginKey, fav.workId);
+        return PluginWorkItem(
+          id: fav.workId,
+          title: fav.title,
+          cover: fav.cover,
+          authors: fav.authors,
+          category: fav.category,
+          badge: prog != null ? _formatProgressBadge(prog) : '',
+        );
+      }).toList(growable: false);
+    } else {
+      visibleItems =
+          _items.where((it) => !_isBlockedByRules(it, compiledRules)).toList(growable: false);
+    }
+
+    final activeFeed = m.feeds.where((f) => f.key == _feedKey).firstOrNull;
+    final isList = (_layoutOverride ?? m.browseLayout) == 'list';
+    final accentColor = parsePluginColor(m.color, LiquidTokens.scene(context));
+
+    final controls = Padding(
+      padding: EdgeInsets.fromLTRB(desktop ? 0 : 16, 10, desktop ? 0 : 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CupertinoSearchTextField(
+            controller: _searchCtrl,
+            placeholder: m.searchHint.isNotEmpty ? m.searchHint : '搜索作品或作者',
+            onChanged: (value) => _onSearchChanged(m, value),
+            onSubmitted: _submitSearch,
+            onSuffixTap: () {
+              setState(() {
+                _searchCtrl.clear();
+                _searchFilters.clear();
+                for (final f in m.searchFilters) {
+                  if (f.defaultValue.isNotEmpty) {
+                    _searchFilters[f.key] = f.defaultValue;
+                  }
+                }
+              });
+              _clearSuggestions();
+              _submitSearch('');
+            },
+          ),
+          if (_suggestions.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final s in _suggestions)
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: Size.zero,
+                      color: LiquidTokens.solid(context),
+                      borderRadius: BorderRadius.circular(999),
+                      onPressed: () {
+                        _searchCtrl.text = s;
+                        _searchCtrl.selection = TextSelection.collapsed(offset: s.length);
+                        _clearSuggestions();
+                        _submitSearch(s);
+                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.search,
+                            size: 11.5,
+                            color: LiquidTokens.muted(context),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            s,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: LiquidTokens.ink(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (!isSearchMode) ...[
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final feed in m.feeds)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          minimumSize: Size.zero,
+                          color: (_mode == _BrowseMode.feed && feed.key == _feedKey)
+                              ? LiquidTokens.scene(context)
+                              : LiquidTokens.elevated(context),
+                          borderRadius: BorderRadius.circular(999),
+                          onPressed: () {
+                            if (_mode == _BrowseMode.feed && _feedKey == feed.key) return;
+                            _clearSuggestions();
+                            setState(() {
+                              _mode = _BrowseMode.feed;
+                              _lastNonSearchMode = _BrowseMode.feed;
+                              _feedKey = feed.key;
+                              _initFeedOptions(m);
+                            });
+                            _ensureDynamicOptions(m);
+                            _resetAndLoad();
+                          },
+                          child: Text(
+                            feed.label,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: (_mode == _BrowseMode.feed && feed.key == _feedKey)
+                                  ? CupertinoColors.white
+                                  : LiquidTokens.ink(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        minimumSize: Size.zero,
+                        color: isLocalShelfMode
+                            ? LiquidTokens.scene(context)
+                            : LiquidTokens.elevated(context),
+                        borderRadius: BorderRadius.circular(999),
+                        onPressed: () {
+                          if (isLocalShelfMode) return;
+                          _enterLocalShelfMode();
+                        },
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isLocalShelfMode
+                                  ? CupertinoIcons.collections_solid
+                                  : CupertinoIcons.collections,
+                              size: 13.5,
+                              color: isLocalShelfMode
+                                  ? CupertinoColors.white
+                                  : LiquidTokens.ink(context),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              '本地书架',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: isLocalShelfMode
+                                    ? CupertinoColors.white
+                                    : LiquidTokens.ink(context),
+                              ),
+                            ),
+                            if (localFavorites.isNotEmpty) ...[
+                              const SizedBox(width: 4),
+                              Text(
+                                '(${localFavorites.length})',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isLocalShelfMode
+                                      ? CupertinoColors.white.withValues(alpha: 0.9)
+                                      : LiquidTokens.muted(context),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (m.capabilities.favorites)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          minimumSize: Size.zero,
+                          color: isOriginFavMode
+                              ? LiquidTokens.scene(context)
+                              : LiquidTokens.elevated(context),
+                          borderRadius: BorderRadius.circular(999),
+                          onPressed: () {
+                            if (isOriginFavMode) return;
+                            _enterFavoritesMode(m);
+                          },
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isOriginFavMode
+                                    ? CupertinoIcons.bookmark_fill
+                                    : CupertinoIcons.bookmark,
+                                size: 13.5,
+                                color: isOriginFavMode
+                                    ? CupertinoColors.white
+                                    : LiquidTokens.ink(context),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                '原站收藏',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: isOriginFavMode
+                                      ? CupertinoColors.white
+                                      : LiquidTokens.ink(context),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (isLocalShelfMode) ...[
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Text(
+                    '排序：',
+                    style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                  ),
+                  for (final opt in const [
+                    (value: _LocalShelfSort.recentFavorite, label: '最近收藏'),
+                    (value: _LocalShelfSort.recentProgress, label: '最近进度'),
+                    (value: _LocalShelfSort.title, label: '标题'),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6, bottom: 2),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          minimumSize: Size.zero,
+                          color: _localSort == opt.value
+                              ? LiquidTokens.accentSoft(context)
+                              : LiquidTokens.solid(context),
+                          borderRadius: BorderRadius.circular(999),
+                          onPressed: () => setState(() => _localSort = opt.value),
+                          child: Text(
+                            opt.label,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  _localSort == opt.value ? FontWeight.w600 : FontWeight.w500,
+                              color: _localSort == opt.value
+                                  ? LiquidTokens.accentStrong(context)
+                                  : LiquidTokens.muted(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '仅存本地 · 无需登录',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: LiquidTokens.muted(context).withValues(alpha: 0.78),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_mode == _BrowseMode.feed &&
+              activeFeed != null &&
+              activeFeed.options.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            for (final opt in activeFeed.options)
+              _buildFilterRow(
+                context: context,
+                scope: 'feed',
+                feed: _feedKey,
+                opt: opt,
+                selectedValue: _feedOptions[opt.key],
+                desktop: desktop,
+                onSelect: (value) {
+                  setState(() => _feedOptions[opt.key] = value);
+                  _resetAndLoad();
+                },
+              ),
+          ],
+          if (isOriginFavMode &&
+              m.capabilities.favoriteFolders &&
+              (_favoriteFolders.isNotEmpty || _loadingFavoriteFolders)) ...[
+            const SizedBox(height: 6),
+            Builder(
+              builder: (ctx) {
+                final displayFolders = <PluginFavoriteFolder>[
+                  if (!_favoriteFolders.any((f) => f.id.isEmpty))
+                    const PluginFavoriteFolder(id: '', name: '全部'),
+                  ..._favoriteFolders,
+                ];
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      Text(
+                        '收藏夹：',
+                        style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
+                      ),
+                      if (_loadingFavoriteFolders) ...[
+                        const SizedBox(width: 2),
+                        const CupertinoActivityIndicator(radius: 7),
+                        const SizedBox(width: 6),
+                      ],
+                      for (final folder in displayFolders)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6, bottom: 2),
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              minimumSize: Size.zero,
+                              color: _selectedFavoriteFolder == folder.id
+                                  ? LiquidTokens.accentSoft(ctx)
+                                  : LiquidTokens.solid(ctx),
+                              borderRadius: BorderRadius.circular(999),
+                              onPressed: () {
+                                if (_selectedFavoriteFolder == folder.id) return;
+                                setState(() => _selectedFavoriteFolder = folder.id);
+                                _resetAndLoad();
+                              },
+                              child: Text(
+                                folder.count != null
+                                    ? '${folder.name} (${folder.count})'
+                                    : folder.name,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: _selectedFavoriteFolder == folder.id
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: _selectedFavoriteFolder == folder.id
+                                      ? LiquidTokens.accentStrong(ctx)
+                                      : LiquidTokens.muted(ctx),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+          if (isSearchMode && _activeTagFilters().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Text(
+                    '筛选标签：',
+                    style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                  ),
+                  for (final tag in _activeTagFilters())
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        minimumSize: Size.zero,
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(999),
+                        onPressed: () => _clearTagFilter(tag),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              i18n.td(tag),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: LiquidTokens.accentStrong(context),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              CupertinoIcons.xmark,
+                              size: 11,
+                              color: LiquidTokens.accentStrong(context),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (isSearchMode && m.searchFilters.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            for (final f in m.searchFilters)
+              _buildFilterRow(
+                context: context,
+                scope: 'search',
+                feed: null,
+                opt: f,
+                selectedValue: _searchFilters[f.key]?.toString(),
+                desktop: desktop,
+                onSelect: (value) {
+                  setState(() => _searchFilters[f.key] = value);
+                  _resetAndLoad();
+                },
+              ),
+          ],
+        ],
+      ),
+    );
+
+    Widget contentSliver;
+    if (!isLocalShelfMode && _loading) {
+      contentSliver = const SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(child: CupertinoActivityIndicator(radius: 12)),
+      );
+    } else if (!isLocalShelfMode && _error != null) {
+      contentSliver = SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: desktop ? 24 : 96),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PluginErrorView(
+                  error: _error!,
+                  onRetry: () => _loadPage(_page),
+                  onOpenAccount: () => unawaited(_openAccountAndRefresh(plugin)),
+                  onSolveChallenge: () async {
+                    final challengeUrl = plugin.manifest.homepage.isNotEmpty
+                        ? plugin.manifest.homepage
+                        : (plugin.manifest.domains.isNotEmpty
+                            ? 'https://${plugin.manifest.domains.first}'
+                            : '');
+                    if (challengeUrl.isEmpty) return;
+                    final bridge =
+                        await ref.read(pluginControllerProvider.notifier).bridgeFor(plugin.key);
+                    if (!context.mounted) return;
+                    final ok = await BrowserTransport.instance.openInteractiveBrowser(
+                      context: context,
+                      plugin: plugin,
+                      bridge: bridge,
+                      initialUrl: challengeUrl,
+                      mode: BrowserSessionMode.challenge,
+                    );
+                    if (ok && mounted) {
+                      unawaited(_loadPage(_page));
+                    }
+                  },
+                ),
+                if (_page > 1)
+                  LiquidPaginationBar(
+                    page: _page,
+                    pageCount: _totalPages,
+                    hasNext: false,
+                    onPageChange: _changePage,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else if (visibleItems.isEmpty) {
+      if (isLocalShelfMode) {
+        contentSliver = SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(28, 24, 28, desktop ? 24 : 96),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    CupertinoIcons.collections,
+                    size: 40,
+                    color: LiquidTokens.muted(context).withValues(alpha: 0.55),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '本地书架暂无收藏',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.ink(context),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '在作品详情页点击「本地收藏」即可加入，无需登录且各插件相互独立。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12.5, color: LiquidTokens.muted(context)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      } else {
+        contentSliver = SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(24, 24, 24, desktop ? 24 : 96),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _page > 1
+                        ? i18n.s.noMoreOnPage
+                        : (isOriginFavMode ? '原站收藏夹暂无作品' : '暂无内容'),
+                    style: TextStyle(color: LiquidTokens.muted(context)),
+                  ),
+                  if (_page > 1 || _hasNext || (_totalPages != null && _totalPages! > 1)) ...[
+                    const SizedBox(height: 12),
+                    LiquidPaginationBar(
+                      page: _page,
+                      pageCount: _totalPages,
+                      hasNext: _items.isEmpty ? false : _hasNext,
+                      onPageChange: _changePage,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+    } else if (isList) {
+      final anyCover = visibleItems.any((e) => e.cover.isNotEmpty);
+      final anyRich = visibleItems.any((e) => e.subtitle.isNotEmpty || e.tags.isNotEmpty);
+      final double extent = anyCover ? (anyRich ? 156 : 132) : (anyRich ? 132 : 96);
+
+      if (desktop) {
+        contentSliver = SliverPadding(
+          padding: const EdgeInsets.only(top: 4, bottom: 16),
+          sliver: SliverLayoutBuilder(
+            builder: (ctx, constraints) {
+              if (constraints.crossAxisExtent >= 760) {
+                return SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    mainAxisExtent: extent,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (itemCtx, idx) => _buildEditorialCard(
+                      context: itemCtx,
+                      manifest: m,
+                      item: visibleItems[idx],
+                      i18n: i18n,
+                      accentColor: accentColor,
+                      fixedHeight: true,
+                      onRemoveLocalFavorite: isLocalShelfMode
+                          ? () => unawaited(
+                                ref
+                                    .read(pluginLibraryProvider.notifier)
+                                    .removeFavorite(widget.pluginKey, visibleItems[idx].id),
+                              )
+                          : null,
+                    ),
+                    childCount: visibleItems.length,
+                  ),
+                );
+              }
+              return SliverList.separated(
+                itemCount: visibleItems.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (itemCtx, idx) => _buildEditorialCard(
+                  context: itemCtx,
+                  manifest: m,
+                  item: visibleItems[idx],
+                  i18n: i18n,
+                  accentColor: accentColor,
+                  fixedHeight: false,
+                  onRemoveLocalFavorite: isLocalShelfMode
+                      ? () => unawaited(
+                            ref
+                                .read(pluginLibraryProvider.notifier)
+                                .removeFavorite(widget.pluginKey, visibleItems[idx].id),
+                          )
+                      : null,
+                ),
+              );
+            },
+          ),
+        );
+      } else {
+        contentSliver = SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          sliver: SliverList.separated(
+            itemCount: visibleItems.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            itemBuilder: (itemCtx, idx) => _buildEditorialCard(
+              context: itemCtx,
+              manifest: m,
+              item: visibleItems[idx],
+              i18n: i18n,
+              accentColor: accentColor,
+              fixedHeight: false,
+              onRemoveLocalFavorite: isLocalShelfMode
+                  ? () => unawaited(
+                        ref
+                            .read(pluginLibraryProvider.notifier)
+                            .removeFavorite(widget.pluginKey, visibleItems[idx].id),
+                      )
+                  : null,
+            ),
+          ),
+        );
+      }
+    } else {
+      final landscapeGrid = _useLandscapeGrid(m, visibleItems);
+      contentSliver = SliverPadding(
+        padding: EdgeInsets.fromLTRB(desktop ? 0 : 16, 4, desktop ? 0 : 16, 16),
+        sliver: SliverGrid(
+          gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: landscapeGrid
+                ? (desktop ? 280 : 240)
+                : (desktop ? 210 : 195),
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            childAspectRatio: landscapeGrid ? 1.08 : 0.62,
+          ),
+          delegate: SliverChildBuilderDelegate(
+            (ctx, idx) {
+              final item = visibleItems[idx];
+              final subMeta = [
+                if (item.authors.isNotEmpty) item.authors.first,
+                if (item.pages != null) '${item.pages}P',
+                if (item.views != null && item.views! > 0) '${formatPluginCount(item.views!)}次',
+                if (item.likes.isNotEmpty) '👍 ${item.likes}',
+                if (item.category.isNotEmpty) i18n.td(item.category),
+                if (item.badge.isNotEmpty) i18n.td(item.badge),
+              ].join(' · ');
+              return MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => Navigator.of(ctx, rootNavigator: true).push(
+                    CupertinoPageRoute(
+                      builder: (_) => PluginDetailScreen(
+                        pluginKey: widget.pluginKey,
+                        workId: item.id,
+                        preview: item,
+                      ),
+                    ),
+                  ),
+                  child: LiquidSolidCard(
+                    borderRadius: 14,
+                    padding: const EdgeInsets.all(6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: (isLocalShelfMode || item.duration.isNotEmpty)
+                              ? Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    PluginCoverImage(
+                                      pluginKey: widget.pluginKey,
+                                      url: item.cover,
+                                      borderRadius: 10,
+                                      fallbackIcon: pluginMediaTypeIcon(m.type),
+                                    ),
+                                    if (isLocalShelfMode)
+                                      Positioned(
+                                        top: 6,
+                                        right: 6,
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () => unawaited(
+                                            ref
+                                                .read(pluginLibraryProvider.notifier)
+                                                .removeFavorite(widget.pluginKey, item.id),
+                                          ),
+                                          child: Container(
+                                            width: 26,
+                                            height: 26,
+                                            decoration: BoxDecoration(
+                                              color: CupertinoColors.black.withValues(alpha: 0.56),
+                                              shape: BoxShape.circle,
+                                            ),
+                                            alignment: Alignment.center,
+                                            child: const Icon(
+                                              CupertinoIcons.xmark,
+                                              size: 13,
+                                              color: CupertinoColors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    if (item.duration.isNotEmpty)
+                                      Positioned(
+                                        right: 6,
+                                        bottom: 6,
+                                        child: PluginCoverDurationBadge(duration: item.duration),
+                                      ),
+                                  ],
+                                )
+                              : PluginCoverImage(
+                                  pluginKey: widget.pluginKey,
+                                  url: item.cover,
+                                  borderRadius: 10,
+                                  fallbackIcon: pluginMediaTypeIcon(m.type),
+                                ),
+                        ),
+                        const SizedBox(height: 7),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: Text(
+                            i18n.td(item.title),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                              color: LiquidTokens.ink(ctx),
+                            ),
+                          ),
+                        ),
+                        if (subMeta.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            child: Text(
+                              subMeta,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 10.5, color: LiquidTokens.muted(ctx)),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+            childCount: visibleItems.length,
+          ),
+        ),
+      );
+    }
+
+    final actions = [
+      CupertinoButton(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        minimumSize: Size.zero,
+        onPressed: () {
+          if (isLocalShelfMode) {
+            if (m.feeds.isNotEmpty) {
+              setState(() {
+                _mode = _BrowseMode.feed;
+                _lastNonSearchMode = _BrowseMode.feed;
+              });
+              _ensureDynamicOptions(m);
+              _resetAndLoad();
+            } else if (m.capabilities.favorites) {
+              _enterFavoritesMode(m);
+            }
+          } else {
+            _enterLocalShelfMode();
+          }
+        },
+        child: Icon(
+          isLocalShelfMode ? CupertinoIcons.collections_solid : CupertinoIcons.collections,
+          size: 18,
+          color: isLocalShelfMode ? LiquidTokens.accentStrong(context) : null,
+        ),
+      ),
+      if (m.capabilities.favorites)
+        CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          minimumSize: Size.zero,
+          onPressed: () {
+            if (isOriginFavMode && m.feeds.isNotEmpty) {
+              setState(() {
+                _mode = _BrowseMode.feed;
+                _lastNonSearchMode = _BrowseMode.feed;
+              });
+              _ensureDynamicOptions(m);
+              _resetAndLoad();
+            } else {
+              _enterFavoritesMode(m);
+            }
+          },
+          child: Icon(
+            isOriginFavMode ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+            size: 18,
+            color: isOriginFavMode ? LiquidTokens.accentStrong(context) : null,
+          ),
+        ),
+      CupertinoButton(
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        minimumSize: Size.zero,
+        onPressed: () {
+          setState(() => _layoutOverride = isList ? 'grid' : 'list');
+        },
+        child: Icon(
+          isList ? CupertinoIcons.square_grid_2x2 : CupertinoIcons.list_bullet,
+          size: 19,
+        ),
+      ),
+      CupertinoButton(
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        minimumSize: Size.zero,
+        onPressed: () {
+          if (isLocalShelfMode) {
+            unawaited(() async {
+              await ref.read(pluginLibraryProvider.notifier).ensureLoaded();
+              if (!mounted) return;
+              ref.read(pluginLibraryProvider.notifier).refreshFromStore();
+            }());
+            return;
+          }
+          if (isOriginFavMode) {
+            unawaited(_ensureFavoriteFolders(m, force: true));
+          }
+          unawaited(_loadPage(_page));
+        },
+        child: const Icon(CupertinoIcons.refresh, size: 18),
+      ),
+      CupertinoButton(
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        minimumSize: Size.zero,
+        onPressed: () => unawaited(_openAccountAndRefresh(plugin)),
+        child: const Icon(CupertinoIcons.person_crop_circle, size: 20),
+      ),
+      if (m.settings.isNotEmpty)
+        CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 7),
+          minimumSize: Size.zero,
+          onPressed: () => showPluginSettingsSheet(context, ref, plugin),
+          child: const Icon(CupertinoIcons.slider_horizontal_3, size: 19),
+        ),
+    ];
+
+    final showPagination = !isLocalShelfMode &&
+        !_loading &&
+        _error == null &&
+        visibleItems.isNotEmpty &&
+        (_page > 1 || (_totalPages != null && _totalPages! > 1) || _hasNext);
+
+    return CupertinoPageScaffold(
+      backgroundColor: LiquidTokens.canvas(context),
+      child: CustomScrollView(
+        controller: _scrollCtrl,
+        slivers: [
+          if (desktop)
+            DesktopPageHeader(
+              title: m.name,
+              subtitle: pluginMediaTypeLabel(m.type),
+              showBack: true,
+              onBack: () => Navigator.of(context).maybePop(),
+              actions: actions,
+            )
+          else
+            CupertinoSliverNavigationBar(
+              largeTitle: Text(m.name),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              backgroundColor: LiquidTokens.tintedGlassFill(context),
+              border: Border(
+                bottom: BorderSide(color: LiquidTokens.separator(context), width: 0.5),
+              ),
+            ),
+          if (desktop)
+            DesktopSliverContentFrame(sliver: SliverToBoxAdapter(child: controls))
+          else
+            SliverToBoxAdapter(child: controls),
+          if (desktop)
+            DesktopSliverContentFrame(sliver: contentSliver)
+          else
+            contentSliver,
+          if (showPagination)
+            if (desktop)
+              DesktopSliverContentFrame(
+                sliver: SliverToBoxAdapter(
+                  child: LiquidPaginationBar(
+                    page: _page,
+                    pageCount: _totalPages,
+                    hasNext: _hasNext,
+                    onPageChange: _changePage,
+                  ),
+                ),
+              )
+            else
+              SliverToBoxAdapter(
+                child: LiquidPaginationBar(
+                  page: _page,
+                  pageCount: _totalPages,
+                  hasNext: _hasNext,
+                  onPageChange: _changePage,
+                ),
+              ),
+          SliverToBoxAdapter(child: SizedBox(height: desktop ? 40 : 112)),
+        ],
+      ),
+    );
+  }
+}

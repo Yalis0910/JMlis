@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
+import '../../data/repositories/offline_plugin_delegate.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
@@ -29,6 +30,8 @@ class NovelDetailScreen extends ConsumerStatefulWidget {
 class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
   NovelDetailModel? _detail;
   List<CommentItemModel> _comments = const [];
+  int _commentTotal = 0;
+  int _commentPageSize = 5;
   bool _loading = true;
   bool _commentsLoading = false;
   int _commentPage = 1;
@@ -156,12 +159,27 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       final d = await src.getNovelDetail(widget.novelId);
-      final cmts = await src.getNovelComments(widget.novelId, page: 1).catchError((_) => const <CommentItemModel>[]);
+      ({List<CommentItemModel> comments, int total, int page})? cmtRes;
+      try {
+        cmtRes = await src.getNovelComments(widget.novelId, page: 1);
+      } catch (_) {
+        cmtRes = null;
+      }
       if (mounted) {
         setState(() {
           _detail = d;
-          _comments = cmts.isNotEmpty ? cmts : d.comments;
-          _commentPage = 1;
+          if (cmtRes != null) {
+            _comments = cmtRes.comments;
+            _commentTotal = cmtRes.total;
+            _commentPage = 1;
+            if (cmtRes.comments.isNotEmpty && cmtRes.total > cmtRes.comments.length) {
+              _commentPageSize = cmtRes.comments.length;
+            }
+          } else {
+            _comments = d.comments;
+            _commentTotal = d.comments.length;
+            _commentPage = 1;
+          }
           _loading = false;
         });
       }
@@ -178,14 +196,18 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
   Future<void> _loadCommentsPage(int page) async {
     setState(() => _commentsLoading = true);
     try {
-      final cmts = await ref.read(hybridControllerProvider.notifier).activeSource.getNovelComments(
+      final res = await ref.read(hybridControllerProvider.notifier).activeSource.getNovelComments(
             widget.novelId,
             page: page,
           );
       if (mounted) {
         setState(() {
-          _comments = cmts;
+          _comments = res.comments;
+          _commentTotal = res.total;
           _commentPage = page;
+          if (page == 1 && res.comments.isNotEmpty && res.total > res.comments.length) {
+            _commentPageSize = res.comments.length;
+          }
           _commentsLoading = false;
         });
       }
@@ -318,6 +340,48 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
     ctrl.dispose();
     if (sent == true) {
       await _loadCommentsPage(1);
+    }
+  }
+
+  Future<void> _handleDownloadNovel(NovelDetailModel d) async {
+    if (d.chapters.isEmpty) {
+      _showActionBanner('暂无可下载章节');
+      return;
+    }
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    final folders = ref.read(hybridControllerProvider).offlineFolders;
+    String? folderId = '';
+    if (folders.isNotEmpty) {
+      folderId = await showCupertinoModalPopup<String>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          title: const Text('选择离线文件夹'),
+          actions: [
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(ctx).pop(''),
+              child: const Text('未分类'),
+            ),
+            for (final f in folders)
+              CupertinoActionSheetAction(
+                onPressed: () => Navigator.of(ctx).pop(f.folderId),
+                child: Text(f.name),
+              ),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+        ),
+      );
+      if (folderId == null || !mounted) return;
+    }
+    final added = await ctrl.enqueueJmNovelOffline(
+      d,
+      d.chapters,
+      folderId: folderId.isEmpty ? null : folderId,
+    );
+    if (mounted) {
+      _showActionBanner(added > 0 ? '已加入本地书架下载队列' : '已在下载队列中');
     }
   }
 
@@ -913,6 +977,7 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
 
   List<Widget> _buildCommentsSlivers(BuildContext context, NovelDetailModel d) {
     final i18n = ref.watch(appI18nProvider);
+    final hasNext = _commentPage * _commentPageSize < _commentTotal;
     return [
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -923,7 +988,7 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  i18n.fmt(i18n.s.allCommentsTpl, {'count': _comments.length}),
+                  i18n.fmt(i18n.s.allCommentsTpl, {'count': _commentTotal}),
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
                 GestureDetector(
@@ -979,11 +1044,11 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
             ),
           ),
         ),
-        if (_commentPage > 1 || _comments.length >= 10)
+        if (_commentPage > 1 || hasNext)
           SliverToBoxAdapter(
             child: LiquidPaginationBar(
               page: _commentPage,
-              hasNext: _comments.length >= 10,
+              hasNext: hasNext,
               onPageChange: _loadCommentsPage,
             ),
           ),
@@ -1061,7 +1126,7 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                                     ),
                                     (
                                       value: _NovelDetailTab.comments,
-                                      label: i18n.fmt(i18n.s.tabCommentsTpl, {'count': _comments.length}),
+                                      label: i18n.fmt(i18n.s.tabCommentsTpl, {'count': _commentTotal}),
                                     ),
                                   ],
                                   onChanged: (t) => setState(() => _activeTab = t),
@@ -1178,6 +1243,59 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                                   ],
                                 ),
                               ),
+                            ),
+                            const SizedBox(width: 6),
+                            Consumer(
+                              builder: (dlCtx, dlRef, _) {
+                                final offlineAlbums = dlRef.watch(
+                                  hybridControllerProvider.select((s) => s.offlineAlbums),
+                                );
+                                final storageId = jmOfflineNovelAlbumId(d.id);
+                                final grp = offlineAlbums
+                                    .where((g) => g.albumId == storageId)
+                                    .firstOrNull;
+                                final active = grp?.hasActiveDownload == true;
+                                final done = grp != null && grp.chapters.isNotEmpty && !active;
+                                return LiquidSpringControl(
+                                  onTap: d.chapters.isEmpty
+                                      ? null
+                                      : () => unawaited(_handleDownloadNovel(d)),
+                                  child: Container(
+                                    height: 46,
+                                    width: 46,
+                                    decoration: BoxDecoration(
+                                      color: (done || active)
+                                          ? LiquidTokens.accentSoft(dlCtx)
+                                          : LiquidTokens.solid(dlCtx),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: (done || active)
+                                            ? LiquidTokens.accentStrong(dlCtx).withValues(alpha: 0.45)
+                                            : LiquidTokens.separator(dlCtx),
+                                      ),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: active
+                                        ? Text(
+                                            '${(grp!.activeProgress * 100).round()}%',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: LiquidTokens.accentStrong(dlCtx),
+                                            ),
+                                          )
+                                        : Icon(
+                                            done
+                                                ? CupertinoIcons.checkmark_alt_circle_fill
+                                                : CupertinoIcons.arrow_down_to_line,
+                                            size: 18,
+                                            color: done
+                                                ? LiquidTokens.accentStrong(dlCtx)
+                                                : LiquidTokens.muted(dlCtx),
+                                          ),
+                                  ),
+                                );
+                              },
                             ),
                             const SizedBox(width: 6),
                             GestureDetector(

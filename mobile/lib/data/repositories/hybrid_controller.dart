@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/desktop/desktop_lan_server.dart';
+import '../../plugins/storage/plugin_lan_sync.dart';
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
 import '../../core/platform/platform_capabilities.dart';
@@ -23,6 +24,7 @@ import '../sources/comic_data_source.dart';
 import '../sources/direct_jm_source.dart';
 import '../sources/lan_server_source.dart';
 import 'offline_archive_helper.dart';
+import 'offline_plugin_delegate.dart';
 
 class HybridSettings {
   final String serverUrl;
@@ -425,6 +427,7 @@ class HybridController extends StateNotifier<HybridState>
   late final DirectJmSource _directSource = DirectJmSource(credentialStore: _credentialStore);
   late final DesktopLanServer _desktopLanServer = DesktopLanServer(
     delegate: this,
+    pluginSyncDelegate: PluginLanSyncHub.instance,
     onClientActivity: _onDesktopLanClientActivity,
   );
   LanServerSource? _lanSource;
@@ -451,6 +454,11 @@ class HybridController extends StateNotifier<HybridState>
   final Map<String, CancelToken> _offlineCancelTokens = {};
   final Map<String, Future<void>> _activeOfflineTaskFutures = {};
   final Map<String, String> _offlineCancelIntent = {}; // 'pause' | 'cancel'
+  OfflinePluginDownloadDelegate? _pluginDownloadDelegate;
+
+  void attachPluginDownloadDelegate(OfflinePluginDownloadDelegate delegate) {
+    _pluginDownloadDelegate = delegate;
+  }
   Future<void> _syncLanTail = Future<void>.value();
   Future<void> _settingsTail = Future<void>.value();
   Future<void> _offlineIoTail = Future<void>.value();
@@ -1831,6 +1839,14 @@ class HybridController extends StateNotifier<HybridState>
         await _writeDeviceShelves(shelves);
         await _writeDeviceShelfItemsMap(nextItemsMap);
       } catch (_) {}
+
+      // Optional credential-free LWW sync for plugin subscriptions & multi-source library.
+      unawaited(
+        PluginLanSyncHub.instance.syncWithPeer(
+          serverUrl: state.settings.serverUrl,
+          panelToken: state.settings.panelToken,
+        ),
+      );
     } catch (_) {}
   }
 
@@ -2490,7 +2506,7 @@ class HybridController extends StateNotifier<HybridState>
     final prevPath = state.settings.customHiddenCoverPath.trim();
     if (prevPath.isNotEmpty) {
       try {
-        await PaintingBinding.instance.imageCache.evict(FileImage(File(prevPath)));
+        PaintingBinding.instance.imageCache.evict(FileImage(File(prevPath)));
       } catch (_) {}
     }
 
@@ -2515,7 +2531,7 @@ class HybridController extends StateNotifier<HybridState>
     final prevPath = state.settings.customHiddenCoverPath.trim();
     if (prevPath.isNotEmpty) {
       try {
-        await PaintingBinding.instance.imageCache.evict(FileImage(File(prevPath)));
+        PaintingBinding.instance.imageCache.evict(FileImage(File(prevPath)));
       } catch (_) {}
     }
     await updateSettings(state.settings.copyWith(customHiddenCoverPath: ''));
@@ -2701,6 +2717,43 @@ class HybridController extends StateNotifier<HybridState>
         final meta = idxMap[name];
         // 未写入 index.json 且仍处于未完成任务中的临时目录，不作为已完成章节展示
         if (meta == null && incompletePhotoIds.contains(name)) {
+          continue;
+        }
+        if (meta != null && meta.mediaType == OfflineMediaType.novel) {
+          final manifest = await OfflineNovelStore.readManifest(entity);
+          if (manifest != null && manifest.chapters.isNotEmpty) {
+            final bytes = meta.fileSizeBytes > 0
+                ? meta.fileSizeBytes
+                : await OfflineNovelStore.computeDirectoryBytes(entity);
+            out.add(
+              meta.copyWith(
+                photoId: name,
+                pageCount: manifest.chapters.length,
+                fileSizeBytes: bytes,
+                contentFileName: meta.contentFileName.isNotEmpty
+                    ? meta.contentFileName
+                    : 'manifest.json',
+              ),
+            );
+          }
+          continue;
+        }
+        if (meta != null && meta.mediaType == OfflineMediaType.video) {
+          final fileName = meta.contentFileName.isNotEmpty ? meta.contentFileName : 'video.mp4';
+          final videoFile = File('${entity.path}${Platform.pathSeparator}$fileName');
+          if (await videoFile.exists()) {
+            final len = await videoFile.length();
+            if (len > 0) {
+              out.add(
+                meta.copyWith(
+                  photoId: name,
+                  pageCount: 1,
+                  fileSizeBytes: len,
+                  contentFileName: fileName,
+                ),
+              );
+            }
+          }
           continue;
         }
         final files = await entity.list().where((e) => e is File && isSupportedOfflineImageName(e.path)).length;
@@ -3000,6 +3053,94 @@ class HybridController extends StateNotifier<HybridState>
 
     final writtenPath = await Isolate.run(() => exportAlbumArchiveSync(args));
     return (file: File(writtenPath), fileName: outFileName);
+  }
+
+  Future<OfflineNovelManifest?> readOfflineNovelManifest(String photoId) async {
+    final root = await _offlineRootDir();
+    final dir = Directory('${root.path}${Platform.pathSeparator}$photoId');
+    return OfflineNovelStore.readManifest(dir);
+  }
+
+  Future<NovelChapterContentModel> readOfflineNovelChapter(
+    String photoId,
+    String fileName, {
+    String novelId = '',
+  }) async {
+    final root = await _offlineRootDir();
+    final dir = Directory('${root.path}${Platform.pathSeparator}$photoId');
+    return OfflineNovelStore.readChapter(dir, fileName, novelId: novelId);
+  }
+
+  Future<File?> resolveOfflineVideoFile(
+    String photoId, {
+    String contentFileName = 'video.mp4',
+  }) async {
+    final safePhotoId = photoId.trim();
+    if (safePhotoId.isEmpty ||
+        safePhotoId.contains('..') ||
+        safePhotoId.contains('/') ||
+        safePhotoId.contains('\\')) {
+      return null;
+    }
+    final rawName = contentFileName.trim().isNotEmpty ? contentFileName.trim() : 'video.mp4';
+    if (rawName.contains('..') || rawName.contains('/') || rawName.contains('\\')) {
+      return null;
+    }
+    final root = await _offlineRootDir();
+    final file = File('${root.path}${Platform.pathSeparator}$safePhotoId${Platform.pathSeparator}$rawName');
+    if (await file.exists() && await file.length() > 0) {
+      return file;
+    }
+    return null;
+  }
+
+  Future<({File file, String fileName})> exportOfflineNovelToTempTxt({
+    required String albumId,
+  }) async {
+    OfflineAlbumGroup? target;
+    for (final g in state.offlineAlbums) {
+      if (g.albumId == albumId) {
+        target = g;
+        break;
+      }
+    }
+    if (target == null || target.chapters.isEmpty) {
+      throw Exception('暂无可导出的已下载章节');
+    }
+    final root = await _offlineRootDir();
+    final tempDir = await getTemporaryDirectory();
+    final safeTitle = sanitizeArchiveSegment(target.title, fallback: target.albumId);
+    final outFileName = '$safeTitle.txt';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final outPath = '${tempDir.path}${Platform.pathSeparator}jmlis_export_${target.albumId}_$nowMs.txt';
+    final novelDirPath = '${root.path}${Platform.pathSeparator}${target.chapters.first.photoId}';
+    final writtenPath = await Isolate.run(
+      () => OfflineNovelStore.exportToTxtSync(novelDirPath, outPath),
+    );
+    return (file: File(writtenPath), fileName: outFileName);
+  }
+
+  Future<void> recordOfflineVideoProgress({
+    required String albumId,
+    required String episodeId,
+    required String title,
+    required String coverUrl,
+    required int positionSeconds,
+    required int durationSeconds,
+  }) async {
+    if (positionSeconds <= 0) return;
+    await recordReading(
+      HistoryRecord(
+        albumId: albumId,
+        photoId: episodeId,
+        source: 'offline_video',
+        title: title,
+        coverUrl: coverUrl,
+        pageIndex: positionSeconds,
+        totalPages: durationSeconds,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
   }
 
   Future<void> deleteOfflineChapter(String photoId) async {
@@ -3314,7 +3455,405 @@ class HybridController extends StateNotifier<HybridState>
     return addedCount;
   }
 
-  /// 将「局域网书库」已下载作品通过局域网高速转存到本地离线目录。
+  Future<void> _cachePluginCoverAsync({
+    required String pluginKey,
+    required String coverUrl,
+    required String storageAlbumId,
+  }) async {
+    final delegate = _pluginDownloadDelegate;
+    if (delegate == null || coverUrl.trim().isEmpty) return;
+    final root = await _offlineRootDir();
+    final localPath = await delegate.cachePluginCoverToOffline(
+      pluginKey: pluginKey,
+      coverUrl: coverUrl,
+      offlineRoot: root,
+      storageAlbumId: storageAlbumId,
+    );
+    if (localPath.isEmpty) return;
+    final updated = await _runOfflineIo(() async {
+      final latestAlbums = await _readOfflineAlbums();
+      final cur = latestAlbums[storageAlbumId];
+      if (cur != null && cur.localCoverPath != localPath) {
+        latestAlbums[storageAlbumId] = cur.copyWith(localCoverPath: localPath);
+        await _writeOfflineAlbums(latestAlbums);
+        return true;
+      }
+      return false;
+    });
+    if (updated) {
+      await _rebuildGroupsFromCurrentTasks();
+    }
+  }
+
+  Future<int> enqueuePluginComicOffline({
+    required String pluginKey,
+    required String workId,
+    required String title,
+    required String author,
+    required String coverUrl,
+    double? coverAspect,
+    required List<({String id, String title, int index})> chapters,
+    String? folderId,
+  }) async {
+    if (chapters.isEmpty) return 0;
+    final storageAlbumId = pluginOfflineAlbumId(pluginKey, workId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final addedCount = await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final prevAlbum = albums[storageAlbumId];
+      final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+      albums[storageAlbumId] = OfflineAlbumMeta(
+        albumId: storageAlbumId,
+        title: title.isNotEmpty ? title : (prevAlbum?.title ?? workId),
+        author: author.isNotEmpty ? author : (prevAlbum?.author ?? ''),
+        coverUrl: coverUrl.isNotEmpty ? coverUrl : (prevAlbum?.coverUrl ?? ''),
+        localCoverPath: prevAlbum?.localCoverPath ?? '',
+        folderId: resolvedFolder,
+        fromJmlis: false,
+        updatedAt: now,
+        mediaType: OfflineMediaType.comic,
+        coverAspect: coverAspect ?? prevAlbum?.coverAspect,
+        pluginKey: pluginKey,
+        pluginWorkId: workId,
+      );
+      await _writeOfflineAlbums(albums);
+
+      final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+      var count = 0;
+      for (final ch in chapters) {
+        final storageChapterId = pluginOfflineChapterDirId(pluginKey, workId, ch.id);
+        final tid = '$storageAlbumId:$storageChapterId';
+        final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+        if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) continue;
+        final newTask = OfflineDownloadTask(
+          taskId: tid,
+          albumId: storageAlbumId,
+          photoId: storageChapterId,
+          albumTitle: title.isNotEmpty ? title : workId,
+          chapterTitle: ch.title.isNotEmpty ? ch.title : '第 ${ch.index} 话',
+          chapterIndex: ch.index,
+          author: author,
+          coverUrl: coverUrl,
+          folderId: resolvedFolder,
+          status: OfflineTaskStatus.queued,
+          completedPages: 0,
+          totalPages: existingIdx >= 0 ? nextTasks[existingIdx].totalPages : 0,
+          createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+          updatedAt: now,
+          mediaType: OfflineMediaType.comic,
+          pluginKey: pluginKey,
+          pluginWorkId: workId,
+          pluginChapterId: ch.id,
+          coverAspect: coverAspect,
+        );
+        if (existingIdx >= 0) {
+          nextTasks[existingIdx] = newTask;
+        } else {
+          nextTasks.add(newTask);
+        }
+        count++;
+      }
+      if (count > 0) {
+        state = state.copyWith(offlineTasks: nextTasks);
+        await _writeOfflineTasks(nextTasks, force: true);
+      }
+      return count;
+    });
+
+    unawaited(_cachePluginCoverAsync(
+      pluginKey: pluginKey,
+      coverUrl: coverUrl,
+      storageAlbumId: storageAlbumId,
+    ));
+
+    if (addedCount > 0) {
+      await _rebuildGroupsFromCurrentTasks();
+      _kickOfflineWorker();
+    }
+    return addedCount;
+  }
+
+  Future<int> enqueuePluginNovelOffline({
+    required String pluginKey,
+    required String workId,
+    required String title,
+    required String author,
+    required String coverUrl,
+    required List<OfflineNovelChapterSpec> chapters,
+    String? folderId,
+  }) async {
+    if (chapters.isEmpty) return 0;
+    final storageAlbumId = pluginOfflineAlbumId(pluginKey, workId);
+    final novelDirId = pluginOfflineNovelDirId(pluginKey, workId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final addedCount = await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final prevAlbum = albums[storageAlbumId];
+      final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+      albums[storageAlbumId] = OfflineAlbumMeta(
+        albumId: storageAlbumId,
+        title: title.isNotEmpty ? title : (prevAlbum?.title ?? workId),
+        author: author.isNotEmpty ? author : (prevAlbum?.author ?? ''),
+        coverUrl: coverUrl.isNotEmpty ? coverUrl : (prevAlbum?.coverUrl ?? ''),
+        localCoverPath: prevAlbum?.localCoverPath ?? '',
+        folderId: resolvedFolder,
+        fromJmlis: false,
+        updatedAt: now,
+        mediaType: OfflineMediaType.novel,
+        pluginKey: pluginKey,
+        pluginWorkId: workId,
+      );
+      await _writeOfflineAlbums(albums);
+
+      final tid = '$storageAlbumId:$novelDirId';
+      final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+        return 0;
+      }
+      final newTask = OfflineDownloadTask(
+        taskId: tid,
+        albumId: storageAlbumId,
+        photoId: novelDirId,
+        albumTitle: title.isNotEmpty ? title : workId,
+        chapterTitle: '共 ${chapters.length} 章',
+        chapterIndex: 1,
+        author: author,
+        coverUrl: coverUrl,
+        folderId: resolvedFolder,
+        status: OfflineTaskStatus.queued,
+        completedPages: 0,
+        totalPages: chapters.length,
+        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+        updatedAt: now,
+        mediaType: OfflineMediaType.novel,
+        pluginKey: pluginKey,
+        pluginWorkId: workId,
+        novelChapters: chapters,
+      );
+      if (existingIdx >= 0) {
+        nextTasks[existingIdx] = newTask;
+      } else {
+        nextTasks.add(newTask);
+      }
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks, force: true);
+      return 1;
+    });
+
+    unawaited(_cachePluginCoverAsync(
+      pluginKey: pluginKey,
+      coverUrl: coverUrl,
+      storageAlbumId: storageAlbumId,
+    ));
+
+    if (addedCount > 0) {
+      await _rebuildGroupsFromCurrentTasks();
+      _kickOfflineWorker();
+    }
+    return addedCount;
+  }
+
+  Future<int> enqueuePluginVideoOffline({
+    required String pluginKey,
+    required String workId,
+    required String title,
+    required String author,
+    required String coverUrl,
+    double? coverAspect,
+    String durationText = '',
+    required String episodeId,
+    required String episodeTitle,
+    int episodeIndex = 1,
+    required String preferredQuality,
+    String? folderId,
+  }) async {
+    final storageAlbumId = pluginOfflineAlbumId(pluginKey, workId);
+    final storageDirId = pluginOfflineChapterDirId(pluginKey, workId, episodeId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final qualityLabel = preferredQuality.isNotEmpty ? '${preferredQuality}P' : 'MP4';
+    final addedCount = await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final prevAlbum = albums[storageAlbumId];
+      final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+      albums[storageAlbumId] = OfflineAlbumMeta(
+        albumId: storageAlbumId,
+        title: title.isNotEmpty ? title : (prevAlbum?.title ?? workId),
+        author: author.isNotEmpty ? author : (prevAlbum?.author ?? ''),
+        coverUrl: coverUrl.isNotEmpty ? coverUrl : (prevAlbum?.coverUrl ?? ''),
+        localCoverPath: prevAlbum?.localCoverPath ?? '',
+        folderId: resolvedFolder,
+        fromJmlis: false,
+        updatedAt: now,
+        mediaType: OfflineMediaType.video,
+        coverAspect: coverAspect ?? prevAlbum?.coverAspect ?? (16 / 9),
+        pluginKey: pluginKey,
+        pluginWorkId: workId,
+        durationText: durationText.isNotEmpty ? durationText : (prevAlbum?.durationText ?? ''),
+        qualityLabel: qualityLabel,
+      );
+      await _writeOfflineAlbums(albums);
+
+      final tid = '$storageAlbumId:$storageDirId';
+      final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+        return 0;
+      }
+      if (existingIdx >= 0 && nextTasks[existingIdx].preferredQuality != preferredQuality) {
+        try {
+          final root = await _offlineRootDir();
+          final dir = Directory('${root.path}${Platform.pathSeparator}$storageDirId');
+          final partFile = File('${dir.path}${Platform.pathSeparator}video.mp4.part');
+          final partMeta = File('${partFile.path}.meta');
+          if (await partFile.exists()) await partFile.delete();
+          if (await partMeta.exists()) await partMeta.delete();
+        } catch (_) {}
+      }
+      final newTask = OfflineDownloadTask(
+        taskId: tid,
+        albumId: storageAlbumId,
+        photoId: storageDirId,
+        albumTitle: title.isNotEmpty ? title : workId,
+        chapterTitle: episodeTitle.isNotEmpty ? episodeTitle : '视频 ($qualityLabel)',
+        chapterIndex: episodeIndex,
+        author: author,
+        coverUrl: coverUrl,
+        folderId: resolvedFolder,
+        status: OfflineTaskStatus.queued,
+        completedPages: 0,
+        totalPages: 0,
+        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+        updatedAt: now,
+        mediaType: OfflineMediaType.video,
+        pluginKey: pluginKey,
+        pluginWorkId: workId,
+        pluginChapterId: episodeId,
+        preferredQuality: preferredQuality,
+        durationText: durationText,
+        coverAspect: coverAspect ?? (16 / 9),
+      );
+      if (existingIdx >= 0) {
+        nextTasks[existingIdx] = newTask;
+      } else {
+        nextTasks.add(newTask);
+      }
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks, force: true);
+      return 1;
+    });
+
+    unawaited(_cachePluginCoverAsync(
+      pluginKey: pluginKey,
+      coverUrl: coverUrl,
+      storageAlbumId: storageAlbumId,
+    ));
+
+    if (addedCount > 0) {
+      await _rebuildGroupsFromCurrentTasks();
+      _kickOfflineWorker();
+    }
+    return addedCount;
+  }
+
+  Future<int> enqueueJmNovelOffline(
+    NovelDetailModel detail,
+    List<NovelChapterMetaModel> chapters, {
+    String? folderId,
+  }) async {
+    if (chapters.isEmpty) return 0;
+    final storageAlbumId = jmOfflineNovelAlbumId(detail.id);
+    final specs = chapters
+        .asMap()
+        .entries
+        .map(
+          (e) => OfflineNovelChapterSpec(
+            chapterId: e.value.ncid,
+            title: e.value.title.trim().isNotEmpty
+                ? e.value.title.trim()
+                : '第 ${e.key + 1} 章',
+          ),
+        )
+        .toList(growable: false);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final addedCount = await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final prevAlbum = albums[storageAlbumId];
+      final resolvedFolder = folderId ?? prevAlbum?.folderId ?? '';
+      albums[storageAlbumId] = OfflineAlbumMeta(
+        albumId: storageAlbumId,
+        title: detail.name.isNotEmpty ? detail.name : (prevAlbum?.title ?? '轻小说 #${detail.id}'),
+        author: detail.author.isNotEmpty ? detail.author : (prevAlbum?.author ?? ''),
+        coverUrl: detail.coverUrl.isNotEmpty ? detail.coverUrl : (prevAlbum?.coverUrl ?? ''),
+        localCoverPath: prevAlbum?.localCoverPath ?? '',
+        folderId: resolvedFolder,
+        fromJmlis: true,
+        updatedAt: now,
+        mediaType: OfflineMediaType.novel,
+        pluginWorkId: detail.id,
+      );
+      await _writeOfflineAlbums(albums);
+
+      final tid = '$storageAlbumId:$storageAlbumId';
+      final nextTasks = List<OfflineDownloadTask>.from(state.offlineTasks);
+      final existingIdx = nextTasks.indexWhere((t) => t.taskId == tid);
+      if (existingIdx >= 0 && nextTasks[existingIdx].status.isActive) {
+        return 0;
+      }
+      final newTask = OfflineDownloadTask(
+        taskId: tid,
+        albumId: storageAlbumId,
+        photoId: storageAlbumId,
+        albumTitle: detail.name.isNotEmpty ? detail.name : '轻小说 #${detail.id}',
+        chapterTitle: '共 ${specs.length} 章',
+        chapterIndex: 1,
+        author: detail.author,
+        coverUrl: detail.coverUrl,
+        folderId: resolvedFolder,
+        status: OfflineTaskStatus.queued,
+        completedPages: 0,
+        totalPages: specs.length,
+        createdAt: existingIdx >= 0 ? nextTasks[existingIdx].createdAt : now,
+        updatedAt: now,
+        mediaType: OfflineMediaType.novel,
+        pluginWorkId: detail.id,
+        novelChapters: specs,
+      );
+      if (existingIdx >= 0) {
+        nextTasks[existingIdx] = newTask;
+      } else {
+        nextTasks.add(newTask);
+      }
+      state = state.copyWith(offlineTasks: nextTasks);
+      await _writeOfflineTasks(nextTasks, force: true);
+      return 1;
+    });
+
+    unawaited(
+      _ensureLocalCover(storageAlbumId, detail.coverUrl, detail.coverFallbacks).then((localPath) async {
+        if (localPath.isEmpty) return;
+        final updated = await _runOfflineIo(() async {
+          final latestAlbums = await _readOfflineAlbums();
+          final cur = latestAlbums[storageAlbumId];
+          if (cur != null && cur.localCoverPath != localPath) {
+            latestAlbums[storageAlbumId] = cur.copyWith(localCoverPath: localPath);
+            await _writeOfflineAlbums(latestAlbums);
+            return true;
+          }
+          return false;
+        });
+        if (updated) {
+          await _rebuildGroupsFromCurrentTasks();
+        }
+      }),
+    );
+
+    if (addedCount > 0) {
+      await _rebuildGroupsFromCurrentTasks();
+      _kickOfflineWorker();
+    }
+    return addedCount;
+  }
   Future<int> enqueueLanLibraryOffline(
     LocalLibraryItem item, {
     String? folderId,
@@ -3492,10 +4031,338 @@ class HybridController extends StateNotifier<HybridState>
     }
   }
 
+  Future<void> _writeOfflineChapterIndexEntry(
+    OfflineDownloadTask task, {
+    required int pageCount,
+    String contentFileName = '',
+    int fileSizeBytes = 0,
+    String qualityLabel = '',
+  }) async {
+    await _runOfflineIo(() async {
+      final albums = await _readOfflineAlbums();
+      final albumMeta = albums[task.albumId];
+      final localCoverPath = albumMeta?.localCoverPath ?? '';
+      final folderId = albumMeta?.folderId ?? task.folderId;
+      final idxMap = await _readOfflineIndex();
+      idxMap[task.photoId] = OfflineChapterMeta(
+        albumId: task.albumId,
+        albumTitle: task.albumTitle,
+        photoId: task.photoId,
+        chapterTitle: task.chapterTitle,
+        chapterIndex: task.chapterIndex,
+        author: task.author,
+        coverUrl: task.coverUrl,
+        localCoverPath: localCoverPath,
+        folderId: folderId,
+        pageCount: pageCount,
+        cachedAt: DateTime.now().millisecondsSinceEpoch,
+        mediaType: task.mediaType,
+        contentFileName: contentFileName,
+        fileSizeBytes: fileSizeBytes,
+        durationText: task.durationText,
+        qualityLabel: qualityLabel,
+      );
+      await _writeOfflineIndex(idxMap);
+    });
+  }
+
+  Future<({int downloadedChapters, int totalBytes})> _runJmNovelOfflineTask(
+    OfflineDownloadTask task,
+    Directory novelDir,
+    CancelToken cancelToken,
+  ) async {
+    final specs = task.novelChapters;
+    if (specs.isEmpty) {
+      throw Exception('待下载章节列表为空');
+    }
+    await novelDir.create(recursive: true);
+    final existingManifest = await OfflineNovelStore.readManifest(novelDir);
+    final entriesById = <String, OfflineNovelChapterEntry>{
+      if (existingManifest != null)
+        for (final entry in existingManifest.chapters) entry.chapterId: entry,
+    };
+
+    final usedFiles = <String>{
+      for (final entry in entriesById.values) entry.fileName,
+    };
+    var nextFreeIdx = entriesById.values.fold<int>(
+      0,
+      (m, e) => math.max(m, e.index),
+    );
+    String fileNameForIdx(int idx) => 'ch_${idx.toString().padLeft(4, '0')}.json';
+
+    final pending = <({int idx, OfflineNovelChapterSpec spec})>[];
+    for (var i = 0; i < specs.length; i++) {
+      final spec = specs[i];
+      final existing = entriesById[spec.chapterId];
+      if (existing != null) {
+        final f = File('${novelDir.path}${Platform.pathSeparator}${existing.fileName}');
+        if (await f.exists() && await f.length() > 0) continue;
+        pending.add((idx: existing.index, spec: spec));
+        continue;
+      }
+      var desiredIdx = i + 1;
+      if (usedFiles.contains(fileNameForIdx(desiredIdx))) {
+        nextFreeIdx++;
+        while (usedFiles.contains(fileNameForIdx(nextFreeIdx))) {
+          nextFreeIdx++;
+        }
+        desiredIdx = nextFreeIdx;
+      } else if (desiredIdx > nextFreeIdx) {
+        nextFreeIdx = desiredIdx;
+      }
+      usedFiles.add(fileNameForIdx(desiredIdx));
+      pending.add((idx: desiredIdx, spec: spec));
+    }
+
+    var doneCount = specs.length - pending.length;
+    _updateTaskInState(
+      task.taskId,
+      (cur) => cur.copyWith(
+        completedPages: doneCount,
+        totalPages: specs.length,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      persist: true,
+    );
+
+    Future<void> persistManifest() async {
+      final sorted = entriesById.values.toList()
+        ..sort((a, b) => a.index.compareTo(b.index));
+      await OfflineNovelStore.writeManifestAtomic(
+        novelDir,
+        OfflineNovelManifest(
+          albumId: task.albumId,
+          title: task.albumTitle,
+          author: task.author,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          chapters: sorted,
+        ),
+      );
+    }
+
+    final src = activeSource;
+    var cursor = 0;
+    var writeTail = Future<void>.value();
+    Object? workerError;
+    Future<void> runWorker() async {
+      while (true) {
+        if (cancelToken.isCancelled || workerError != null || cursor >= pending.length) return;
+        final item = pending[cursor++];
+        try {
+          final content = await src.getNovelChapter(item.spec.chapterId);
+          if (cancelToken.isCancelled || workerError != null) return;
+          final paras = content.paragraphs.isNotEmpty
+              ? content.paragraphs
+              : content.contentText
+                  .split(RegExp(r'\r?\n+'))
+                  .map((e) => e.trim())
+                  .where((e) => e.isNotEmpty)
+                  .toList(growable: false);
+          final title = content.title.trim().isNotEmpty ? content.title.trim() : item.spec.title;
+          final entry = await OfflineNovelStore.writeChapterAtomic(
+            novelDir,
+            index: item.idx,
+            chapterId: item.spec.chapterId,
+            title: title,
+            paragraphs: paras,
+          );
+          entriesById[item.spec.chapterId] = entry;
+          doneCount++;
+          writeTail = writeTail.then((_) => persistManifest());
+          await writeTail;
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              completedPages: doneCount,
+              totalPages: specs.length,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+          );
+          if (cursor < pending.length && !cancelToken.isCancelled && workerError == null) {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+        } catch (e) {
+          workerError ??= e;
+          rethrow;
+        }
+      }
+    }
+
+    final workerCount = math.min(2, pending.length);
+    if (workerCount > 0) {
+      await Future.wait(List.generate(workerCount, (_) => runWorker()));
+    }
+    await writeTail;
+    await persistManifest();
+
+    if (cancelToken.isCancelled) {
+      throw DioException.requestCancelled(
+        requestOptions: RequestOptions(path: task.photoId),
+        reason: 'cancelled',
+      );
+    }
+    final bytes = await OfflineNovelStore.computeDirectoryBytes(novelDir);
+    return (downloadedChapters: entriesById.length, totalBytes: bytes);
+  }
+
   Future<void> _runSingleOfflineTask(OfflineDownloadTask task, CancelToken cancelToken) async {
     final root = await _offlineRootDir();
     final chapterDir = Directory('${root.path}/${task.photoId}');
     try {
+      if (task.mediaType == OfflineMediaType.novel && task.pluginKey.isEmpty) {
+        final res = await _runJmNovelOfflineTask(task, chapterDir, cancelToken);
+        await _writeOfflineChapterIndexEntry(
+          task,
+          pageCount: res.downloadedChapters,
+          contentFileName: 'manifest.json',
+          fileSizeBytes: res.totalBytes,
+        );
+        _updateTaskInState(
+          task.taskId,
+          (cur) => cur.copyWith(
+            status: OfflineTaskStatus.completed,
+            completedPages: res.downloadedChapters,
+            totalPages: task.novelChapters.length,
+            completedBytes: res.totalBytes,
+            totalBytes: res.totalBytes,
+            clearError: true,
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+          persist: true,
+          forcePersist: true,
+        );
+        return;
+      }
+
+      if (task.pluginKey.isNotEmpty) {
+        final delegate = _pluginDownloadDelegate;
+        if (delegate == null) {
+          throw Exception('插件下载服务未就绪');
+        }
+        if (task.mediaType == OfflineMediaType.comic) {
+          final pageCount = await delegate.downloadPluginComicChapter(
+            task: task,
+            chapterDir: chapterDir,
+            cancelToken: cancelToken,
+            onProgress: (done, total) {
+              _updateTaskInState(
+                task.taskId,
+                (cur) => cur.copyWith(
+                  completedPages: done,
+                  totalPages: total,
+                  updatedAt: DateTime.now().millisecondsSinceEpoch,
+                ),
+                persist: true,
+              );
+            },
+          );
+          if (cancelToken.isCancelled) {
+            throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
+          }
+          await _writeOfflineChapterIndexEntry(task, pageCount: pageCount);
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.completed,
+              completedPages: pageCount,
+              totalPages: pageCount,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+          return;
+        }
+        if (task.mediaType == OfflineMediaType.novel) {
+          final res = await delegate.downloadPluginNovelWork(
+            task: task,
+            novelDir: chapterDir,
+            cancelToken: cancelToken,
+            onProgress: (done, total) {
+              _updateTaskInState(
+                task.taskId,
+                (cur) => cur.copyWith(
+                  completedPages: done,
+                  totalPages: total,
+                  updatedAt: DateTime.now().millisecondsSinceEpoch,
+                ),
+                persist: true,
+              );
+            },
+          );
+          if (cancelToken.isCancelled) {
+            throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
+          }
+          await _writeOfflineChapterIndexEntry(
+            task,
+            pageCount: res.downloadedChapters,
+            contentFileName: 'manifest.json',
+            fileSizeBytes: res.totalBytes,
+          );
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.completed,
+              completedPages: res.downloadedChapters,
+              totalPages: task.novelChapters.length,
+              completedBytes: res.totalBytes,
+              totalBytes: res.totalBytes,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+          return;
+        }
+        if (task.mediaType == OfflineMediaType.video) {
+          final res = await delegate.downloadPluginVideoEpisode(
+            task: task,
+            videoDir: chapterDir,
+            cancelToken: cancelToken,
+            onProgress: (doneBytes, totalBytes) {
+              _updateTaskInState(
+                task.taskId,
+                (cur) => cur.copyWith(
+                  completedBytes: doneBytes,
+                  totalBytes: totalBytes,
+                  updatedAt: DateTime.now().millisecondsSinceEpoch,
+                ),
+                persist: true,
+              );
+            },
+          );
+          if (cancelToken.isCancelled) {
+            throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
+          }
+          await _writeOfflineChapterIndexEntry(
+            task,
+            pageCount: 1,
+            contentFileName: res.fileName,
+            fileSizeBytes: res.fileSizeBytes,
+            qualityLabel: res.qualityLabel,
+          );
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.completed,
+              completedPages: 1,
+              totalPages: 1,
+              completedBytes: res.fileSizeBytes,
+              totalBytes: res.fileSizeBytes,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+          return;
+        }
+      }
+
       final ComicDataSource src;
       final List<ChapterImageItem> items;
       if (task.fromLanLibrary) {
@@ -3637,6 +4504,18 @@ class HybridController extends StateNotifier<HybridState>
       if (CancelToken.isCancel(e) || cancelToken.isCancelled) {
         final intent = _offlineCancelIntent[task.taskId] ?? 'cancel';
         if (intent == 'pause') {
+          if (task.mediaType == OfflineMediaType.novel) {
+            final manifest = await OfflineNovelStore.readManifest(chapterDir);
+            if (manifest != null && manifest.chapters.isNotEmpty) {
+              final bytes = await OfflineNovelStore.computeDirectoryBytes(chapterDir);
+              await _writeOfflineChapterIndexEntry(
+                task,
+                pageCount: manifest.chapters.length,
+                contentFileName: 'manifest.json',
+                fileSizeBytes: bytes,
+              );
+            }
+          }
           _updateTaskInState(
             task.taskId,
             (cur) => cur.copyWith(
@@ -3676,10 +4555,35 @@ class HybridController extends StateNotifier<HybridState>
       if (cancelToken.isCancelled) {
         final intent = _offlineCancelIntent[task.taskId] ?? 'cancel';
         if (intent == 'pause') {
+          if (task.mediaType == OfflineMediaType.novel) {
+            final manifest = await OfflineNovelStore.readManifest(chapterDir);
+            if (manifest != null && manifest.chapters.isNotEmpty) {
+              final bytes = await OfflineNovelStore.computeDirectoryBytes(chapterDir);
+              await _writeOfflineChapterIndexEntry(
+                task,
+                pageCount: manifest.chapters.length,
+                contentFileName: 'manifest.json',
+                fileSizeBytes: bytes,
+              );
+            }
+          }
           _updateTaskInState(
             task.taskId,
             (cur) => cur.copyWith(
               status: OfflineTaskStatus.paused,
+              clearError: true,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+            forcePersist: true,
+          );
+          return;
+        } else {
+          await _cleanupPartialChapterIfNotIndexed(task.photoId);
+          _updateTaskInState(
+            task.taskId,
+            (cur) => cur.copyWith(
+              status: OfflineTaskStatus.cancelled,
               clearError: true,
               updatedAt: DateTime.now().millisecondsSinceEpoch,
             ),
@@ -4777,6 +5681,7 @@ class HybridController extends StateNotifier<HybridState>
     await _ensureOfflineReadyForHost(rescan: rescan);
     final out = <LocalLibraryItem>[];
     for (final g in state.offlineAlbums) {
+      if (g.mediaType != OfflineMediaType.comic) continue;
       if (g.chapters.isEmpty) continue;
       var sizeBytes = 0;
       for (final ch in g.chapters) {

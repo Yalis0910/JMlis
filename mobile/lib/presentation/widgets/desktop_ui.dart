@@ -4,6 +4,32 @@ import 'package:flutter/gestures.dart';
 import '../../core/desktop/desktop_window_state.dart';
 import '../theme/liquid_glass_theme.dart';
 
+/// Global scroll behavior that keeps mouse/trackpad drag support while hiding
+/// intrusive horizontal scrollbars on desktop platforms.
+class JmlisScrollBehavior extends CupertinoScrollBehavior {
+  const JmlisScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    if (axisDirectionToAxis(details.direction) == Axis.horizontal) {
+      return child;
+    }
+    return super.buildScrollbar(context, child, details);
+  }
+}
+
 /// True when the viewport is wide enough to use the desktop workspace layout.
 /// Keeping this viewport-driven ensures narrow windows and mobile devices keep
 /// their compact layout while wide desktop windows and tests exercise the desktop UI.
@@ -671,6 +697,7 @@ class _DesktopHorizontalShelfState extends State<DesktopHorizontalShelf> {
             },
             child: ScrollConfiguration(
               behavior: ScrollConfiguration.of(context).copyWith(
+                scrollbars: false,
                 dragDevices: {
                   PointerDeviceKind.touch,
                   PointerDeviceKind.mouse,
@@ -701,7 +728,7 @@ Future<T?> showAdaptiveSheet<T>({
   required WidgetBuilder builder,
   double maxWidth = 540,
   double maxHeightFraction = 0.84,
-  bool useRootNavigator = false,
+  bool useRootNavigator = true,
   bool barrierDismissible = true,
 }) {
   if (!isDesktopLayout(context)) {

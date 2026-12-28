@@ -182,6 +182,18 @@ String formatOfflineStorageBytes(int bytes) {
   return '${val.toStringAsFixed(2)} ${units[idx]}';
 }
 
+bool isSupportedOfflineContentFileName(String pathOrName) {
+  if (isSupportedOfflineImageName(pathOrName)) return true;
+  final lower = pathOrName.trim().toLowerCase();
+  return lower.endsWith('manifest.json') ||
+      lower.endsWith('chapter.json') ||
+      lower.endsWith('.mp4') ||
+      lower.endsWith('.mp4.part') ||
+      lower.endsWith('.m3u8') ||
+      lower.endsWith('.ts') ||
+      lower.endsWith('.m4s');
+}
+
 Future<bool> hasOfflineStorageContent(Directory dir) async {
   if (!await dir.exists()) return false;
   for (final metaName in kOfflineMetadataFileNames) {
@@ -205,7 +217,7 @@ Future<bool> hasOfflineStorageContent(Directory dir) async {
       if (entity is! Directory) continue;
       final name = _baseName(entity.path);
       if (name == 'covers' || name.startsWith('.')) continue;
-      if (await _dirHasSupportedImage(entity)) return true;
+      if (await _dirHasOfflineContent(entity)) return true;
     }
   } catch (_) {}
   return false;
@@ -239,7 +251,7 @@ Future<int> computeOfflineStorageBytes(Directory dir) async {
       if (entity is! Directory) continue;
       final name = _baseName(entity.path);
       if (name == 'covers' || name.startsWith('.')) continue;
-      if (!await _dirHasSupportedImage(entity)) continue;
+      if (!await _dirHasOfflineContent(entity)) continue;
       try {
         await for (final child in entity.list(recursive: true)) {
           if (child is File) {
@@ -254,22 +266,30 @@ Future<int> computeOfflineStorageBytes(Directory dir) async {
   return total;
 }
 
-Future<bool> _dirHasSupportedImage(Directory dir) async {
+Future<bool> _dirHasOfflineContent(Directory dir) async {
   try {
     await for (final entity in dir.list()) {
-      if (entity is File && isSupportedOfflineImageName(entity.path)) {
+      if (entity is File && isSupportedOfflineContentFileName(entity.path)) {
         return true;
+      }
+      if (entity is Directory && _baseName(entity.path) == 'hls') {
+        final m3u8 = File('${entity.path}${Platform.pathSeparator}index.m3u8');
+        if (await m3u8.exists()) return true;
       }
     }
   } catch (_) {}
   return false;
 }
 
-bool _dirHasSupportedImageSync(Directory dir) {
+bool _dirHasOfflineContentSync(Directory dir) {
   try {
     for (final entity in dir.listSync()) {
-      if (entity is File && isSupportedOfflineImageName(entity.path)) {
+      if (entity is File && isSupportedOfflineContentFileName(entity.path)) {
         return true;
+      }
+      if (entity is Directory && _baseName(entity.path) == 'hls') {
+        final m3u8 = File('${entity.path}${Platform.pathSeparator}index.m3u8');
+        if (m3u8.existsSync()) return true;
       }
     }
   } catch (_) {}
@@ -440,7 +460,7 @@ OfflineMigrationResult migrateOfflineStorageSync(OfflineMigrationArgs args) {
     if (entity is! Directory) continue;
     final name = _baseName(entity.path);
     if (name.isEmpty || name == 'covers' || name.startsWith('.')) continue;
-    if (_dirHasSupportedImageSync(entity)) {
+    if (_dirHasOfflineContentSync(entity)) {
       chapterDirNames.add(name);
     }
   }

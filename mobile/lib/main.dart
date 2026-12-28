@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart' show DragToResizeArea, ResizeEdge;
 
@@ -17,11 +17,14 @@ import 'core/storage/media_disk_cache.dart';
 import 'core/utils/opencc_converter.dart';
 import 'data/repositories/hybrid_controller.dart';
 import 'data/sources/comic_data_source.dart';
+import 'plugins/offline/plugin_offline_downloader.dart';
+import 'plugins/providers/plugin_controller.dart';
 import 'presentation/creator/creators_screen.dart';
 import 'presentation/explore/explore_screen.dart';
 import 'presentation/home/home_screen.dart';
 import 'presentation/library/library_screen.dart';
 import 'presentation/novel/novel_list_screen.dart';
+import 'presentation/plugins/plugin_hub_screen.dart';
 import 'presentation/settings/settings_screen.dart';
 import 'presentation/settings/update_sheet.dart';
 import 'presentation/theme/liquid_glass_theme.dart';
@@ -29,6 +32,7 @@ import 'presentation/widgets/app_lock_gate.dart';
 import 'presentation/widgets/comic_widgets.dart';
 import 'presentation/widgets/desktop_nav_rail.dart';
 import 'presentation/widgets/desktop_title_bar.dart';
+import 'presentation/widgets/desktop_ui.dart';
 import 'presentation/widgets/liquid_glass.dart';
 
 class _NavStackObserver extends NavigatorObserver {
@@ -52,18 +56,6 @@ class _NavStackObserver extends NavigatorObserver {
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) => _notify();
 }
 
-class _JmlisScrollBehavior extends CupertinoScrollBehavior {
-  const _JmlisScrollBehavior();
-
-  @override
-  Set<PointerDeviceKind> get dragDevices => {
-        PointerDeviceKind.touch,
-        PointerDeviceKind.mouse,
-        PointerDeviceKind.trackpad,
-        PointerDeviceKind.stylus,
-      };
-}
-
 class _QuickSearchIntent extends Intent {
   const _QuickSearchIntent();
 }
@@ -79,6 +71,7 @@ class _PopRouteIntent extends Intent {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
   if (isDesktopPlatform) {
     PaintingBinding.instance.imageCache.maximumSize = 400;
     PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
@@ -138,13 +131,13 @@ class _JmlisAppState extends ConsumerState<JmlisApp> {
   final GlobalKey<NavigatorState> _rootNavigatorKey =
       GlobalKey<NavigatorState>(debugLabel: 'root_nav');
   final List<GlobalKey<NavigatorState>> _tabNavKeys = List.generate(
-    6,
+    7,
     (i) => GlobalKey<NavigatorState>(debugLabel: 'tab_nav_$i'),
   );
   final ValueNotifier<int> _navRevision = ValueNotifier<int>(0);
   late final _NavStackObserver _rootNavObserver = _NavStackObserver(_bumpNavRevision);
   late final List<_NavStackObserver> _tabNavObservers = List.generate(
-    6,
+    7,
     (_) => _NavStackObserver(_bumpNavRevision),
   );
 
@@ -159,6 +152,14 @@ class _JmlisAppState extends ConsumerState<JmlisApp> {
     if (isDesktopPlatform) {
       DesktopWindowService.instance.onToggleCoverPrivacy = _toggleCoverPrivacy;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final pluginCtrl = ref.read(pluginControllerProvider.notifier);
+      ref.read(hybridControllerProvider.notifier).attachPluginDownloadDelegate(
+            PluginOfflineDownloader(pluginCtrl),
+          );
+      unawaited(pluginCtrl.ensureInitialized());
+    });
   }
 
   @override
@@ -259,6 +260,7 @@ class _JmlisAppState extends ConsumerState<JmlisApp> {
       const SingleActivator(LogicalKeyboardKey.digit4, control: true): const _SwitchTabIntent(3),
       const SingleActivator(LogicalKeyboardKey.digit5, control: true): const _SwitchTabIntent(4),
       const SingleActivator(LogicalKeyboardKey.digit6, control: true): const _SwitchTabIntent(5),
+      const SingleActivator(LogicalKeyboardKey.digit7, control: true): const _SwitchTabIntent(6),
       const SingleActivator(LogicalKeyboardKey.escape): const _PopRouteIntent(),
     };
     return CupertinoApp(
@@ -277,7 +279,7 @@ class _JmlisAppState extends ConsumerState<JmlisApp> {
         Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant', countryCode: 'TW'),
         Locale('en', 'US'),
       ],
-      scrollBehavior: const _JmlisScrollBehavior(),
+      scrollBehavior: const JmlisScrollBehavior(),
       theme: CupertinoThemeData(
         brightness: dark ? Brightness.dark : Brightness.light,
         primaryColor: dark ? LiquidTokens.darkIce : LiquidTokens.lightScene,
@@ -499,6 +501,15 @@ class _RootTabScaffoldState extends ConsumerState<_RootTabScaffold> {
           label: i18n.s.creatorsTitle,
         ),
       ),
+      (
+        tabIndex: 6,
+        shortcut: 'Ctrl+7',
+        item: (
+          icon: CupertinoIcons.cube_box,
+          activeIcon: CupertinoIcons.cube_box_fill,
+          label: '插件',
+        ),
+      ),
     ];
 
     void setTabIndex(int next) {
@@ -506,14 +517,14 @@ class _RootTabScaffoldState extends ConsumerState<_RootTabScaffold> {
       widget.onTabChanged();
     }
 
-    final safeIndex = currentIndex.clamp(0, 5);
+    final safeIndex = currentIndex.clamp(0, 6);
     _mountedTabs.add(safeIndex);
 
     final tabStack = KeyedSubtree(
       key: _tabStackKey,
       child: Stack(
         children: [
-          for (int i = 0; i < 6; i++)
+          for (int i = 0; i < 7; i++)
             if (_mountedTabs.contains(i))
               TickerMode(
                 enabled: i == safeIndex,
@@ -554,11 +565,17 @@ class _RootTabScaffoldState extends ConsumerState<_RootTabScaffold> {
                           navigatorObservers: [widget.tabNavObservers[4]],
                           builder: (_) => const NovelListScreen(),
                         ),
-                      _ => CupertinoTabView(
+                      5 => CupertinoTabView(
                           key: const ValueKey('tab_5'),
                           navigatorKey: widget.tabNavKeys[5],
                           navigatorObservers: [widget.tabNavObservers[5]],
                           builder: (_) => const CreatorsScreen(),
+                        ),
+                      _ => CupertinoTabView(
+                          key: const ValueKey('tab_6'),
+                          navigatorKey: widget.tabNavKeys[6],
+                          navigatorObservers: [widget.tabNavObservers[6]],
+                          builder: (_) => const PluginHubScreen(),
                         ),
                     },
                   ),

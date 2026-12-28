@@ -30,6 +30,7 @@ class DesktopWindowService {
       ValueNotifier<DesktopHotkeyConfig>(DesktopHotkeyConfig.defaultToggle);
 
   VoidCallback? onToggleCoverPrivacy;
+  VoidCallback? onBossKeyHidden;
 
   String _trayShowHideLabel = '显示 / 隐藏 JMlis';
   String _trayTopLabel = '窗口置顶';
@@ -172,6 +173,7 @@ class DesktopWindowService {
       case WindowCloseRequestedEvent():
         if (!_quitting && minimizeToTrayNotifier.value) {
           event.request.cancel();
+          onBossKeyHidden?.call();
           try {
             w?.hide();
           } catch (_) {}
@@ -508,6 +510,7 @@ class DesktopWindowService {
           !w.isMinimized &&
           (!requireFocusToHide || w.isFocused);
       if (shouldHide) {
+        onBossKeyHidden?.call();
         w.hide();
       } else {
         if (w.isMinimized) {
@@ -587,6 +590,7 @@ class DesktopWindowService {
     if (!isDesktopPlatform) return;
     if (minimizeToTrayNotifier.value) {
       try {
+        onBossKeyHidden?.call();
         _resolveWindow()?.hide();
       } catch (_) {}
     } else {

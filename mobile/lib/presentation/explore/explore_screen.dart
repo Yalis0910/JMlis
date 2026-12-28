@@ -11,6 +11,7 @@ import '../../data/sources/comic_data_source.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../creator/creators_screen.dart';
 import '../novel/novel_list_screen.dart';
+import '../plugins/plugin_hub_screen.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/desktop_ui.dart';
 import '../widgets/favorite_tags_widgets.dart';
@@ -730,6 +731,27 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       ),
                       child: Text(
                         i18n.s.creatorsTitle,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: LiquidTokens.accentStrong(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: () => Navigator.of(context).push(
+                      CupertinoPageRoute(builder: (_) => const PluginHubScreen()),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: LiquidTokens.accentSoft(context),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '插件',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,

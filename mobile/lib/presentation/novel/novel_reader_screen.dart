@@ -17,6 +17,8 @@ import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/liquid_glass.dart';
 import 'novel_actions.dart';
+import 'novel_reader_adapter.dart';
+import 'offline_novel_reader_adapter.dart';
 
 class NovelReaderScreen extends ConsumerStatefulWidget {
   final String novelId;
@@ -27,6 +29,8 @@ class NovelReaderScreen extends ConsumerStatefulWidget {
   final String author;
   final List<String> tags;
   final bool? initialIsFavorite;
+  final double initialScrollRatio;
+  final NovelReaderAdapter? adapter;
 
   const NovelReaderScreen({
     super.key,
@@ -38,6 +42,8 @@ class NovelReaderScreen extends ConsumerStatefulWidget {
     this.author = '',
     this.tags = const [],
     this.initialIsFavorite,
+    this.initialScrollRatio = 0.0,
+    this.adapter,
   });
 
   @override
@@ -110,12 +116,17 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     _useSimplified = ref.read(hybridControllerProvider).settings.convertRemoteToSimplified;
     _themeIdx = _themeIdxForMode(ref.read(hybridControllerProvider).settings.novelReaderBackdrop);
 
-    final albumKey = 'novel:${widget.novelId}';
-    for (final h in ref.read(hybridControllerProvider).history) {
-      if (h.albumId == albumKey && h.photoId == _chapterId && h.scrollRatio > 0.005) {
-        _pendingRestoreRatio = h.scrollRatio.clamp(0.0, 1.0).toDouble();
-        _scrollRatio = _pendingRestoreRatio!;
-        break;
+    if (widget.initialScrollRatio > 0.005) {
+      _pendingRestoreRatio = widget.initialScrollRatio.clamp(0.0, 1.0).toDouble();
+      _scrollRatio = _pendingRestoreRatio!;
+    } else if (widget.adapter == null || widget.adapter is OfflineNovelReaderAdapter) {
+      final albumKey = 'novel:${widget.novelId}';
+      for (final h in ref.read(hybridControllerProvider).history) {
+        if (h.albumId == albumKey && h.photoId == _chapterId && h.scrollRatio > 0.005) {
+          _pendingRestoreRatio = h.scrollRatio.clamp(0.0, 1.0).toDouble();
+          _scrollRatio = _pendingRestoreRatio!;
+          break;
+        }
       }
     }
     _scrollCtrl.addListener(_onScrollChanged);
@@ -189,6 +200,16 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     if (_pendingRestoreRatio != null) return;
     final currentIdx = _chapters.indexWhere((c) => c.ncid == _chapterId);
     if (currentIdx < 0) return;
+    final adapter = widget.adapter;
+    if (adapter != null) {
+      adapter.onReadingProgress(
+        chapterId: _chapterId,
+        chapterIndex: currentIdx,
+        totalChapters: _chapters.length,
+        scrollRatio: _scrollRatio.isFinite ? _scrollRatio.clamp(0.0, 1.0).toDouble() : 0.0,
+      );
+      return;
+    }
     final pageIndex = currentIdx;
     final totalPages = _chapters.length;
     final chapterTitle = chap.title.isNotEmpty
@@ -326,6 +347,23 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   }
 
   Future<void> _loadNovelMeta() async {
+    final adapter = widget.adapter;
+    if (adapter != null) {
+      if (_chapters.isEmpty) {
+        try {
+          final chapters = await adapter.loadChapters();
+          if (mounted) {
+            setState(() {
+              _chapters = chapters;
+              _metaLoaded = true;
+            });
+          }
+        } catch (_) {}
+      } else {
+        _metaLoaded = true;
+      }
+      return;
+    }
     try {
       final src = ref.read(hybridControllerProvider.notifier).activeSource;
       final detail = await src.getNovelDetail(widget.novelId);
@@ -358,6 +396,7 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
   }
 
   Future<void> _loadLocalShelfStatus() async {
+    if (widget.adapter != null && !widget.adapter!.supportsLocalShelf) return;
     try {
       final ids = await ref.read(hybridControllerProvider.notifier).listAlbumShelves('novel:${widget.novelId}');
       if (mounted) setState(() => _localShelfIds = ids);
@@ -464,8 +503,10 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
     try {
       // 统一拉取原文 (lang='0')，避免 JM 服务端 lang=1 转简产生「招唿」等错字，
       // 再由本地 OpenCC 双向完整词库实时转换。
-      final src = ref.read(hybridControllerProvider.notifier).activeSource;
-      final res = await src.getNovelChapter(targetId, lang: '0');
+      final adapter = widget.adapter;
+      final res = adapter != null
+          ? await adapter.loadChapter(targetId)
+          : await ref.read(hybridControllerProvider.notifier).activeSource.getNovelChapter(targetId, lang: '0');
       if (mounted && seq == _reqSeq) {
         _chapterCache[targetId] = res;
         setState(() {
@@ -929,51 +970,55 @@ class _NovelReaderScreenState extends ConsumerState<NovelReaderScreen> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          LiquidSpringControl(
-                            onTap: _favBusy ? null : _toggleCloudFavorite,
-                            child: Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: _isFavorite == true
-                                    ? CupertinoColors.systemPink.withValues(alpha: 0.22)
-                                    : hudPillBg,
-                                shape: BoxShape.circle,
-                              ),
-                              child: _favBusy
-                                  ? const Center(child: CupertinoActivityIndicator(radius: 7))
-                                  : Icon(
-                                      _isFavorite == true ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
-                                      size: 16,
-                                      color: _isFavorite == true ? CupertinoColors.systemPink : hudFg,
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          GestureDetector(
-                            onLongPress: _openLocalShelfPicker,
-                            child: LiquidSpringControl(
-                              onTap: _localFavBusy ? null : _toggleLocalFavorite,
+                          if (widget.adapter == null || widget.adapter!.supportsCloudFavorite) ...[
+                            const SizedBox(width: 6),
+                            LiquidSpringControl(
+                              onTap: _favBusy ? null : _toggleCloudFavorite,
                               child: Container(
                                 width: 34,
                                 height: 34,
                                 decoration: BoxDecoration(
-                                  color: _localShelfIds.isNotEmpty
-                                      ? const Color(0xFFFBBF24).withValues(alpha: 0.24)
+                                  color: _isFavorite == true
+                                      ? CupertinoColors.systemPink.withValues(alpha: 0.22)
                                       : hudPillBg,
                                   shape: BoxShape.circle,
                                 ),
-                                child: _localFavBusy
+                                child: _favBusy
                                     ? const Center(child: CupertinoActivityIndicator(radius: 7))
                                     : Icon(
-                                        _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                        _isFavorite == true ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
                                         size: 16,
-                                        color: _localShelfIds.isNotEmpty ? const Color(0xFFFBBF24) : hudFg,
+                                        color: _isFavorite == true ? CupertinoColors.systemPink : hudFg,
                                       ),
                               ),
                             ),
-                          ),
+                          ],
+                          if (widget.adapter == null || widget.adapter!.supportsLocalShelf) ...[
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onLongPress: _openLocalShelfPicker,
+                              child: LiquidSpringControl(
+                                onTap: _localFavBusy ? null : _toggleLocalFavorite,
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: _localShelfIds.isNotEmpty
+                                        ? const Color(0xFFFBBF24).withValues(alpha: 0.24)
+                                        : hudPillBg,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: _localFavBusy
+                                      ? const Center(child: CupertinoActivityIndicator(radius: 7))
+                                      : Icon(
+                                          _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                          size: 16,
+                                          color: _localShelfIds.isNotEmpty ? const Color(0xFFFBBF24) : hudFg,
+                                        ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

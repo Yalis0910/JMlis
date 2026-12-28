@@ -22,6 +22,7 @@ import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
+import 'comic_reader_adapter.dart';
 
 class VerticalPageExtent {
   final int index;
@@ -284,6 +285,7 @@ class ReaderScreen extends ConsumerStatefulWidget {
   final String coverUrl;
   final int initialPage;
   final List<ComicEpisode> initialEpisodes;
+  final ComicReaderAdapter? adapter;
 
   const ReaderScreen({
     super.key,
@@ -294,6 +296,7 @@ class ReaderScreen extends ConsumerStatefulWidget {
     this.coverUrl = '',
     this.initialPage = 0,
     this.initialEpisodes = const [],
+    this.adapter,
   });
 
   @override
@@ -387,6 +390,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   Future<void> _loadLocalShelfStatus() async {
+    if (widget.adapter != null && !widget.adapter!.supportsLocalShelf) return;
     try {
       final ids = await ref.read(hybridControllerProvider.notifier).listAlbumShelves(widget.albumId);
       if (mounted) setState(() => _localShelfIds = ids);
@@ -664,6 +668,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   Future<void> _loadEpisodes() async {
     try {
+      final adapter = widget.adapter;
+      if (adapter != null) {
+        final eps = await adapter.loadEpisodes();
+        if (mounted && eps.isNotEmpty) {
+          setState(() => _episodes = eps);
+        }
+        return;
+      }
       final ctrl = ref.read(hybridControllerProvider.notifier);
       List<ComicEpisode> eps;
       if (widget.source == 'local') {
@@ -743,6 +755,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Future<List<ChapterImageItem>> _fetchChapterImageList(String targetPhotoId) async {
     final cached = _chapterImagesCache[targetPhotoId];
     if (cached != null && cached.isNotEmpty) return cached;
+    final adapter = widget.adapter;
+    if (adapter != null) {
+      final list = await adapter.loadChapterImages(targetPhotoId);
+      if (list.isNotEmpty) {
+        _chapterImagesCache[targetPhotoId] = list;
+      }
+      return list;
+    }
     final ctrl = ref.read(hybridControllerProvider.notifier);
     List<ChapterImageItem> list;
     if (widget.source == 'local') {
@@ -935,6 +955,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   Future<String?> _resolveLocalFilePath(String pid, ChapterImageItem item, String pageKey) async {
+    // External plugin adapters have untrusted chapter IDs that must never probe
+    // JM's local offline directory.
+    if (widget.adapter != null) return null;
     final cachedPath = _localPathCache[pageKey];
     if (cachedPath != null) {
       if (cachedPath.isEmpty) return null;
@@ -962,7 +985,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     return null;
   }
 
+  String get _diskCacheBucket =>
+      widget.adapter?.diskCacheBucketName() ?? MediaDiskCache.bucketPages;
+
   String _pageDiskCacheKey(String pid, ChapterImageItem item) {
+    final adapter = widget.adapter;
+    if (adapter != null) {
+      return adapter.diskCacheKey(pid, item);
+    }
     final ctrl = ref.read(hybridControllerProvider.notifier);
     final mode = ctrl.activeSource.mode;
     final isLan = mode == ActiveMode.lanServer;
@@ -971,6 +1001,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   int _expectedScrambleNum(ChapterImageItem item) {
+    final adapter = widget.adapter;
+    if (adapter != null) return adapter.expectedScrambleNum(item);
     final ctrl = ref.read(hybridControllerProvider.notifier);
     if (ctrl.activeSource.mode == ActiveMode.lanServer) return 0;
     return JmImageDecoder.getNumByUrl(item.scrambleId, item.url);
@@ -992,7 +1024,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _chapterOfflinePagesCache.remove(pid);
     _chapterOfflinePagesFutures.remove(pid);
     if (item != null) {
-      unawaited(MediaDiskCache.instance.invalidate(MediaDiskCache.bucketPages, _pageDiskCacheKey(pid, item)));
+      unawaited(MediaDiskCache.instance.invalidate(_diskCacheBucket, _pageDiskCacheKey(pid, item)));
     }
   }
 
@@ -1036,39 +1068,56 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         }
 
         final diskKey = _pageDiskCacheKey(pid, item);
-        final diskHit = await MediaDiskCache.instance.getFile(MediaDiskCache.bucketPages, diskKey);
+        final diskHit = await MediaDiskCache.instance.getFile(_diskCacheBucket, diskKey);
         if (diskHit != null) {
           try {
             final diskBytes = await diskHit.readAsBytes();
             if (diskBytes.isNotEmpty) {
-              final sNum = _expectedScrambleNum(item);
+              final adapter = widget.adapter;
+              final sNum = adapter != null
+                  ? adapter.expectedScrambleNumForChapter(pid, item)
+                  : _expectedScrambleNum(item);
               if (mounted && !token.isCancelled && (pid == _photoId || _nextEpisode?.photoId == pid)) {
                 _putMemCache(key, diskBytes, pid, orderIdx, scrambleNum: sNum);
               }
               return diskBytes;
             }
           } catch (_) {
-            unawaited(MediaDiskCache.instance.invalidate(MediaDiskCache.bucketPages, diskKey));
+            unawaited(MediaDiskCache.instance.invalidate(_diskCacheBucket, diskKey));
           }
         }
 
-        final ctrl = ref.read(hybridControllerProvider.notifier);
-        final imgSource =
-            (widget.source == 'local' && ctrl.currentState.hasLanSync)
-                ? ctrl.lanSource
-                : ctrl.activeSource;
-        final raw = await imgSource.fetchChapterImageRaw(
-          item,
-          cancelToken: token,
-          foreground: inflight.isForeground,
-        );
+        final adapter = widget.adapter;
+        final ({Uint8List bytes, int scrambleNum}) raw;
+        if (adapter != null) {
+          raw = await adapter.fetchImageRaw(
+            pid,
+            item,
+            cancelToken: token,
+            foreground: inflight.isForeground,
+          );
+        } else {
+          final ctrl = ref.read(hybridControllerProvider.notifier);
+          final imgSource =
+              (widget.source == 'local' && ctrl.currentState.hasLanSync)
+                  ? ctrl.lanSource
+                  : ctrl.activeSource;
+          raw = await imgSource.fetchChapterImageRaw(
+            item,
+            cancelToken: token,
+            foreground: inflight.isForeground,
+          );
+        }
         final bytes = raw.bytes;
         if (mounted &&
             !token.isCancelled &&
             bytes.isNotEmpty &&
             (pid == _photoId || _nextEpisode?.photoId == pid)) {
           _putMemCache(key, bytes, pid, orderIdx, scrambleNum: raw.scrambleNum);
-          unawaited(MediaDiskCache.instance.putBytes(MediaDiskCache.bucketPages, diskKey, bytes));
+          // Adapters (e.g. plugins) persist validated bytes directly under diskKey.
+          if (adapter == null) {
+            unawaited(MediaDiskCache.instance.putBytes(_diskCacheBucket, diskKey, bytes));
+          }
         }
         return bytes;
       },
@@ -1202,11 +1251,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         remoteBytes = _memCache[pageKey]?.bytes;
         if (remoteBytes == null) {
           final diskKey = _pageDiskCacheKey(pid, item);
-          final syncHit = MediaDiskCache.instance.peekFileSync(MediaDiskCache.bucketPages, diskKey);
+          final syncHit = MediaDiskCache.instance.peekFileSync(_diskCacheBucket, diskKey);
           if (syncHit != null && await syncHit.exists()) {
             diskCachedFile = syncHit;
           } else {
-            diskCachedFile = await MediaDiskCache.instance.getFile(MediaDiskCache.bucketPages, diskKey);
+            diskCachedFile = await MediaDiskCache.instance.getFile(_diskCacheBucket, diskKey);
           }
         }
         if (remoteBytes == null && diskCachedFile == null) {
@@ -1244,7 +1293,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           if (localPath != null) {
             sizedProvider = ResizeImage.resizeIfNeeded(cacheWidth, null, FileImage(File(localPath)));
           } else if (diskCachedFile != null) {
-            final scrambleNum = _expectedScrambleNum(item);
+            final scrambleNum = widget.adapter != null
+                ? widget.adapter!.expectedScrambleNumForChapter(pid, item)
+                : _expectedScrambleNum(item);
             sizedProvider = await createOptimalJmImageProvider(
               cacheKey: decodeKey,
               filePath: diskCachedFile.path,
@@ -1255,7 +1306,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             final memEntry = _memCache[pageKey];
             final bytes = remoteBytes ?? memEntry?.bytes;
             if (bytes == null || bytes.isEmpty) return null;
-            final scrambleNum = memEntry?.scrambleNum ?? _expectedScrambleNum(item);
+            final scrambleNum = memEntry?.scrambleNum ??
+                (widget.adapter != null
+                    ? widget.adapter!.expectedScrambleNumForChapter(pid, item)
+                    : _expectedScrambleNum(item));
             sizedProvider = await createOptimalJmImageProvider(
               cacheKey: decodeKey,
               bytes: bytes,
@@ -1274,7 +1328,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               }
               unawaited(
                 MediaDiskCache.instance.invalidate(
-                  MediaDiskCache.bucketPages,
+                  _diskCacheBucket,
                   _pageDiskCacheKey(pid, item),
                 ),
               );
@@ -1455,6 +1509,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void _flushHistorySave({bool deferred = false}) {
     if (!_hasPendingHistory || _images.isEmpty) return;
     _hasPendingHistory = false;
+    final adapter = widget.adapter;
+    if (adapter != null) {
+      adapter.onReadingProgress(
+        chapterId: _photoId,
+        pageIndex: _currentPage,
+        totalPages: _images.length,
+      );
+      return;
+    }
     final rec = _buildHistoryRecord();
     if (deferred) {
       Future.microtask(() => _hybridCtrl.recordReading(rec));
@@ -3052,75 +3115,79 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               ),
                             ),
                           ],
-                          const SizedBox(width: 6),
-                          ValueListenableBuilder<int>(
-                            valueListenable: _pageNotifier,
-                            builder: (_, pageIdx, __) {
-                              final curBookmarkId = '${widget.source}:${widget.albumId}:$_photoId:$pageIdx';
-                              final isBookmarked =
-                                  bookmarks.any((b) => b.bookmarkId == curBookmarkId && !b.deleted);
-                              return GestureDetector(
-                                onLongPress: _openBookmarksSheet,
-                                child: LiquidSpringControl(
-                                  onTap: () {
-                                    ref.read(hybridControllerProvider.notifier).toggleBookmark(
-                                          albumId: widget.albumId,
-                                          photoId: _photoId,
-                                          source: widget.source,
-                                          title: widget.title,
-                                          chapterTitle: curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
-                                          coverUrl: widget.coverUrl,
-                                          pageIndex: pageIdx,
-                                        );
-                                    _showModeBanner(
-                                      isBookmarked
-                                          ? i18n.s.readerBookmarkToggleRemoved
-                                          : i18n.fmt(i18n.s.readerBookmarkToggleSavedTpl, {'page': pageIdx + 1}),
-                                    );
-                                  },
-                                  child: Container(
-                                    width: 34,
-                                    height: 34,
-                                    decoration: BoxDecoration(
-                                      color: isBookmarked
-                                          ? LiquidTokens.lightIce.withValues(alpha: 0.25)
-                                          : CupertinoColors.white.withValues(alpha: 0.14),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: Icon(
-                                      isBookmarked ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
-                                      size: 16,
-                                      color: isBookmarked ? LiquidTokens.lightIce : CupertinoColors.white,
+                          if (widget.adapter == null || widget.adapter!.supportsBookmark) ...[
+                            const SizedBox(width: 6),
+                            ValueListenableBuilder<int>(
+                              valueListenable: _pageNotifier,
+                              builder: (_, pageIdx, __) {
+                                final curBookmarkId = '${widget.source}:${widget.albumId}:$_photoId:$pageIdx';
+                                final isBookmarked =
+                                    bookmarks.any((b) => b.bookmarkId == curBookmarkId && !b.deleted);
+                                return GestureDetector(
+                                  onLongPress: _openBookmarksSheet,
+                                  child: LiquidSpringControl(
+                                    onTap: () {
+                                      ref.read(hybridControllerProvider.notifier).toggleBookmark(
+                                            albumId: widget.albumId,
+                                            photoId: _photoId,
+                                            source: widget.source,
+                                            title: widget.title,
+                                            chapterTitle: curEp == null ? '' : '第 ${curEp.index} 话 ${curEp.name}'.trim(),
+                                            coverUrl: widget.coverUrl,
+                                            pageIndex: pageIdx,
+                                          );
+                                      _showModeBanner(
+                                        isBookmarked
+                                            ? i18n.s.readerBookmarkToggleRemoved
+                                            : i18n.fmt(i18n.s.readerBookmarkToggleSavedTpl, {'page': pageIdx + 1}),
+                                      );
+                                    },
+                                    child: Container(
+                                      width: 34,
+                                      height: 34,
+                                      decoration: BoxDecoration(
+                                        color: isBookmarked
+                                            ? LiquidTokens.lightIce.withValues(alpha: 0.25)
+                                            : CupertinoColors.white.withValues(alpha: 0.14),
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        isBookmarked ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+                                        size: 16,
+                                        color: isBookmarked ? LiquidTokens.lightIce : CupertinoColors.white,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 6),
-                          GestureDetector(
-                            onLongPress: _openLocalShelfPicker,
-                            child: LiquidSpringControl(
-                              onTap: _localFavBusy ? null : _toggleLocalFavorite,
-                              child: Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  color: _localShelfIds.isNotEmpty
-                                      ? const Color(0xFFFBBF24).withValues(alpha: 0.24)
-                                      : CupertinoColors.white.withValues(alpha: 0.14),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
-                                  size: 16,
-                                  color: _localShelfIds.isNotEmpty
-                                      ? const Color(0xFFFBBF24)
-                                      : CupertinoColors.white,
+                                );
+                              },
+                            ),
+                          ],
+                          if (widget.adapter == null || widget.adapter!.supportsLocalShelf) ...[
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onLongPress: _openLocalShelfPicker,
+                              child: LiquidSpringControl(
+                                onTap: _localFavBusy ? null : _toggleLocalFavorite,
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: _localShelfIds.isNotEmpty
+                                        ? const Color(0xFFFBBF24).withValues(alpha: 0.24)
+                                        : CupertinoColors.white.withValues(alpha: 0.14),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    _localShelfIds.isNotEmpty ? CupertinoIcons.star_fill : CupertinoIcons.star,
+                                    size: 16,
+                                    color: _localShelfIds.isNotEmpty
+                                        ? const Color(0xFFFBBF24)
+                                        : CupertinoColors.white,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
+                          ],
                           const SizedBox(width: 6),
                           LiquidSpringControl(
                             onTap: _toggleAutoPlay,

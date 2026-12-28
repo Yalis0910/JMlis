@@ -2004,7 +2004,8 @@ def test_novel_subsystem_and_asset_proxy_ssrf(tmp_path: Path, monkeypatch):
                 }
             )
         if path == "/forum":
-            return SimpleNamespace(res_data={"total": 1, "list": [{"CID": "c1", "username": "u1", "content": "好評", "addtime": "2026"}]})
+            assert kw.get("params", {}).get("mode") == "novel"
+            return SimpleNamespace(res_data={"total": 46, "list": [{"CID": "c1", "username": "u1", "content": "好評", "addtime": "2026"}]})
         if path in ("/like", "/novel_favorites", "/novel_favorites_folder", "/comment"):
             if get and path == "/novel_favorites":
                 return SimpleNamespace(
@@ -2079,7 +2080,9 @@ def test_novel_subsystem_and_asset_proxy_ssrf(tmp_path: Path, monkeypatch):
             "/api/v2/novel/favorites/folder",
             json={"type": "invalid", "folder_id": "10"},
         ).status_code == 400
-        assert client.get("/api/v2/novel/8801/comments").status_code == 200
+        r_comments = client.get("/api/v2/novel/8801/comments")
+        assert r_comments.status_code == 200
+        assert r_comments.json()["data"]["total"] == 46
         assert client.post("/api/v2/novel/8801/comments", json={"comment": "讚"}).status_code == 200
 
         # SSRF 防护测试：拒绝本地回环与私网 IP

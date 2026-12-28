@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../../data/models/comic_models.dart';
+import '../../plugins/storage/plugin_lan_sync.dart';
 import '../network/app_updater.dart';
 
 /// Immutable snapshot of the built-in PC LAN sync & shared-library server.
@@ -304,6 +305,7 @@ class DesktopLanServer {
   static const int maxRequestBodyBytes = 10 * 1024 * 1024; // 10 MB
 
   final DesktopLanSyncDelegate delegate;
+  final DesktopLanPluginSyncDelegate? pluginSyncDelegate;
   final void Function(String clientIp, int timestampMs)? onClientActivity;
   final _PinRateLimiter _rateLimiter = _PinRateLimiter();
 
@@ -314,6 +316,7 @@ class DesktopLanServer {
 
   DesktopLanServer({
     required this.delegate,
+    this.pluginSyncDelegate,
     this.onClientActivity,
   });
 
@@ -945,6 +948,25 @@ class DesktopLanServer {
         await _sendOk(res, {'ok': true});
         return;
       }
+    }
+
+    // plugins (credential-free LWW sync for repos, enabled flags, and multi-source library)
+    if (sub[0] == 'plugins' &&
+        (sub.length == 1 || (sub.length == 2 && sub[1] == 'merge')) &&
+        method == 'POST') {
+      final body = await _readJsonMap(req);
+      final pluginDelegate = pluginSyncDelegate;
+      final merged = pluginDelegate != null
+          ? await pluginDelegate.handleLanMergePlugins(body)
+          : const <String, dynamic>{
+              'format': PluginLanSyncCoordinator.syncFormat,
+              'repos': <String>[],
+              'plugins': <Map<String, dynamic>>[],
+              'library': <String, dynamic>{},
+            };
+      _recordClientActivity(req);
+      await _sendOk(res, PluginLanSyncCoordinator.sanitizePayload(merged));
+      return;
     }
 
     await _sendError(res, HttpStatus.notFound, 'Not Found');

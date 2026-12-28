@@ -1216,4 +1216,42 @@ void main() {
     expect(isSessionExpiredError(server500), isFalse);
     expect(isSessionExpiredError(Exception('network timeout')), isFalse);
   });
+
+  test('getNovelComments uses mode=novel and returns server total', () async {
+    final fixedTime = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+    final ts = '${fixedTime.millisecondsSinceEpoch ~/ 1000}';
+    Map<String, dynamic>? capturedQuery;
+    final dio = Dio();
+    dio.httpClientAdapter = _FakeAdapter((options) async {
+      if (options.uri.path == '/forum') {
+        capturedQuery = Map<String, dynamic>.from(options.queryParameters);
+        final enc = _encryptPayload(
+          jsonEncode({
+            'total': 46,
+            'list': [
+              {'CID': '1070', 'NID': '13', 'username': 'u1', 'content': 'good', 'addtime': '2026'},
+              {'CID': '1058', 'NID': '13', 'username': 'u2', 'content': 'nice', 'addtime': '2026'},
+            ],
+          }),
+          ts,
+        );
+        return _jsonBody(jsonEncode({'code': 200, 'data': enc}));
+      }
+      return ResponseBody.fromString('not found', 404);
+    });
+
+    final source = DirectJmSource(
+      dio: dio,
+      clock: () => fixedTime,
+      enableBackgroundProbe: false,
+    );
+
+    final res = await source.getNovelComments('13', page: 1);
+    expect(capturedQuery?['mode'], 'novel');
+    expect(capturedQuery?['nid'], '13');
+    expect(capturedQuery?['page'], 1);
+    expect(res.total, 46);
+    expect(res.page, 1);
+    expect(res.comments, hasLength(2));
+  });
 }

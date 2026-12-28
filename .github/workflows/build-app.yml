@@ -195,6 +195,16 @@ jobs:
           -keep class androidx.fragment.app.** { *; }
           -dontwarn androidx.fragment.app.**
 
+          # quickjs_engine / flutter_inappwebview / media_kit
+          -keep class io.quickjs_engine.** { *; }
+          -dontwarn io.quickjs_engine.**
+          -keep class com.pichillilorenzo.flutter_inappwebview_android.** { *; }
+          -dontwarn com.pichillilorenzo.flutter_inappwebview_android.**
+          -keep class com.alexmercerind.** { *; }
+          -dontwarn com.alexmercerind.**
+          -keep class org.mpv.** { *; }
+          -dontwarn org.mpv.**
+
           # Preserve BroadcastReceiver / Activity callbacks
           -keepclassmembers class * extends android.content.BroadcastReceiver {
               public void onReceive(android.content.Context, android.content.Intent);
@@ -546,6 +556,13 @@ jobs:
             )
             Set-Content -Path $cmakePath -Value $cmakeText -Encoding UTF8 -NoNewline
           }
+          if ($cmakeText -notmatch "/utf-8") {
+            $cmakeText = $cmakeText.Replace(
+              "/W4 /WX /wd4100)",
+              "/W4 /WX /wd4100 /utf-8)"
+            )
+            Set-Content -Path $cmakePath -Value $cmakeText -Encoding UTF8 -NoNewline
+          }
           Copy-Item -Force "packaging/windows/runner/win32_window.h" "windows/runner/win32_window.h"
           Copy-Item -Force "packaging/windows/runner/win32_window.cpp" "windows/runner/win32_window.cpp"
       - name: Install Flutter packages
@@ -563,6 +580,13 @@ jobs:
       - name: Run Flutter unit tests
         working-directory: mobile
         run: flutter test
+      - name: Ensure NuGet is available (for flutter_inappwebview_windows)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nuget -ErrorAction SilentlyContinue)) {
+            choco install nuget.commandline -y --no-progress
+          }
+          nuget help | Select-Object -First 1
       - name: Build Windows Release
         working-directory: mobile
         shell: pwsh

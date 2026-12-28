@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,8 +14,13 @@ import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/repositories/offline_archive_helper.dart';
 import '../../data/sources/comic_data_source.dart';
+import '../../plugins/providers/plugin_controller.dart';
 import '../novel/novel_detail_screen.dart';
 import '../novel/novel_reader_screen.dart';
+import '../novel/offline_novel_reader_adapter.dart';
+import '../plugins/plugin_detail_screen.dart';
+import '../plugins/plugin_widgets.dart';
+import '../plugins/video_player_screen.dart';
 import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/desktop_ui.dart';
@@ -57,6 +61,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   String _shelfSubTab = 'items'; // 'items' | 'downloaded'
   String _shelfTypeFilter = 'all'; // 'all' | 'comic' | 'novel'
+  String _offlineMediaFilter = 'all'; // 'all' | 'comic' | 'novel' | 'video'
   String _offlineFolderId = 'all'; // 'all' | '' | folderId
   String _offlineOrderBy = 'recent'; // 'recent' | 'title'
 
@@ -110,6 +115,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         ? (s.account.uid.isNotEmpty ? s.account.uid : s.account.username)
         : '';
     return SwrSnapshotStore.scopeKey(s.activeMode.name, uid);
+  }
+
+  static String _formatVideoSeconds(int seconds) {
+    final total = seconds < 0 ? 0 : seconds;
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    if (h > 0) {
+      return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
   Future<void> _loadFavorites({bool forceRefresh = false}) async {
@@ -1206,16 +1222,324 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   String _offlineBadgeText(AppI18n i18n, OfflineAlbumGroup g) {
     if (g.hasActiveDownload) {
-      final total = g.tasks.where((t) => t.status.isIncomplete).fold<int>(0, (s, t) => s + t.totalPages);
-      if (total <= 0) return i18n.s.badgePreparing;
+      final relevant = g.tasks.where((t) => t.status.isIncomplete);
+      final totalBytes = relevant.fold<int>(0, (s, t) => s + t.totalBytes);
+      final total = relevant.fold<int>(0, (s, t) => s + t.totalPages);
+      if (totalBytes <= 0 && total <= 0) return i18n.s.badgePreparing;
       return i18n.fmt(i18n.s.badgeDownloadingTpl, {'pct': (g.activeProgress * 100).round()});
     }
     if (g.hasFailedTask) return i18n.s.badgeFailed;
     if (g.hasPausedTask) return i18n.s.badgePaused;
+    if (g.mediaType == OfflineMediaType.video) {
+      return g.qualityLabel.isNotEmpty ? '视频 · ${g.qualityLabel}' : '视频';
+    }
+    if (g.mediaType == OfflineMediaType.novel) {
+      return '小说 · ${g.totalPages}章';
+    }
     if (g.chapters.length > 1) {
       return i18n.fmt(i18n.s.badgeChaptersPagesTpl, {'chapters': g.chapters.length, 'pages': g.totalPages});
     }
     return '${g.totalPages}P';
+  }
+
+  String _fmtSeconds(int seconds) {
+    final s = seconds.clamp(0, 86400 * 10);
+    final m = s ~/ 60;
+    final rem = s % 60;
+    return '${m.toString().padLeft(2, '0')}:${rem.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _openOfflineMedia(
+    OfflineAlbumGroup g, {
+    HistoryRecord? historyMatch,
+    OfflineChapterMeta? chapter,
+    String readerCoverUrl = '',
+    List<ComicEpisode> episodes = const [],
+  }) async {
+    final ctrl = ref.read(hybridControllerProvider.notifier);
+    if (g.mediaType == OfflineMediaType.novel) {
+      final target = chapter ?? (g.chapters.isNotEmpty ? g.chapters.first : null);
+      if (target == null) return;
+      final adapter = OfflineNovelReaderAdapter(
+        controller: ctrl,
+        albumId: g.albumId,
+        novelDirId: target.photoId,
+        title: g.title,
+        coverUrl: readerCoverUrl,
+        author: g.author,
+      );
+      final manifest = await ctrl.readOfflineNovelManifest(target.photoId);
+      final startChapterId = (historyMatch != null &&
+              manifest != null &&
+              manifest.chapters.any((c) => c.chapterId == historyMatch.photoId))
+          ? historyMatch.photoId
+          : (manifest?.chapters.isNotEmpty == true ? manifest!.chapters.first.chapterId : '');
+      if (startChapterId.isEmpty || !mounted) return;
+      await Navigator.of(context, rootNavigator: true).push(
+        CupertinoPageRoute(
+          builder: (_) => NovelReaderScreen(
+            novelId: g.albumId,
+            chapterId: startChapterId,
+            novelTitle: g.title,
+            coverUrl: readerCoverUrl,
+            author: g.author,
+            initialScrollRatio: historyMatch?.scrollRatio ?? 0.0,
+            adapter: adapter,
+          ),
+        ),
+      );
+      return;
+    }
+    if (g.mediaType == OfflineMediaType.video) {
+      final target = chapter ?? (g.chapters.isNotEmpty ? g.chapters.first : null);
+      if (target == null) return;
+      final file = await ctrl.resolveOfflineVideoFile(
+        target.photoId,
+        contentFileName: target.contentFileName.isNotEmpty ? target.contentFileName : 'video.mp4',
+      );
+      if (!mounted) return;
+      if (file == null) {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('离线视频不存在'),
+            content: const Text('本地视频文件已被移动或删除。'),
+            actions: [
+              CupertinoDialogAction(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      final offlineEps = <({String id, String title, String filePath, String qualityLabel})>[];
+      for (final ch in g.chapters) {
+        final ef = await ctrl.resolveOfflineVideoFile(
+          ch.photoId,
+          contentFileName: ch.contentFileName.isNotEmpty ? ch.contentFileName : 'video.mp4',
+        );
+        if (ef != null) {
+          offlineEps.add((
+            id: ch.photoId,
+            title: ch.chapterTitle,
+            filePath: ef.path,
+            qualityLabel: ch.qualityLabel.isNotEmpty ? ch.qualityLabel : g.qualityLabel,
+          ));
+        }
+      }
+      if (!mounted) return;
+      final startPos = (historyMatch != null && historyMatch.photoId == target.photoId)
+          ? historyMatch.pageIndex
+          : 0;
+      await Navigator.of(context, rootNavigator: true).push(
+        CupertinoPageRoute(
+          builder: (_) => VideoPlayerScreen(
+            pluginKey: g.pluginKey,
+            workId: g.albumId,
+            episodeId: target.photoId,
+            title: g.title,
+            coverUrl: readerCoverUrl,
+            initialPositionSeconds: startPos,
+            localFilePath: file.path,
+            offlineQualityLabel: target.qualityLabel.isNotEmpty ? target.qualityLabel : g.qualityLabel,
+            offlineEpisodes: offlineEps,
+            onOfflineProgress: (epId, posSec, durSec) {
+              unawaited(
+                ctrl.recordOfflineVideoProgress(
+                  albumId: g.albumId,
+                  episodeId: epId,
+                  title: g.title,
+                  coverUrl: readerCoverUrl,
+                  positionSeconds: posSec,
+                  durationSeconds: durSec,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      return;
+    }
+    final target = chapter ?? (g.chapters.isNotEmpty ? g.chapters.first : null);
+    if (target == null) return;
+    final startPage = (historyMatch != null && historyMatch.photoId == target.photoId)
+        ? historyMatch.pageIndex
+        : 0;
+    openReaderScreen(
+      context,
+      albumId: g.albumId,
+      photoId: target.photoId,
+      title: g.title,
+      source: 'offline',
+      coverUrl: readerCoverUrl,
+      initialPage: startPage,
+      episodes: episodes,
+    );
+  }
+
+  Future<void> _exportOfflineNovelTxt(OfflineAlbumGroup group) async {
+    final i18n = ref.read(appI18nProvider);
+    File? tempFile;
+    try {
+      final exported = await ref
+          .read(hybridControllerProvider.notifier)
+          .exportOfflineNovelToTempTxt(albumId: group.albumId);
+      tempFile = exported.file;
+      if (!mounted) return;
+      if (!isDesktopPlatform) {
+        final box = context.findRenderObject() as RenderBox?;
+        final origin = (box != null && box.hasSize) ? box.localToGlobal(Offset.zero) & box.size : null;
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(exported.file.path)],
+            text: group.title,
+            sharePositionOrigin: origin,
+          ),
+        );
+      } else {
+        final bytes = await exported.file.readAsBytes();
+        final savedPath = await FilePicker.platform.saveFile(
+          dialogTitle: '导出小说 TXT',
+          fileName: exported.fileName,
+          bytes: bytes,
+        );
+        if (savedPath != null && mounted) {
+          await showCupertinoDialog<void>(
+            context: context,
+            builder: (ctx) => CupertinoAlertDialog(
+              title: Text(i18n.s.exportSuccess),
+              content: Text(i18n.fmt(i18n.s.exportSavedTpl, {'file': exported.fileName})),
+              actions: [
+                if (savedPath.isNotEmpty)
+                  CupertinoDialogAction(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      await _revealSavedFile(savedPath);
+                    },
+                    child: Text(i18n.s.desktopOpenFolder),
+                  ),
+                CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+              ],
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: Text(i18n.s.exportFailed),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+    } finally {
+      if (tempFile != null && await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _exportOfflineVideoMp4(OfflineAlbumGroup group) async {
+    final i18n = ref.read(appI18nProvider);
+    if (group.chapters.isEmpty) return;
+    OfflineChapterMeta ch = group.chapters.first;
+    if (group.chapters.length > 1) {
+      final picked = await showCupertinoModalPopup<OfflineChapterMeta>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          title: Text('选择要导出的分集 (${group.chapters.length} 集)'),
+          actions: [
+            for (var i = 0; i < group.chapters.length; i++)
+              CupertinoActionSheetAction(
+                onPressed: () => Navigator.of(ctx).pop(group.chapters[i]),
+                child: Text(
+                  group.chapters[i].chapterTitle.isNotEmpty
+                      ? group.chapters[i].chapterTitle
+                      : '第 ${i + 1} 集',
+                ),
+              ),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(i18n.s.cancel),
+          ),
+        ),
+      );
+      if (picked == null || !mounted) return;
+      ch = picked;
+    }
+    final file = await ref.read(hybridControllerProvider.notifier).resolveOfflineVideoFile(
+          ch.photoId,
+          contentFileName: ch.contentFileName.isNotEmpty ? ch.contentFileName : 'video.mp4',
+        );
+    if (!mounted) return;
+    if (file == null) {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text(i18n.s.exportFailed),
+          content: const Text('本地视频文件不存在或已被移动'),
+          actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+        ),
+      );
+      return;
+    }
+    try {
+      final safeName = '${sanitizeArchiveSegment(group.title, fallback: group.albumId)}.mp4';
+      if (!isDesktopPlatform) {
+        final box = context.findRenderObject() as RenderBox?;
+        final origin = (box != null && box.hasSize) ? box.localToGlobal(Offset.zero) & box.size : null;
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(file.path)],
+            text: group.title,
+            sharePositionOrigin: origin,
+          ),
+        );
+      } else {
+        final targetDir = await FilePicker.platform.getDirectoryPath(dialogTitle: '选择 MP4 保存目录');
+        if (targetDir == null || targetDir.isEmpty || !mounted) return;
+        final destPath = '$targetDir${Platform.pathSeparator}$safeName';
+        await file.copy(destPath);
+        if (mounted) {
+          await showCupertinoDialog<void>(
+            context: context,
+            builder: (ctx) => CupertinoAlertDialog(
+              title: Text(i18n.s.exportSuccess),
+              content: Text(i18n.fmt(i18n.s.exportSavedTpl, {'file': safeName})),
+              actions: [
+                CupertinoDialogAction(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await _revealSavedFile(destPath);
+                  },
+                  child: Text(i18n.s.desktopOpenFolder),
+                ),
+                CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx)),
+              ],
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: Text(i18n.s.exportFailed),
+            content: Text('$e'.replaceFirst('Exception: ', '')),
+            actions: [CupertinoDialogAction(child: Text(i18n.s.ok), onPressed: () => Navigator.pop(ctx))],
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -2035,13 +2359,26 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       offlineAlbums: offlineAlbums,
                       lanLibrary: _lanLibrary,
                     );
+                    final isVideo = h.source == 'offline_video';
                     final isNovel = nav.isNovel;
                     final novelId = isNovel ? novelIdFromHistoryId(h.albumId) : '';
                     final fallbackTitle = isNovel
                         ? '${i18n.s.novelLocalBadge} #$novelId'
-                        : 'JM${h.albumId}';
+                        : (isVideo ? h.albumId : 'JM${h.albumId}');
                     return LiquidSpringControl(
                       onTap: () {
+                        if (h.source == 'offline_novel' || h.source == 'offline_video') {
+                          final lookupId = h.source == 'offline_novel' ? novelId : h.albumId;
+                          final group = offlineAlbums.where((g) => g.albumId == lookupId).firstOrNull;
+                          if (group != null) {
+                            unawaited(_openOfflineMedia(
+                              group,
+                              historyMatch: h,
+                              readerCoverUrl: h.coverUrl,
+                            ));
+                          }
+                          return;
+                        }
                         if (isNovel) {
                           Navigator.of(context, rootNavigator: true).push(
                             CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
@@ -2104,9 +2441,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   ),
                                   const SizedBox(height: 5),
                                   Text(
-                                    isNovel
-                                        ? i18n.fmt(i18n.s.chapterShortTpl, {'chapter': h.pageIndex + 1})
-                                        : i18n.fmt(i18n.s.pageShortTpl, {'page': h.pageIndex + 1}),
+                                    isVideo
+                                        ? '${_formatVideoSeconds(h.pageIndex)} / ${_formatVideoSeconds(h.totalPages)}'
+                                        : (isNovel
+                                            ? i18n.fmt(i18n.s.chapterShortTpl, {'chapter': h.pageIndex + 1})
+                                            : i18n.fmt(i18n.s.pageShortTpl, {'page': h.pageIndex + 1})),
                                     style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
                                   ),
                                 ],
@@ -2137,15 +2476,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 offlineAlbums: offlineAlbums,
                 lanLibrary: _lanLibrary,
               );
+              final isVideo = h.source == 'offline_video';
               final isNovel = nav.isNovel;
               final novelId = isNovel ? novelIdFromHistoryId(h.albumId) : '';
               final fallbackTitle = isNovel
                   ? '${i18n.s.novelLocalBadge} #$novelId'
-                  : 'JM${h.albumId}';
+                  : (isVideo ? h.albumId : 'JM${h.albumId}');
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: LiquidSpringControl(
                   onTap: () {
+                    if (h.source == 'offline_novel' || h.source == 'offline_video') {
+                      final lookupId = h.source == 'offline_novel' ? novelId : h.albumId;
+                      final group = offlineAlbums.where((g) => g.albumId == lookupId).firstOrNull;
+                      if (group != null) {
+                        unawaited(_openOfflineMedia(
+                          group,
+                          historyMatch: h,
+                          readerCoverUrl: h.coverUrl,
+                        ));
+                      }
+                      return;
+                    }
                     if (isNovel) {
                       Navigator.of(context, rootNavigator: true).push(
                         CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: novelId)),
@@ -2197,16 +2549,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                isNovel
-                                    ? i18n.fmt(i18n.s.historyChapterProgressTpl, {
-                                        'chapter': h.pageIndex + 1,
-                                        'total': h.totalPages > 0 ? h.totalPages : '?',
-                                      })
-                                    : i18n.fmt(i18n.s.historyProgressTpl, {
-                                        'prefix': (h.source == 'local' || h.source == 'offline') ? i18n.s.historyLocalPrefix : '',
-                                        'page': h.pageIndex + 1,
-                                        'total': h.totalPages,
-                                      }),
+                                isVideo
+                                    ? '${_formatVideoSeconds(h.pageIndex)} / ${_formatVideoSeconds(h.totalPages)}'
+                                    : (isNovel
+                                        ? i18n.fmt(i18n.s.historyChapterProgressTpl, {
+                                            'chapter': h.pageIndex + 1,
+                                            'total': h.totalPages > 0 ? h.totalPages : '?',
+                                          })
+                                        : i18n.fmt(i18n.s.historyProgressTpl, {
+                                            'prefix': (h.source == 'local' || h.source == 'offline') ? i18n.s.historyLocalPrefix : '',
+                                            'page': h.pageIndex + 1,
+                                            'total': h.totalPages,
+                                          })),
                                 style: TextStyle(fontSize: 12, color: LiquidTokens.muted(ctx)),
                               ),
                               const SizedBox(height: 7),
@@ -2230,6 +2584,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: () {
+                              if (h.source == 'offline_novel' || h.source == 'offline_video') {
+                                final lookupId = h.source == 'offline_novel' ? novelId : h.albumId;
+                                final group = offlineAlbums.where((g) => g.albumId == lookupId).firstOrNull;
+                                if (group != null) {
+                                  unawaited(_openOfflineMedia(
+                                    group,
+                                    historyMatch: h,
+                                    readerCoverUrl: h.coverUrl,
+                                  ));
+                                }
+                                return;
+                              }
                               if (isNovel) {
                                 Navigator.of(context, rootNavigator: true).push(
                                   CupertinoPageRoute(
@@ -3321,8 +3687,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           }
 
           HistoryRecord? historyMatch;
+          final historyKey = g.mediaType == OfflineMediaType.novel ? 'novel:${g.albumId}' : g.albumId;
           for (final h in history) {
-            if (h.albumId == g.albumId) {
+            if (h.albumId == historyKey) {
               historyMatch = h;
               break;
             }
@@ -3338,7 +3705,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           }
           resumeChapter ??= g.chapters.isNotEmpty ? g.chapters.first : null;
 
-          final isJmOnlineAlbum = g.isJmSource;
+          final pluginState = sheetRef.watch(pluginControllerProvider);
+          if (g.pluginKey.isNotEmpty && !pluginState.initialized) {
+            unawaited(sheetRef.read(pluginControllerProvider.notifier).ensureInitialized());
+          }
+          final pluginAvailable = g.pluginKey.isNotEmpty &&
+              pluginState.plugins.any((p) => p.key == g.pluginKey);
+          final isJmOnlineComic = g.isJmSource && g.mediaType == OfflineMediaType.comic;
+          final isJmOnlineNovel =
+              g.pluginKey.isEmpty && g.mediaType == OfflineMediaType.novel && g.pluginWorkId.isNotEmpty;
+          final hasOnlineDetail = isJmOnlineComic || isJmOnlineNovel || pluginAvailable;
           final readerCoverUrl = g.coverUrl.isNotEmpty
               ? g.coverUrl
               : (g.localCoverPath.isNotEmpty ? 'file://${g.localCoverPath}' : '');
@@ -3354,6 +3730,38 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 ),
               )
               .toList();
+          final statsSummary = switch (g.mediaType) {
+            OfflineMediaType.video => [
+                if (g.qualityLabel.isNotEmpty) g.qualityLabel,
+                if (g.durationText.isNotEmpty) g.durationText,
+                if (g.totalBytes > 0) formatPluginBytes(g.totalBytes),
+              ].join(' · '),
+            OfflineMediaType.novel => [
+                '${g.totalPages} 章',
+                if (g.totalBytes > 0) formatPluginBytes(g.totalBytes),
+              ].join(' · '),
+            OfflineMediaType.comic => i18n.fmt(i18n.s.offlineChaptersPagesTpl, {
+                'chapters': g.chapters.length,
+                'pages': g.totalPages,
+              }),
+          };
+          final exportLabel = switch (g.mediaType) {
+            OfflineMediaType.video => '导出 MP4',
+            OfflineMediaType.novel => '导出 TXT',
+            OfflineMediaType.comic => i18n.s.exportArchive,
+          };
+          final primaryActionLabel = switch (g.mediaType) {
+            OfflineMediaType.video =>
+              (historyMatch != null && resumeChapter != null && historyMatch.photoId == resumeChapter.photoId && historyMatch.pageIndex > 3)
+                  ? '继续离线播放 (${_fmtSeconds(historyMatch.pageIndex)})'
+                  : '开始离线播放',
+            OfflineMediaType.novel =>
+              historyMatch != null ? '继续离线阅读' : i18n.s.startOfflineReading,
+            OfflineMediaType.comic =>
+              (historyMatch != null && resumeChapter != null && historyMatch.photoId == resumeChapter.photoId)
+                  ? i18n.fmt(i18n.s.continueOfflinePageTpl, {'page': historyMatch.pageIndex + 1})
+                  : i18n.s.startOfflineReading,
+          };
 
           return ClipRRect(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
@@ -3404,10 +3812,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 Text(
                                   [
                                     if (g.author.isNotEmpty) i18n.td(g.author),
-                                    i18n.fmt(i18n.s.offlineChaptersPagesTpl, {
-                                      'chapters': g.chapters.length,
-                                      'pages': g.totalPages,
-                                    }),
+                                    if (statsSummary.isNotEmpty) statsSummary,
                                     i18n.fmt(i18n.s.folderLabelTpl, {'name': folderName}),
                                   ].join(' · '),
                                   maxLines: 2,
@@ -3441,7 +3846,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                       GestureDetector(
                                         onTap: () {
                                           Navigator.pop(popupCtx);
-                                          _openExportOfflineSheet(g);
+                                          if (g.mediaType == OfflineMediaType.novel) {
+                                            unawaited(_exportOfflineNovelTxt(g));
+                                          } else if (g.mediaType == OfflineMediaType.video) {
+                                            unawaited(_exportOfflineVideoMp4(g));
+                                          } else {
+                                            _openExportOfflineSheet(g);
+                                          }
                                         },
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -3451,7 +3862,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                             border: Border.all(color: LiquidTokens.separator(sheetCtx)),
                                           ),
                                           child: Text(
-                                            i18n.s.exportArchive,
+                                            exportLabel,
                                             style: TextStyle(
                                               fontSize: 12,
                                               fontWeight: FontWeight.w600,
@@ -3460,11 +3871,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                           ),
                                         ),
                                       ),
-                                    if (isJmOnlineAlbum)
+                                    if (hasOnlineDetail)
                                       GestureDetector(
                                         onTap: () {
                                           Navigator.pop(popupCtx);
-                                          openAlbumDetailScreen(context, g.albumId);
+                                          if (pluginAvailable) {
+                                            Navigator.of(context, rootNavigator: true).push(
+                                              CupertinoPageRoute(
+                                                builder: (_) => PluginDetailScreen(
+                                                  pluginKey: g.pluginKey,
+                                                  workId: g.pluginWorkId,
+                                                ),
+                                              ),
+                                            );
+                                          } else if (isJmOnlineNovel) {
+                                            Navigator.of(context, rootNavigator: true).push(
+                                              CupertinoPageRoute(
+                                                builder: (_) => NovelDetailScreen(novelId: g.pluginWorkId),
+                                              ),
+                                            );
+                                          } else {
+                                            openAlbumDetailScreen(context, g.albumId);
+                                          }
                                         },
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -3495,19 +3923,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         LiquidSpringControl(
                           onTap: () {
                             final target = resumeChapter!;
-                            final startPage = (historyMatch != null && historyMatch.photoId == target.photoId)
-                                ? historyMatch.pageIndex
-                                : 0;
                             Navigator.pop(popupCtx);
-                            openReaderScreen(
-                              context,
-                              albumId: g.albumId,
-                              photoId: target.photoId,
-                              title: g.title,
-                              source: 'offline',
-                              coverUrl: readerCoverUrl,
-                              initialPage: startPage,
-                              episodes: episodes,
+                            unawaited(
+                              _openOfflineMedia(
+                                g,
+                                historyMatch: historyMatch,
+                                chapter: target,
+                                readerCoverUrl: readerCoverUrl,
+                                episodes: episodes,
+                              ),
                             );
                           },
                           child: Container(
@@ -3518,9 +3942,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ),
                             alignment: Alignment.center,
                             child: Text(
-                              historyMatch != null && historyMatch.photoId == resumeChapter.photoId
-                                  ? i18n.fmt(i18n.s.continueOfflinePageTpl, {'page': historyMatch.pageIndex + 1})
-                                  : i18n.s.startOfflineReading,
+                              primaryActionLabel,
                               style: const TextStyle(
                                 color: CupertinoColors.white,
                                 fontSize: 14,
@@ -3594,7 +4016,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                         subtitle: Text(
-                                          i18n.fmt(i18n.s.chapterPagesTapHintTpl, {'pages': g.chapters[i].pageCount}),
+                                          switch (g.mediaType) {
+                                            OfflineMediaType.novel => '已缓存 ${g.chapters[i].pageCount} 章 · 点击离线阅读',
+                                            OfflineMediaType.video => [
+                                                if (g.chapters[i].qualityLabel.isNotEmpty) g.chapters[i].qualityLabel,
+                                                if (g.chapters[i].fileSizeBytes > 0) formatPluginBytes(g.chapters[i].fileSizeBytes),
+                                                '点击离线播放',
+                                              ].join(' · '),
+                                            OfflineMediaType.comic =>
+                                              i18n.fmt(i18n.s.chapterPagesTapHintTpl, {'pages': g.chapters[i].pageCount}),
+                                          },
                                         ),
                                         trailing: CupertinoButton(
                                           padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -3607,20 +4038,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                         ),
                                         onTap: () {
                                           final ch = g.chapters[i];
-                                          final startPage =
-                                              (historyMatch != null && historyMatch.photoId == ch.photoId)
-                                                  ? historyMatch.pageIndex
-                                                  : 0;
                                           Navigator.pop(popupCtx);
-                                          openReaderScreen(
-                                            context,
-                                            albumId: g.albumId,
-                                            photoId: ch.photoId,
-                                            title: g.title,
-                                            source: 'offline',
-                                            coverUrl: readerCoverUrl,
-                                            initialPage: startPage,
-                                            episodes: episodes,
+                                          unawaited(
+                                            _openOfflineMedia(
+                                              g,
+                                              historyMatch: historyMatch,
+                                              chapter: ch,
+                                              readerCoverUrl: readerCoverUrl,
+                                              episodes: episodes,
+                                            ),
                                           );
                                         },
                                       ),
@@ -4023,9 +4449,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     final uncategorizedCount = offlineAlbums.where((g) => g.folderId.isEmpty).length;
     final visibleAlbums = offlineAlbums.where((g) {
-      if (validFolderId == 'all') return true;
-      return g.folderId == validFolderId;
+      if (validFolderId != 'all' && g.folderId != validFolderId) return false;
+      if (_offlineMediaFilter != 'all' && g.mediaType.name != _offlineMediaFilter) {
+        return false;
+      }
+      return true;
     }).toList();
+
+    final useLandscapeOfflineGrid = _offlineMediaFilter == 'video' ||
+        (visibleAlbums.isNotEmpty &&
+            visibleAlbums.every((g) => g.mediaType == OfflineMediaType.video));
 
     if (_offlineOrderBy == 'title') {
       visibleAlbums.sort((a, b) => a.title.compareTo(b.title));
@@ -4072,6 +4505,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         ),
                       ),
                     ],
+                  ),
+                  LiquidSlidingRail<String>(
+                    value: _offlineMediaFilter,
+                    items: const [
+                      (value: 'all', label: '全部'),
+                      (value: 'comic', label: '漫画'),
+                      (value: 'novel', label: '小说'),
+                      (value: 'video', label: '视频'),
+                    ],
+                    onChanged: (v) => setState(() => _offlineMediaFilter = v),
                   ),
                   LiquidSoftTagScrollRow(
                     children: [
@@ -4218,16 +4661,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           sliver: SliverGrid(
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: offlineGridMetrics.crossAxisCount,
-              mainAxisSpacing: offlineGridMetrics.mainAxisSpacing,
-              crossAxisSpacing: offlineGridMetrics.crossAxisSpacing,
-              childAspectRatio: offlineGridMetrics.childAspectRatio,
-            ),
+            gridDelegate: useLandscapeOfflineGrid
+                ? SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: isDesktopLayout(context) ? 280 : 240,
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: 1.08,
+                  )
+                : SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: offlineGridMetrics.crossAxisCount,
+                    mainAxisSpacing: offlineGridMetrics.mainAxisSpacing,
+                    crossAxisSpacing: offlineGridMetrics.crossAxisSpacing,
+                    childAspectRatio: offlineGridMetrics.childAspectRatio,
+                  ),
             delegate: SliverChildBuilderDelegate(
               (ctx, idx) {
                 final g = visibleAlbums[idx];
-                return GestureDetector(
+                final card = GestureDetector(
                   onLongPress: () => _pickMoveOfflineFolder(g.albumId, g.folderId),
                   child: ModernComicCard(
                     localCoverPath: g.localCoverPath,
@@ -4237,12 +4687,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       title: g.title,
                       author: g.author.isNotEmpty
                           ? g.author
-                          : i18n.fmt(i18n.s.totalChaptersTpl, {'count': g.chapters.length}),
+                          : (g.mediaType == OfflineMediaType.video
+                              ? (g.totalBytes > 0 ? formatPluginBytes(g.totalBytes) : '离线视频')
+                              : (g.mediaType == OfflineMediaType.novel
+                                  ? '离线小说 · ${g.totalPages}章'
+                                  : i18n.fmt(i18n.s.totalChaptersTpl, {'count': g.chapters.length}))),
                       coverUrl: g.coverUrl,
                     ),
                     onTap: () => _openOfflineAlbumSheet(g),
                   ),
                 );
+                if (g.mediaType == OfflineMediaType.video && g.durationText.isNotEmpty) {
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      card,
+                      Positioned(
+                        right: 12,
+                        bottom: 54,
+                        child: IgnorePointer(
+                          child: PluginCoverDurationBadge(duration: g.durationText),
+                        ),
+                      ),
+                    ],
+                  );
+                }
+                return card;
               },
               childCount: visibleAlbums.length,
             ),
@@ -4596,18 +5066,26 @@ class _OfflineTaskTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final i18n = ref.watch(appI18nProvider);
+    final isVideoBytes = task.mediaType == OfflineMediaType.video && task.totalBytes > 0;
+    final hasProgressTotal = isVideoBytes || task.totalPages > 0;
     final statusLabel = switch (task.status) {
-      OfflineTaskStatus.running => task.totalPages > 0
-          ? i18n.fmt(i18n.s.taskStatusRunningTpl, {
-              'pct': task.progressPercent,
-              'done': task.completedPages,
-              'total': task.totalPages,
-            })
-          : i18n.s.taskFetchingChapter,
+      OfflineTaskStatus.running => isVideoBytes
+          ? '${task.progressPercent}% · ${formatPluginBytes(task.completedBytes)} / ${formatPluginBytes(task.totalBytes)}'
+          : (task.mediaType == OfflineMediaType.novel && task.totalPages > 0
+              ? '${task.progressPercent}% · ${task.completedPages}/${task.totalPages} 章'
+              : (task.totalPages > 0
+                  ? i18n.fmt(i18n.s.taskStatusRunningTpl, {
+                      'pct': task.progressPercent,
+                      'done': task.completedPages,
+                      'total': task.totalPages,
+                    })
+                  : i18n.s.taskFetchingChapter)),
       OfflineTaskStatus.queued => i18n.s.taskQueuedWaiting,
-      OfflineTaskStatus.paused => task.totalPages > 0
-          ? i18n.fmt(i18n.s.taskPausedTpl, {'done': task.completedPages, 'total': task.totalPages})
-          : i18n.s.paused,
+      OfflineTaskStatus.paused => isVideoBytes
+          ? '已暂停 · ${formatPluginBytes(task.completedBytes)} / ${formatPluginBytes(task.totalBytes)}'
+          : (task.totalPages > 0
+              ? i18n.fmt(i18n.s.taskPausedTpl, {'done': task.completedPages, 'total': task.totalPages})
+              : i18n.s.paused),
       OfflineTaskStatus.failed => i18n.fmt(i18n.s.taskFailedTpl, {'err': task.error ?? i18n.s.failed}),
       OfflineTaskStatus.completed => i18n.s.taskCompleted,
       OfflineTaskStatus.cancelled => i18n.s.taskCancelled,
@@ -4680,7 +5158,7 @@ class _OfflineTaskTile extends ConsumerWidget {
               color: LiquidTokens.elevated(context),
               alignment: Alignment.centerLeft,
               child: FractionallySizedBox(
-                widthFactor: task.totalPages > 0 ? task.progress : (task.status == OfflineTaskStatus.running ? 0.08 : 0.0),
+                widthFactor: hasProgressTotal ? task.progress : (task.status == OfflineTaskStatus.running ? 0.08 : 0.0),
                 child: Container(
                   color: task.status == OfflineTaskStatus.failed
                       ? CupertinoColors.systemRed

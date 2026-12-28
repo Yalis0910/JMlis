@@ -1011,7 +1011,11 @@ class LanServerSource implements ComicDataSource {
   }
 
   @override
-  Future<List<CommentItemModel>> getNovelComments(String novelId, {String? chapterId, int page = 1}) async {
+  Future<({List<CommentItemModel> comments, int total, int page})> getNovelComments(
+    String novelId, {
+    String? chapterId,
+    int page = 1,
+  }) async {
     final resp = await _dio.get(
       '/api/v2/novel/${Uri.encodeComponent(novelId)}/comments',
       queryParameters: {
@@ -1020,8 +1024,14 @@ class LanServerSource implements ComicDataSource {
       },
     );
     final d = Map<String, dynamic>.from(resp.data['data'] ?? const {});
-    final list = (d['comments'] as List?) ?? const [];
-    return list.map((c) => _parseCommentItem(Map<String, dynamic>.from(c))).toList();
+    final list = ((d['comments'] as List?) ?? const [])
+        .map((c) => _parseCommentItem(Map<String, dynamic>.from(c)))
+        .toList();
+    return (
+      comments: list,
+      total: max(parseJsonInt(d['total'], list.length), list.length),
+      page: parseJsonInt(d['page'], page),
+    );
   }
 
   @override

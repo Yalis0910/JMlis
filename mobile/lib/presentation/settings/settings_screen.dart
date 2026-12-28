@@ -27,6 +27,7 @@ import '../widgets/comic_widgets.dart';
 import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/qr_code_widget.dart';
+import '../plugins/plugin_manager_screen.dart';
 import 'qr_scanner_screen.dart';
 import 'update_sheet.dart';
 
@@ -799,6 +800,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       (value: 'appearance', label: i18n.s.settingsTabAppearance),
       (value: 'lan', label: i18n.s.settingsTabLan),
       (value: 'proxy', label: i18n.s.settingsTabProxy),
+      (value: 'plugins', label: '插件'),
     ];
 
     final activePanel = switch (_tab) {
@@ -806,6 +808,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       'appearance' => _buildAppearanceTab(context, state, i18n, ctrl),
       'lan' => _buildLanTab(context, state, i18n, ctrl),
       'proxy' => _buildProxyTab(context, state, i18n, ctrl),
+      'plugins' => const PluginManagerScreen(embedded: true),
       _ => _buildAccountTab(context, state, acc, i18n, ctrl),
     };
 
@@ -816,6 +819,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         (value: 'blacklist', icon: CupertinoIcons.shield_slash, label: i18n.s.settingsTabBlacklist, dot: false),
         (value: 'lan', icon: CupertinoIcons.wifi, label: i18n.s.settingsTabLan, dot: false),
         (value: 'proxy', icon: CupertinoIcons.globe, label: i18n.s.settingsTabProxy, dot: false),
+        (value: 'plugins', icon: CupertinoIcons.cube_box, label: '插件与仓库', dot: false),
       ];
       final currentCategory = desktopCategories.firstWhere(
         (c) => c.value == _tab,

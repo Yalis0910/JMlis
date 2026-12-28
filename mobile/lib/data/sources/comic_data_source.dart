@@ -148,7 +148,11 @@ abstract class ComicDataSource {
     String? folderName,
     String? novelId,
   });
-  Future<List<CommentItemModel>> getNovelComments(String novelId, {String? chapterId, int page = 1});
+  Future<({List<CommentItemModel> comments, int total, int page})> getNovelComments(
+    String novelId, {
+    String? chapterId,
+    int page = 1,
+  });
   Future<void> postNovelComment(String novelId, String comment, {String? commentId, String? chapterId});
   Future<({List<CreatorAuthorMetaModel> authors, int total, int page})> getCreatorAuthors({
     int page = 1,

@@ -1243,6 +1243,41 @@ class LocalShelfItemModel {
       );
 }
 
+enum OfflineMediaType {
+  comic,
+  novel,
+  video;
+
+  static OfflineMediaType parse(String? raw) {
+    return switch ((raw ?? '').trim().toLowerCase()) {
+      'novel' => OfflineMediaType.novel,
+      'video' => OfflineMediaType.video,
+      _ => OfflineMediaType.comic,
+    };
+  }
+}
+
+class OfflineNovelChapterSpec {
+  final String chapterId;
+  final String title;
+
+  const OfflineNovelChapterSpec({
+    required this.chapterId,
+    required this.title,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': chapterId,
+        'title': title,
+      };
+
+  factory OfflineNovelChapterSpec.fromJson(Map<String, dynamic> json) =>
+      OfflineNovelChapterSpec(
+        chapterId: '${json['id'] ?? json['chapter_id'] ?? ''}',
+        title: '${json['title'] ?? ''}',
+      );
+}
+
 class OfflineChapterMeta {
   final String albumId;
   final String albumTitle;
@@ -1255,6 +1290,11 @@ class OfflineChapterMeta {
   final String folderId;
   final int pageCount;
   final int cachedAt;
+  final OfflineMediaType mediaType;
+  final String contentFileName;
+  final int fileSizeBytes;
+  final String durationText;
+  final String qualityLabel;
 
   const OfflineChapterMeta({
     required this.albumId,
@@ -1268,6 +1308,11 @@ class OfflineChapterMeta {
     this.folderId = '',
     required this.pageCount,
     required this.cachedAt,
+    this.mediaType = OfflineMediaType.comic,
+    this.contentFileName = '',
+    this.fileSizeBytes = 0,
+    this.durationText = '',
+    this.qualityLabel = '',
   });
 
   OfflineChapterMeta copyWith({
@@ -1282,6 +1327,11 @@ class OfflineChapterMeta {
     String? folderId,
     int? pageCount,
     int? cachedAt,
+    OfflineMediaType? mediaType,
+    String? contentFileName,
+    int? fileSizeBytes,
+    String? durationText,
+    String? qualityLabel,
   }) =>
       OfflineChapterMeta(
         albumId: albumId ?? this.albumId,
@@ -1295,6 +1345,11 @@ class OfflineChapterMeta {
         folderId: folderId ?? this.folderId,
         pageCount: pageCount ?? this.pageCount,
         cachedAt: cachedAt ?? this.cachedAt,
+        mediaType: mediaType ?? this.mediaType,
+        contentFileName: contentFileName ?? this.contentFileName,
+        fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
+        durationText: durationText ?? this.durationText,
+        qualityLabel: qualityLabel ?? this.qualityLabel,
       );
 
   Map<String, dynamic> toJson() => {
@@ -1309,6 +1364,11 @@ class OfflineChapterMeta {
         'folder_id': folderId,
         'page_count': pageCount,
         'cached_at': cachedAt,
+        if (mediaType != OfflineMediaType.comic) 'media_type': mediaType.name,
+        if (contentFileName.isNotEmpty) 'content_file': contentFileName,
+        if (fileSizeBytes > 0) 'file_size_bytes': fileSizeBytes,
+        if (durationText.isNotEmpty) 'duration_text': durationText,
+        if (qualityLabel.isNotEmpty) 'quality_label': qualityLabel,
       };
 
   factory OfflineChapterMeta.fromJson(Map<String, dynamic> json) => OfflineChapterMeta(
@@ -1323,6 +1383,11 @@ class OfflineChapterMeta {
         folderId: '${json['folder_id'] ?? ''}',
         pageCount: parseJsonInt(json['page_count']),
         cachedAt: parseJsonInt(json['cached_at']),
+        mediaType: OfflineMediaType.parse(json['media_type']?.toString()),
+        contentFileName: '${json['content_file'] ?? ''}',
+        fileSizeBytes: parseJsonInt(json['file_size_bytes']),
+        durationText: '${json['duration_text'] ?? ''}',
+        qualityLabel: '${json['quality_label'] ?? ''}',
       );
 }
 
@@ -1365,6 +1430,12 @@ class OfflineAlbumMeta {
   final String folderId;
   final bool? fromJmlis;
   final int updatedAt;
+  final OfflineMediaType mediaType;
+  final double? coverAspect;
+  final String pluginKey;
+  final String pluginWorkId;
+  final String durationText;
+  final String qualityLabel;
 
   const OfflineAlbumMeta({
     required this.albumId,
@@ -1375,6 +1446,12 @@ class OfflineAlbumMeta {
     this.folderId = '',
     this.fromJmlis,
     this.updatedAt = 0,
+    this.mediaType = OfflineMediaType.comic,
+    this.coverAspect,
+    this.pluginKey = '',
+    this.pluginWorkId = '',
+    this.durationText = '',
+    this.qualityLabel = '',
   });
 
   OfflineAlbumMeta copyWith({
@@ -1386,6 +1463,12 @@ class OfflineAlbumMeta {
     String? folderId,
     bool? fromJmlis,
     int? updatedAt,
+    OfflineMediaType? mediaType,
+    double? coverAspect,
+    String? pluginKey,
+    String? pluginWorkId,
+    String? durationText,
+    String? qualityLabel,
   }) =>
       OfflineAlbumMeta(
         albumId: albumId ?? this.albumId,
@@ -1396,6 +1479,12 @@ class OfflineAlbumMeta {
         folderId: folderId ?? this.folderId,
         fromJmlis: fromJmlis ?? this.fromJmlis,
         updatedAt: updatedAt ?? this.updatedAt,
+        mediaType: mediaType ?? this.mediaType,
+        coverAspect: coverAspect ?? this.coverAspect,
+        pluginKey: pluginKey ?? this.pluginKey,
+        pluginWorkId: pluginWorkId ?? this.pluginWorkId,
+        durationText: durationText ?? this.durationText,
+        qualityLabel: qualityLabel ?? this.qualityLabel,
       );
 
   Map<String, dynamic> toJson() => {
@@ -1407,18 +1496,37 @@ class OfflineAlbumMeta {
         'folder_id': folderId,
         if (fromJmlis != null) 'from_jmlis': fromJmlis,
         'updated_at': updatedAt,
+        if (mediaType != OfflineMediaType.comic) 'media_type': mediaType.name,
+        if (coverAspect != null && coverAspect!.isFinite && coverAspect! > 0)
+          'cover_aspect': coverAspect,
+        if (pluginKey.isNotEmpty) 'plugin_key': pluginKey,
+        if (pluginWorkId.isNotEmpty) 'plugin_work_id': pluginWorkId,
+        if (durationText.isNotEmpty) 'duration_text': durationText,
+        if (qualityLabel.isNotEmpty) 'quality_label': qualityLabel,
       };
 
-  factory OfflineAlbumMeta.fromJson(Map<String, dynamic> json) => OfflineAlbumMeta(
-        albumId: '${json['album_id'] ?? ''}',
-        title: '${json['title'] ?? ''}',
-        author: '${json['author'] ?? ''}',
-        coverUrl: '${json['cover_url'] ?? ''}',
-        localCoverPath: '${json['local_cover_path'] ?? ''}',
-        folderId: '${json['folder_id'] ?? ''}',
-        fromJmlis: json['from_jmlis'] is bool ? json['from_jmlis'] as bool : null,
-        updatedAt: parseJsonInt(json['updated_at']),
-      );
+  factory OfflineAlbumMeta.fromJson(Map<String, dynamic> json) {
+    final rawAspect = json['cover_aspect'];
+    final aspect = rawAspect is num ? rawAspect.toDouble() : null;
+    return OfflineAlbumMeta(
+      albumId: '${json['album_id'] ?? ''}',
+      title: '${json['title'] ?? ''}',
+      author: '${json['author'] ?? ''}',
+      coverUrl: '${json['cover_url'] ?? ''}',
+      localCoverPath: '${json['local_cover_path'] ?? ''}',
+      folderId: '${json['folder_id'] ?? ''}',
+      fromJmlis: json['from_jmlis'] is bool ? json['from_jmlis'] as bool : null,
+      updatedAt: parseJsonInt(json['updated_at']),
+      mediaType: OfflineMediaType.parse(json['media_type']?.toString()),
+      coverAspect: (aspect != null && aspect.isFinite && aspect > 0.2 && aspect < 5.0)
+          ? aspect
+          : null,
+      pluginKey: '${json['plugin_key'] ?? ''}',
+      pluginWorkId: '${json['plugin_work_id'] ?? ''}',
+      durationText: '${json['duration_text'] ?? ''}',
+      qualityLabel: '${json['quality_label'] ?? ''}',
+    );
+  }
 }
 
 enum OfflineTaskStatus {
@@ -1458,6 +1566,16 @@ class OfflineDownloadTask {
   final String? error;
   final int createdAt;
   final int updatedAt;
+  final OfflineMediaType mediaType;
+  final String pluginKey;
+  final String pluginWorkId;
+  final String pluginChapterId;
+  final String preferredQuality;
+  final String durationText;
+  final double? coverAspect;
+  final int completedBytes;
+  final int totalBytes;
+  final List<OfflineNovelChapterSpec> novelChapters;
 
   const OfflineDownloadTask({
     required this.taskId,
@@ -1477,9 +1595,25 @@ class OfflineDownloadTask {
     this.error,
     this.createdAt = 0,
     this.updatedAt = 0,
+    this.mediaType = OfflineMediaType.comic,
+    this.pluginKey = '',
+    this.pluginWorkId = '',
+    this.pluginChapterId = '',
+    this.preferredQuality = '',
+    this.durationText = '',
+    this.coverAspect,
+    this.completedBytes = 0,
+    this.totalBytes = 0,
+    this.novelChapters = const [],
   });
 
-  double get progress => totalPages > 0 ? (completedPages / totalPages).clamp(0.0, 1.0) : 0.0;
+  double get progress {
+    if (mediaType == OfflineMediaType.video && totalBytes > 0) {
+      return (completedBytes / totalBytes).clamp(0.0, 1.0);
+    }
+    return totalPages > 0 ? (completedPages / totalPages).clamp(0.0, 1.0) : 0.0;
+  }
+
   int get progressPercent => (progress * 100).round().clamp(0, 100);
 
   OfflineDownloadTask copyWith({
@@ -1501,6 +1635,16 @@ class OfflineDownloadTask {
     bool clearError = false,
     int? createdAt,
     int? updatedAt,
+    OfflineMediaType? mediaType,
+    String? pluginKey,
+    String? pluginWorkId,
+    String? pluginChapterId,
+    String? preferredQuality,
+    String? durationText,
+    double? coverAspect,
+    int? completedBytes,
+    int? totalBytes,
+    List<OfflineNovelChapterSpec>? novelChapters,
   }) =>
       OfflineDownloadTask(
         taskId: taskId ?? this.taskId,
@@ -1520,6 +1664,16 @@ class OfflineDownloadTask {
         error: clearError ? null : (error ?? this.error),
         createdAt: createdAt ?? this.createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
+        mediaType: mediaType ?? this.mediaType,
+        pluginKey: pluginKey ?? this.pluginKey,
+        pluginWorkId: pluginWorkId ?? this.pluginWorkId,
+        pluginChapterId: pluginChapterId ?? this.pluginChapterId,
+        preferredQuality: preferredQuality ?? this.preferredQuality,
+        durationText: durationText ?? this.durationText,
+        coverAspect: coverAspect ?? this.coverAspect,
+        completedBytes: completedBytes ?? this.completedBytes,
+        totalBytes: totalBytes ?? this.totalBytes,
+        novelChapters: novelChapters ?? this.novelChapters,
       );
 
   Map<String, dynamic> toJson() => {
@@ -1540,27 +1694,62 @@ class OfflineDownloadTask {
         'error': error,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        if (mediaType != OfflineMediaType.comic) 'media_type': mediaType.name,
+        if (pluginKey.isNotEmpty) 'plugin_key': pluginKey,
+        if (pluginWorkId.isNotEmpty) 'plugin_work_id': pluginWorkId,
+        if (pluginChapterId.isNotEmpty) 'plugin_chapter_id': pluginChapterId,
+        if (preferredQuality.isNotEmpty) 'preferred_quality': preferredQuality,
+        if (durationText.isNotEmpty) 'duration_text': durationText,
+        if (coverAspect != null && coverAspect!.isFinite && coverAspect! > 0)
+          'cover_aspect': coverAspect,
+        if (completedBytes > 0) 'completed_bytes': completedBytes,
+        if (totalBytes > 0) 'total_bytes': totalBytes,
+        if (novelChapters.isNotEmpty)
+          'novel_chapters': novelChapters.map((c) => c.toJson()).toList(),
       };
 
-  factory OfflineDownloadTask.fromJson(Map<String, dynamic> json) => OfflineDownloadTask(
-        taskId: '${json['task_id'] ?? ''}',
-        albumId: '${json['album_id'] ?? ''}',
-        photoId: '${json['photo_id'] ?? ''}',
-        sourceChapterId: '${json['source_chapter_id'] ?? ''}',
-        fromLanLibrary: json['from_lan_library'] == true,
-        albumTitle: '${json['album_title'] ?? ''}',
-        chapterTitle: '${json['chapter_title'] ?? ''}',
-        chapterIndex: parseJsonInt(json['chapter_index']),
-        author: '${json['author'] ?? ''}',
-        coverUrl: '${json['cover_url'] ?? ''}',
-        folderId: '${json['folder_id'] ?? ''}',
-        status: OfflineTaskStatus.fromName('${json['status'] ?? 'queued'}'),
-        completedPages: parseJsonInt(json['completed_pages']),
-        totalPages: parseJsonInt(json['total_pages']),
-        error: json['error']?.toString(),
-        createdAt: parseJsonInt(json['created_at']),
-        updatedAt: parseJsonInt(json['updated_at']),
-      );
+  factory OfflineDownloadTask.fromJson(Map<String, dynamic> json) {
+    final rawAspect = json['cover_aspect'];
+    final aspect = rawAspect is num ? rawAspect.toDouble() : null;
+    final rawNovelChapters = json['novel_chapters'];
+    return OfflineDownloadTask(
+      taskId: '${json['task_id'] ?? ''}',
+      albumId: '${json['album_id'] ?? ''}',
+      photoId: '${json['photo_id'] ?? ''}',
+      sourceChapterId: '${json['source_chapter_id'] ?? ''}',
+      fromLanLibrary: json['from_lan_library'] == true,
+      albumTitle: '${json['album_title'] ?? ''}',
+      chapterTitle: '${json['chapter_title'] ?? ''}',
+      chapterIndex: parseJsonInt(json['chapter_index']),
+      author: '${json['author'] ?? ''}',
+      coverUrl: '${json['cover_url'] ?? ''}',
+      folderId: '${json['folder_id'] ?? ''}',
+      status: OfflineTaskStatus.fromName('${json['status'] ?? 'queued'}'),
+      completedPages: parseJsonInt(json['completed_pages']),
+      totalPages: parseJsonInt(json['total_pages']),
+      error: json['error']?.toString(),
+      createdAt: parseJsonInt(json['created_at']),
+      updatedAt: parseJsonInt(json['updated_at']),
+      mediaType: OfflineMediaType.parse(json['media_type']?.toString()),
+      pluginKey: '${json['plugin_key'] ?? ''}',
+      pluginWorkId: '${json['plugin_work_id'] ?? ''}',
+      pluginChapterId: '${json['plugin_chapter_id'] ?? ''}',
+      preferredQuality: '${json['preferred_quality'] ?? ''}',
+      durationText: '${json['duration_text'] ?? ''}',
+      coverAspect: (aspect != null && aspect.isFinite && aspect > 0.2 && aspect < 5.0)
+          ? aspect
+          : null,
+      completedBytes: parseJsonInt(json['completed_bytes']),
+      totalBytes: parseJsonInt(json['total_bytes']),
+      novelChapters: rawNovelChapters is List
+          ? rawNovelChapters
+              .whereType<Map>()
+              .map((e) => OfflineNovelChapterSpec.fromJson(Map<String, dynamic>.from(e)))
+              .where((c) => c.chapterId.isNotEmpty)
+              .toList(growable: false)
+          : const [],
+    );
+  }
 }
 
 class OfflineAlbumGroup {
@@ -1574,6 +1763,12 @@ class OfflineAlbumGroup {
   final List<OfflineChapterMeta> chapters;
   final List<OfflineDownloadTask> tasks;
   final int updatedAt;
+  final OfflineMediaType mediaType;
+  final double? coverAspect;
+  final String pluginKey;
+  final String pluginWorkId;
+  final String durationText;
+  final String qualityLabel;
 
   const OfflineAlbumGroup({
     required this.albumId,
@@ -1586,12 +1781,23 @@ class OfflineAlbumGroup {
     this.chapters = const [],
     this.tasks = const [],
     this.updatedAt = 0,
+    this.mediaType = OfflineMediaType.comic,
+    this.coverAspect,
+    this.pluginKey = '',
+    this.pluginWorkId = '',
+    this.durationText = '',
+    this.qualityLabel = '',
   });
 
   bool get isJmSource =>
-      fromJmlis ?? (RegExp(r'^\d+$').hasMatch(albumId) && !coverUrl.startsWith('file://'));
+      fromJmlis ??
+      (pluginKey.isEmpty &&
+          mediaType == OfflineMediaType.comic &&
+          RegExp(r'^\d+$').hasMatch(albumId) &&
+          !coverUrl.startsWith('file://'));
 
   int get totalPages => chapters.fold(0, (sum, c) => sum + c.pageCount);
+  int get totalBytes => chapters.fold(0, (sum, c) => sum + c.fileSizeBytes);
   bool get hasActiveDownload => tasks.any((t) => t.status.isActive);
   bool get hasFailedTask => !hasActiveDownload && tasks.any((t) => t.status == OfflineTaskStatus.failed);
   bool get hasPausedTask => !hasActiveDownload && tasks.any((t) => t.status == OfflineTaskStatus.paused);
@@ -1599,6 +1805,13 @@ class OfflineAlbumGroup {
   double get activeProgress {
     final relevant = tasks.where((t) => t.status.isIncomplete).toList();
     if (relevant.isEmpty) return 1.0;
+    if (mediaType == OfflineMediaType.video) {
+      final tBytes = relevant.fold<int>(0, (s, t) => s + t.totalBytes);
+      if (tBytes > 0) {
+        final dBytes = relevant.fold<int>(0, (s, t) => s + t.completedBytes);
+        return (dBytes / tBytes).clamp(0.0, 1.0);
+      }
+    }
     final total = relevant.fold<int>(0, (s, t) => s + t.totalPages);
     if (total <= 0) return 0.0;
     final done = relevant.fold<int>(0, (s, t) => s + t.completedPages);
@@ -1607,12 +1820,20 @@ class OfflineAlbumGroup {
 
   String get badgeText {
     if (hasActiveDownload) {
-      final total = tasks.where((t) => t.status.isIncomplete).fold<int>(0, (s, t) => s + t.totalPages);
-      if (total <= 0) return '准备中';
+      final relevant = tasks.where((t) => t.status.isIncomplete);
+      final totalBytes = relevant.fold<int>(0, (s, t) => s + t.totalBytes);
+      final total = relevant.fold<int>(0, (s, t) => s + t.totalPages);
+      if (totalBytes <= 0 && total <= 0) return '准备中';
       return '下载 ${(activeProgress * 100).round()}%';
     }
     if (hasFailedTask) return '下载失败';
     if (hasPausedTask) return '已暂停';
+    if (mediaType == OfflineMediaType.video) {
+      return qualityLabel.isNotEmpty ? '视频 · $qualityLabel' : '视频';
+    }
+    if (mediaType == OfflineMediaType.novel) {
+      return '小说 · ${totalPages}章';
+    }
     if (chapters.length > 1) return '${chapters.length}话 · ${totalPages}P';
     return '${totalPages}P';
   }
@@ -1690,6 +1911,27 @@ List<OfflineAlbumGroup> buildOfflineAlbumGroups({
       if (t.updatedAt > latest) latest = t.updatedAt;
     }
 
+    final mediaType = meta?.mediaType ?? firstCh?.mediaType ?? firstTask?.mediaType ?? OfflineMediaType.comic;
+    final pluginKey = (meta?.pluginKey.isNotEmpty ?? false)
+        ? meta!.pluginKey
+        : (firstTask?.pluginKey ?? '');
+    final pluginWorkId = (meta?.pluginWorkId.isNotEmpty ?? false)
+        ? meta!.pluginWorkId
+        : (firstTask?.pluginWorkId ?? '');
+    final coverAspect = meta?.coverAspect ?? firstTask?.coverAspect;
+    final durationText = (meta?.durationText.isNotEmpty ?? false)
+        ? meta!.durationText
+        : (firstCh?.durationText.isNotEmpty ?? false)
+            ? firstCh!.durationText
+            : (firstTask?.durationText ?? '');
+    final qualityLabel = (firstCh?.qualityLabel.isNotEmpty ?? false)
+        ? firstCh!.qualityLabel
+        : (meta?.qualityLabel.isNotEmpty ?? false)
+            ? meta!.qualityLabel
+            : (firstTask?.preferredQuality.isNotEmpty ?? false)
+                ? '${firstTask!.preferredQuality}P'
+                : '';
+
     groups.add(
       OfflineAlbumGroup(
         albumId: aid,
@@ -1702,6 +1944,12 @@ List<OfflineAlbumGroup> buildOfflineAlbumGroups({
         chapters: chList,
         tasks: tList,
         updatedAt: latest,
+        mediaType: mediaType,
+        coverAspect: coverAspect,
+        pluginKey: pluginKey,
+        pluginWorkId: pluginWorkId,
+        durationText: durationText,
+        qualityLabel: qualityLabel,
       ),
     );
   }

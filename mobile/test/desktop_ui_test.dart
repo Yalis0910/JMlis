@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -757,4 +758,135 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'JmlisScrollBehavior hides horizontal scrollbars while keeping vertical scrollbars and mouse drag',
+    (tester) async {
+      tester.view.physicalSize = const Size(600, 400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final horizCtrl = ScrollController();
+      addTearDown(horizCtrl.dispose);
+
+      await tester.pumpWidget(
+        CupertinoApp(
+          scrollBehavior: const JmlisScrollBehavior(),
+          home: CupertinoPageScaffold(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 48,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('h_single'),
+                    controller: horizCtrl,
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (int i = 0; i < 20; i++)
+                          SizedBox(width: 80, child: Text('Chip $i')),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 60,
+                  child: ListView(
+                    key: const ValueKey('h_list'),
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (int i = 0; i < 20; i++)
+                        SizedBox(width: 80, child: Text('Item $i')),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    key: const ValueKey('v_single'),
+                    scrollDirection: Axis.vertical,
+                    child: Column(
+                      children: [
+                        for (int i = 0; i < 30; i++)
+                          SizedBox(height: 40, child: Text('Row $i')),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('h_single')),
+          matching: find.byType(CupertinoScrollbar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('h_list')),
+          matching: find.byType(CupertinoScrollbar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('v_single')),
+          matching: find.byType(CupertinoScrollbar),
+        ),
+        findsOneWidget,
+      );
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('h_single'))),
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveBy(const Offset(-200, 0));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(horizCtrl.offset, greaterThan(0));
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'DesktopHorizontalShelf hides horizontal scrollbar without JmlisScrollBehavior',
+    (tester) async {
+      tester.view.physicalSize = const Size(600, 400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        CupertinoApp(
+          home: CupertinoPageScaffold(
+            child: DesktopHorizontalShelf(
+              title: 'Shelf',
+              itemCount: 12,
+              height: 120,
+              itemBuilder: (_, idx) => SizedBox(
+                width: 120,
+                child: Text('Card $idx'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byType(DesktopHorizontalShelf),
+          matching: find.byType(CupertinoScrollbar),
+        ),
+        findsNothing,
+      );
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
 }
