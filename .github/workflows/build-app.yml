@@ -354,6 +354,41 @@ jobs:
       - name: Install Flutter packages
         working-directory: mobile
         run: flutter pub get
+      - name: Patch third-party Android plugins for AGP 9 ProGuard compatibility
+        working-directory: mobile
+        run: |
+          python3 -c '
+          import json
+          from pathlib import Path
+          from urllib.parse import unquote, urlparse
+
+          pkg_cfg = Path(".dart_tool/package_config.json")
+          if not pkg_cfg.exists():
+              raise SystemExit(".dart_tool/package_config.json not found")
+
+          data = json.loads(pkg_cfg.read_text(encoding="utf-8"))
+          patched = []
+          for pkg in data.get("packages", []):
+              root_uri = pkg.get("rootUri", "")
+              if not root_uri.startswith("file://"):
+                  continue
+              root_path = Path(unquote(urlparse(root_uri).path))
+              for rel in ("android/build.gradle", "android/build.gradle.kts"):
+                  gradle_file = root_path / rel
+                  if not gradle_file.exists():
+                      continue
+                  text = gradle_file.read_text(encoding="utf-8")
+                  if "proguard-android.txt" in text:
+                      new_text = text.replace("proguard-android.txt", "proguard-android-optimize.txt")
+                      gradle_file.write_text(new_text, encoding="utf-8")
+                      patched.append(str(gradle_file))
+
+          print(f"Patched {len(patched)} plugin Gradle file(s) for AGP 9:")
+          for p in patched:
+              print(f"  - {p}")
+          if not patched:
+              print("  (none needed)")
+          '
       - name: Generate JMlis launcher icons
         working-directory: mobile
         run: dart run flutter_launcher_icons
