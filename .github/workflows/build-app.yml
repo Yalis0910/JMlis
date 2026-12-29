@@ -789,11 +789,34 @@ jobs:
           mkdir -p release-files
           find release-artifacts -type f \( -name "*.apk" -o -name "*.zip" -o -name "*.exe" \) -exec cp {} release-files/ \;
           ls -lh release-files
-      - name: Attach APKs and Windows ZIP to GitHub Release
+      - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
-          files: release-files/*
+      - name: Upload release assets (with retry)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for f in release-files/*; do
+            name="$(basename "$f")"
+            ok=0
+            for attempt in 1 2 3 4 5; do
+              echo "Uploading ${name} (attempt ${attempt})..."
+              if gh release upload "$TAG" "$f" --clobber; then
+                ok=1
+                echo "Uploaded ${name}"
+                break
+              fi
+              sleep $((attempt * 15))
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "::error::Failed to upload ${name} after 5 attempts"
+              exit 1
+            fi
+          done

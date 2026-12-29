@@ -1552,9 +1552,19 @@ def test_domain_probe_and_pin(tmp_path: Path, monkeypatch):
         assert probe["api"][1]["reachable"] is False
         assert probe["image"][0]["domain"] == "fast-cdn.example"
 
-    # 还原真实 test_domains 并验证 pin_domain 持久化
+    # 还原网络桩并验证 pin_domain 持久化；
+    # test_domains 仍需打桩，否则构造 HTML 客户端会访问禁漫永久网域（CI 上常返回 403）。
     monkeypatch.undo()
     monkeypatch.setattr(JmModuleConfig, "DOMAIN_IMAGE_LIST", ["slow-cdn.example", "fast-cdn.example"])
+    monkeypatch.setattr(
+        jm_adapter,
+        "test_domains",
+        lambda: {
+            "api_domains": ["slow-api.example", "fast-api.example"],
+            "html_domains": ["html-one.example"],
+            "image_domains": list(JmModuleConfig.DOMAIN_IMAGE_LIST),
+        },
+    )
     res_img = jm_adapter.pin_domain("image", domain="fast-cdn.example")
     assert res_img["image_domains"][0] == "fast-cdn.example"
     assert config_manager.get_settings().pinned_image_domains[0] == "fast-cdn.example"
