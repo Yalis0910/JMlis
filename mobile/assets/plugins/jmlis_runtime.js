@@ -12,24 +12,22 @@
 (function (root) {
   'use strict';
 
+  function makeLookup(keys) {
+    var map = Object.create(null);
+    for (var i = 0; i < keys.length; i++) map[keys[i]] = true;
+    return map;
+  }
+
   var API_VERSION = 1;
-  var VALID_TYPES = { comic: true, novel: true, video: true };
+  var CONCRETE_TYPES = makeLookup(['comic', 'novel', 'video']);
+  var VALID_TYPES = makeLookup(['comic', 'novel', 'video', 'mixed']);
   var KEY_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
-  var RESERVED_KEYS = {
-    jm: true,
-    local: true,
-    system: true,
-    builtin: true,
-    default: true,
-    con: true,
-    prn: true,
-    aux: true,
-    nul: true,
-    com1: true, com2: true, com3: true, com4: true, com5: true,
-    com6: true, com7: true, com8: true, com9: true,
-    lpt1: true, lpt2: true, lpt3: true, lpt4: true, lpt5: true,
-    lpt6: true, lpt7: true, lpt8: true, lpt9: true
-  };
+  var RESERVED_KEYS = makeLookup([
+    'jm', 'local', 'system', 'builtin', 'default',
+    'con', 'prn', 'aux', 'nul',
+    'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+    'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9'
+  ]);
   var STANDARD_ERRORS = {
     CLOUDFLARE: true,
     CONFIRM_REQUIRED: true,
@@ -264,11 +262,18 @@
     if (base !== undefined && base !== null && String(base) !== '') {
       parsedBase = base instanceof MiniURL ? base : new MiniURL(String(base));
     }
+    var normalizedInput = input;
+    if (/^(?:https?|wss?|ftp):\/{3,}[^/?#]/i.test(normalizedInput)) {
+      normalizedInput = normalizedInput.replace(/^(https?|wss?|ftp):\/+/i, '$1://');
+    } else if (normalizedInput.slice(0, 2) === '//') {
+      var stripped = normalizedInput.replace(/^\/+/, '');
+      normalizedInput = stripped ? ('//' + stripped) : normalizedInput;
+    }
     var absRe = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/;
-    var m = input.match(absRe);
-    if (!m && input.slice(0, 2) === '//') {
+    var m = normalizedInput.match(absRe);
+    if (!m && normalizedInput.slice(0, 2) === '//') {
       if (!parsedBase) throw new TypeError('Invalid URL: ' + input);
-      m = (parsedBase.protocol + input).match(absRe);
+      m = (parsedBase.protocol + normalizedInput).match(absRe);
     }
     if (m) {
       this.protocol = m[1].toLowerCase() + ':';
@@ -915,6 +920,77 @@
     };
   }
 
+  function hasCapabilityForMediaType(mediaType, caps) {
+    if (mediaType === 'comic') return Boolean(caps.chapter);
+    if (mediaType === 'novel') return Boolean(caps.textChapter);
+    if (mediaType === 'video') return Boolean(caps.videos || caps.webVideo);
+    return false;
+  }
+
+  function resolveRegisteredMediaTypes(def, type, caps) {
+    if (type !== 'mixed') return [type];
+    var seen = {};
+    var out = [];
+    if (Array.isArray(def.mediaTypes)) {
+      for (var i = 0; i < def.mediaTypes.length; i++) {
+        var raw = def.mediaTypes[i];
+        var norm = String(raw == null ? '' : raw).trim().toLowerCase();
+        if (!CONCRETE_TYPES[norm]) {
+          throw makeError('CONFIG', 'Invalid mediaType in mediaTypes: ' + raw);
+        }
+        if (!seen[norm]) {
+          seen[norm] = true;
+          out.push(norm);
+        }
+      }
+      if (!out.length) {
+        throw makeError('CONFIG', 'Mixed plugin mediaTypes must not be empty');
+      }
+      for (var j = 0; j < out.length; j++) {
+        if (!hasCapabilityForMediaType(out[j], caps)) {
+          throw makeError(
+            'CONFIG',
+            'Mixed plugin declares mediaType "' + out[j] + '" without implementing required method'
+          );
+        }
+      }
+      return out;
+    }
+    var candidates = ['comic', 'novel', 'video'];
+    for (var k = 0; k < candidates.length; k++) {
+      if (hasCapabilityForMediaType(candidates[k], caps)) {
+        out.push(candidates[k]);
+      }
+    }
+    if (!out.length) {
+      throw makeError(
+        'CONFIG',
+        'Mixed plugin must implement at least one of chapter, textChapter, videos, or webVideo'
+      );
+    }
+    return out;
+  }
+
+  function normalizeRegisteredFeeds(feeds) {
+    if (!Array.isArray(feeds)) return [];
+    var rawList = JSON.parse(JSON.stringify(feeds));
+    return rawList.map(function (f) {
+      if (!f || typeof f !== 'object') return f;
+      var mtRaw = f.mediaType !== undefined ? f.mediaType : f.mediaKind;
+      if (mtRaw !== undefined && mtRaw !== null && String(mtRaw).trim() !== '') {
+        var mt = String(mtRaw).trim().toLowerCase();
+        if (CONCRETE_TYPES[mt]) f.mediaType = mt;
+        else delete f.mediaType;
+      }
+      if (f.layout !== undefined && f.layout !== null) {
+        var ly = String(f.layout).trim().toLowerCase();
+        if (ly === 'grid' || ly === 'list') f.layout = ly;
+        else delete f.layout;
+      }
+      return f;
+    });
+  }
+
   Jmlis.register = function (def) {
     if (!def || typeof def !== 'object') {
       throw makeError('CONFIG', 'Plugin definition must be an object');
@@ -935,6 +1011,10 @@
       throw makeError('CONFIG', 'Missing required fields: name, version, or minAppVersion');
     }
 
+    var caps = deriveCapabilities(def);
+    var mediaTypes = resolveRegisteredMediaTypes(def, type, caps);
+    var normalizedFeeds = normalizeRegisteredFeeds(def.feeds);
+
     _registered = def;
     _pluginMeta = {
       apiVersion: apiVersion,
@@ -944,6 +1024,7 @@
       minAppVersion: String(def.minAppVersion),
       maxAppVersion: def.maxAppVersion ? String(def.maxAppVersion) : null,
       type: type,
+      mediaTypes: mediaTypes,
       category: String(def.category || 'other'),
       description: String(def.description || ''),
       language: String(def.language || 'multi'),
@@ -956,8 +1037,8 @@
       media: def.media && typeof def.media === 'object' ? JSON.parse(JSON.stringify(def.media)) : null,
       account: def.account && typeof def.account === 'object' ? JSON.parse(JSON.stringify(def.account)) : null,
       settings: Array.isArray(def.settings) ? JSON.parse(JSON.stringify(def.settings)) : [],
-      defaultFeed: String(def.defaultFeed || (Array.isArray(def.feeds) && def.feeds[0] ? def.feeds[0].key : '')),
-      feeds: Array.isArray(def.feeds) ? JSON.parse(JSON.stringify(def.feeds)) : [],
+      defaultFeed: String(def.defaultFeed || (normalizedFeeds[0] ? normalizedFeeds[0].key : '')),
+      feeds: normalizedFeeds,
       searchHint: String(def.searchHint || ''),
       searchFilters: Array.isArray(def.searchFilters) ? JSON.parse(JSON.stringify(def.searchFilters)) : [],
       browseLayout: def.browseLayout === 'list' || def.browseLayout === 'grid'
@@ -965,7 +1046,7 @@
         : (type === 'novel' ? 'list' : 'grid'),
       linkPatterns: Array.isArray(def.linkPatterns) ? def.linkPatterns.map(String) : [],
       idPattern: String(def.idPattern || ''),
-      capabilities: deriveCapabilities(def)
+      capabilities: caps
     };
     return _pluginMeta;
   };

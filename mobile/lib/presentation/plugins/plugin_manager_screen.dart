@@ -869,7 +869,7 @@ class _RepoInstallSheetState extends ConsumerState<_RepoInstallSheet> {
   Widget build(BuildContext context) {
     final installed = {for (final p in ref.watch(pluginControllerProvider).plugins) p.key: p};
     final visible = widget.index.plugins.where((e) {
-      if (_typeFilter != 'all' && e.type.name != _typeFilter) return false;
+      if (!e.matchesFilter(_typeFilter)) return false;
       if (_query.isNotEmpty) {
         final q = _query.toLowerCase();
         return e.name.toLowerCase().contains(q) ||
@@ -966,7 +966,7 @@ class _RepoInstallSheetState extends ConsumerState<_RepoInstallSheet> {
                         checked ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.circle,
                         color: checked ? LiquidTokens.scene(context) : LiquidTokens.muted(context),
                       ),
-                      title: Text('${e.name} (${pluginMediaTypeLabel(e.type)} · v${e.version})'),
+                      title: Text('${e.name} (${pluginRepoEntryTypeSummary(e)} · v${e.version})'),
                       subtitle: Text(
                         '访问域名：${e.domains.join(', ')}'
                         '${e.accountType != null ? ' · 需登录(${e.accountType!.name})' : ''}'

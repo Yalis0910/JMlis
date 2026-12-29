@@ -286,7 +286,7 @@ class DesktopWindowService {
       if (tray == null) return;
       _trayIcon = tray;
       final icon = ImageAsset.fromAsset('assets/icon/app_icon.ico') ??
-          ImageAsset.fromAsset('assets/icon/app_icon.png');
+          ImageAsset.fromAsset('assets/icon/app_icon_ui.png');
       if (icon != null) {
         tray.icon = icon;
       }

@@ -724,54 +724,57 @@ class _NovelDetailScreenState extends ConsumerState<NovelDetailScreen> {
                 const SizedBox(height: 12),
                 SizedBox(
                   height: 228,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    itemCount: visibleRelated.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 12),
-                    itemBuilder: (ctx, i) {
-                      final rel = visibleRelated[i];
-                      return SizedBox(
-                        width: 136,
-                        child: LiquidSpringControl(
-                          onTap: () => Navigator.of(context).push(
-                            CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: rel.id)),
-                          ),
-                          child: LiquidSolidCard(
-                            borderRadius: 18,
-                            padding: const EdgeInsets.all(8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: ModernCoverImage(
-                                    coverUrl: rel.coverUrl,
-                                    fallbacks: rel.coverFallbacks,
-                                    headers: rel.coverHeaders,
-                                    borderRadius: 13,
-                                    width: double.infinity,
-                                  ),
+                  child: Builder(
+                    builder: (_) {
+                      final hasAnyAuthor = visibleRelated.any((rel) => rel.author.isNotEmpty);
+                      return ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        itemCount: visibleRelated.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 12),
+                        itemBuilder: (ctx, i) {
+                          final rel = visibleRelated[i];
+                          return SizedBox(
+                            width: 136,
+                            child: LiquidSpringControl(
+                              onTap: () => Navigator.of(context).push(
+                                CupertinoPageRoute(builder: (_) => NovelDetailScreen(novelId: rel.id)),
+                              ),
+                              child: LiquidSolidCard(
+                                borderRadius: 18,
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: ModernCoverImage(
+                                        coverUrl: rel.coverUrl,
+                                        fallbacks: rel.coverFallbacks,
+                                        headers: rel.coverHeaders,
+                                        borderRadius: 13,
+                                        width: double.infinity,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 7),
+                                    FixedLineTextSlot(
+                                      text: i18n.td(rel.name),
+                                      lines: 2,
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.25),
+                                    ),
+                                    if (hasAnyAuthor) ...[
+                                      const SizedBox(height: 2),
+                                      FixedLineTextSlot(
+                                        text: rel.author.isNotEmpty ? i18n.td(rel.author) : '',
+                                        lines: 1,
+                                        style: TextStyle(fontSize: 11, height: 1.22, color: LiquidTokens.muted(ctx)),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                                const SizedBox(height: 7),
-                                Text(
-                                  i18n.td(rel.name),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.25),
-                                ),
-                                if (rel.author.isNotEmpty) ...[
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    i18n.td(rel.author),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
-                                  ),
-                                ],
-                              ],
+                              ),
                             ),
-                          ),
-                        ),
+                          );
+                        },
                       );
                     },
                   ),

@@ -146,7 +146,7 @@ jobs:
               groovy.write_text(txt, encoding="utf-8")
           print("Configured persistent release signing successfully.")
           '
-      - name: Configure Android R8 shrinking & ProGuard rules
+      - name: Configure Android APK size optimization, R8 shrinking & ProGuard rules
         working-directory: mobile
         run: |
           python3 -c '
@@ -158,21 +158,20 @@ jobs:
           -keep class io.flutter.plugin.** { *; }
           -keep class io.flutter.util.** { *; }
           -keep class io.flutter.view.** { *; }
-          -keep class io.flutter.** { *; }
           -keep class io.flutter.plugins.** { *; }
+          -keep class io.flutter.embedding.engine.FlutterJNI { *; }
+          -keep class io.flutter.embedding.engine.FlutterJNI$* { *; }
           -dontwarn com.google.android.play.core.**
           -dontwarn com.google.errorprone.annotations.**
           -dontwarn javax.annotation.**
           -dontwarn org.checkerframework.**
 
           # AndroidX Lifecycle & CameraX / ML Kit (mobile_scanner)
-          -keep class androidx.lifecycle.** { *; }
+          # (AndroidX & ML Kit ship consumerProguardFiles; keep only plugin entry points & dontwarn)
           -dontwarn androidx.lifecycle.**
           -keep class dev.steenbakker.mobile_scanner.** { *; }
           -dontwarn dev.steenbakker.mobile_scanner.**
-          -keep class com.google.mlkit.vision.barcode.** { *; }
           -dontwarn com.google.mlkit.vision.barcode.**
-          -keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
           -dontwarn com.google.android.gms.internal.mlkit_vision_barcode.**
 
           # file_picker, open_filex, share_plus, flutter_secure_storage
@@ -186,24 +185,32 @@ jobs:
           -dontwarn com.it_nomads.fluttersecurestorage.**
           -keep class androidx.security.crypto.** { *; }
           -dontwarn androidx.security.crypto.**
-          -keep class com.google.crypto.tink.** { *; }
+
+          # Narrowed Google Tink rules (AEAD / DAEAD / AndroidKeysetManager / Protobuf)
+          -keep class com.google.crypto.tink.Registry { *; }
+          -keep class com.google.crypto.tink.aead.** { *; }
+          -keep class com.google.crypto.tink.daead.** { *; }
+          -keep class com.google.crypto.tink.integration.android.** { *; }
+          -keep class com.google.crypto.tink.proto.** { *; }
+          -keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite {
+              <fields>;
+          }
           -dontwarn com.google.crypto.tink.**
 
-          # local_auth / AndroidX Biometric
-          -keep class androidx.biometric.** { *; }
+          # local_auth / AndroidX Biometric (ships consumerProguardFiles)
           -dontwarn androidx.biometric.**
-          -keep class androidx.fragment.app.** { *; }
           -dontwarn androidx.fragment.app.**
 
           # quickjs_engine / flutter_inappwebview / media_kit
           -keep class io.quickjs_engine.** { *; }
           -dontwarn io.quickjs_engine.**
-          -keep class com.pichillilorenzo.flutter_inappwebview_android.** { *; }
           -dontwarn com.pichillilorenzo.flutter_inappwebview_android.**
           -keep class com.alexmercerind.** { *; }
           -dontwarn com.alexmercerind.**
           -keep class org.mpv.** { *; }
           -dontwarn org.mpv.**
+          -keep class com.aaassseee.screen_brightness_android.** { *; }
+          -dontwarn com.aaassseee.screen_brightness_android.**
 
           # Preserve BroadcastReceiver / Activity callbacks
           -keepclassmembers class * extends android.content.BroadcastReceiver {
@@ -222,6 +229,33 @@ jobs:
           groovy = Path("android/app/build.gradle")
           if kts.exists():
               txt = kts.read_text(encoding="utf-8")
+              if "useLegacyPackaging" not in txt:
+                  if "    buildTypes {" not in txt:
+                      raise SystemExit("Could not locate buildTypes block in build.gradle.kts")
+                  opt_block = (
+                      "    androidResources {\n"
+                      "        localeFilters += listOf(\"en\", \"zh\", \"zh-rCN\", \"zh-rTW\", \"zh-rHK\", \"b+zh+Hans\", \"b+zh+Hant\")\n"
+                      "    }\n"
+                      "    packaging {\n"
+                      "        jniLibs {\n"
+                      "            useLegacyPackaging = true\n"
+                      "        }\n"
+                      "        resources {\n"
+                      "            excludes += setOf(\n"
+                      "                \"META-INF/AL2.0\",\n"
+                      "                \"META-INF/LGPL2.1\",\n"
+                      "                \"META-INF/LICENSE*\",\n"
+                      "                \"META-INF/NOTICE*\",\n"
+                      "                \"META-INF/DEPENDENCIES\",\n"
+                      "                \"META-INF/*.version\",\n"
+                      "                \"DebugProbesKt.bin\",\n"
+                      "                \"kotlin-tooling-metadata.json\",\n"
+                      "            )\n"
+                      "        }\n"
+                      "    }\n"
+                  )
+                  txt = txt.replace("    buildTypes {", opt_block + "    buildTypes {", 1)
+                  print("Configured androidResources & packaging optimizations in android/app/build.gradle.kts")
               if "isMinifyEnabled" not in txt:
                   pattern = re.compile(r"(buildTypes\s*\{\s*(?:release|getByName\(\"release\"\))\s*\{)")
                   if not pattern.search(txt):
@@ -236,10 +270,37 @@ jobs:
                       "            )"
                   )
                   txt = pattern.sub(injection, txt, count=1)
-                  kts.write_text(txt, encoding="utf-8")
                   print("Enabled R8 shrinking in android/app/build.gradle.kts")
+              kts.write_text(txt, encoding="utf-8")
           elif groovy.exists():
               txt = groovy.read_text(encoding="utf-8")
+              if "useLegacyPackaging" not in txt:
+                  if "    buildTypes {" not in txt:
+                      raise SystemExit("Could not locate buildTypes block in build.gradle")
+                  opt_block = (
+                      "    androidResources {\n"
+                      "        localeFilters += [\x27en\x27, \x27zh\x27, \x27zh-rCN\x27, \x27zh-rTW\x27, \x27zh-rHK\x27, \x27b+zh+Hans\x27, \x27b+zh+Hant\x27]\n"
+                      "    }\n"
+                      "    packaging {\n"
+                      "        jniLibs {\n"
+                      "            useLegacyPackaging = true\n"
+                      "        }\n"
+                      "        resources {\n"
+                      "            excludes += [\n"
+                      "                \x27META-INF/AL2.0\x27,\n"
+                      "                \x27META-INF/LGPL2.1\x27,\n"
+                      "                \x27META-INF/LICENSE*\x27,\n"
+                      "                \x27META-INF/NOTICE*\x27,\n"
+                      "                \x27META-INF/DEPENDENCIES\x27,\n"
+                      "                \x27META-INF/*.version\x27,\n"
+                      "                \x27DebugProbesKt.bin\x27,\n"
+                      "                \x27kotlin-tooling-metadata.json\x27,\n"
+                      "            ]\n"
+                      "        }\n"
+                      "    }\n"
+                  )
+                  txt = txt.replace("    buildTypes {", opt_block + "    buildTypes {", 1)
+                  print("Configured androidResources & packaging optimizations in android/app/build.gradle")
               if "minifyEnabled" not in txt:
                   pattern = re.compile(r"(buildTypes\s*\{\s*release\s*\{)")
                   if not pattern.search(txt):
@@ -251,8 +312,8 @@ jobs:
                       "            proguardFiles getDefaultProguardFile(\x27proguard-android-optimize.txt\x27), \x27proguard-rules.pro\x27"
                   )
                   txt = pattern.sub(injection, txt, count=1)
-                  groovy.write_text(txt, encoding="utf-8")
                   print("Enabled R8 shrinking in android/app/build.gradle")
+              groovy.write_text(txt, encoding="utf-8")
           else:
               raise SystemExit("Neither build.gradle.kts nor build.gradle found.")
           '
@@ -527,6 +588,32 @@ jobs:
 
           cp "build/app/outputs/flutter-apk/app-release.apk" "$OUT_DIR/JMlis-v${VER}-universal.apk"
           ls -lh "$OUT_DIR"
+
+          ARM64_APK="$OUT_DIR/JMlis-v${VER}-arm64-v8a.apk"
+          if [ -f "$ARM64_APK" ]; then
+            python3 - "$ARM64_APK" <<'PY'
+          import os, sys, zipfile
+          from collections import defaultdict
+
+          apk_path = sys.argv[1]
+          print(f"\n=== APK breakdown: {os.path.basename(apk_path)} ({os.path.getsize(apk_path)/1048576:.2f} MB) ===")
+          with zipfile.ZipFile(apk_path) as z:
+              infos = z.infolist()
+              by_top = defaultdict(lambda: [0, 0, 0])
+              for info in infos:
+                  top = info.filename.split("/", 1)[0]
+                  by_top[top][0] += info.compress_size
+                  by_top[top][1] += info.file_size
+                  by_top[top][2] += 1
+              print("--- By top-level dir (compressed | uncompressed | count) ---")
+              for k, (cs, fs, cnt) in sorted(by_top.items(), key=lambda x: -x[1][0]):
+                  print(f"  {k:32s} {cs/1048576:6.2f} MB | {fs/1048576:6.2f} MB | {cnt}")
+              print("--- Top 15 largest entries ---")
+              for info in sorted(infos, key=lambda x: -x.compress_size)[:15]:
+                  ctype = "STORED" if info.compress_type == 0 else f"DEFLATED({info.compress_type})"
+                  print(f"  {info.compress_size/1048576:6.2f} MB | {info.file_size/1048576:6.2f} MB | {ctype:12s} | {info.filename}")
+          PY
+          fi
       - name: Print R8 missing_rules.txt on build failure
         if: failure()
         working-directory: mobile

@@ -40,8 +40,7 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
     final visiblePlugins =
         state.plugins.where((p) => p.enabled).toList(growable: false);
     final filtered = visiblePlugins.where((p) {
-      if (_filter == 'all') return true;
-      return p.manifest.type.name == _filter;
+      return p.manifest.matchesFilter(_filter);
     }).toList(growable: false);
 
     void openManager() {
@@ -340,6 +339,7 @@ class _PluginCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     'v${plugin.version}'
+                    '${m.type == PluginMediaType.mixed ? ' · ${m.effectiveMediaTypes.map(pluginMediaTypeLabel).join('/')}' : ''}'
                     '${plugin.localDevDir != null ? ' · 本地调试' : ''}'
                     '${accountStatus?.loggedIn == true ? ' · 已登录' : ''}',
                     maxLines: 1,

@@ -110,4 +110,57 @@ void main() {
       }
     }
   });
+
+  testWidgets('ModernComicCard sibling cover heights match for 1-line vs 2-line titles', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final metrics = resolveComicGridMetrics(2);
+    const items = [
+      ComicSummary(
+        albumId: '1',
+        title: '短标题',
+        author: '作者A',
+        coverUrl: '',
+      ),
+      ComicSummary(
+        albumId: '2',
+        title: '这是一个非常非常长一定会换行显示为两行甚至截断的作品标题示例文本',
+        author: '作者B',
+        coverUrl: '',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: CupertinoApp(
+          home: CupertinoPageScaffold(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: GridView.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: metrics.crossAxisCount,
+                  mainAxisSpacing: metrics.mainAxisSpacing,
+                  crossAxisSpacing: metrics.crossAxisSpacing,
+                  childAspectRatio: metrics.childAspectRatio,
+                ),
+                itemCount: items.length,
+                itemBuilder: (_, idx) => ModernComicCard(
+                  album: items[idx],
+                  onTap: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    final h0 = tester.getSize(find.byType(ModernCoverImage).at(0)).height;
+    final h1 = tester.getSize(find.byType(ModernCoverImage).at(1)).height;
+    expect(h0, closeTo(h1, 0.01));
+  });
 }

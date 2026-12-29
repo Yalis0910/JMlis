@@ -82,6 +82,7 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
     final i18n = ref.watch(appI18nProvider);
     final blockedTags = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
     final visibleNovels = filterBlockedNovels(_novels, blockedTags);
+    final hasAnyAuthor = visibleNovels.any((n) => n.author.isNotEmpty);
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final gridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
 
@@ -340,22 +341,20 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                                     const SizedBox(height: 7),
                                     Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 3),
-                                      child: Text(
-                                        i18n.td(n.name),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
+                                      child: FixedLineTextSlot(
+                                        text: i18n.td(n.name),
+                                        lines: 2,
                                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                                       ),
                                     ),
-                                    if (n.author.isNotEmpty) ...[
+                                    if (hasAnyAuthor) ...[
                                       const SizedBox(height: 2),
                                       Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 3),
-                                        child: Text(
-                                          i18n.td(n.author),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                        child: FixedLineTextSlot(
+                                          text: n.author.isNotEmpty ? i18n.td(n.author) : '',
+                                          lines: 1,
+                                          style: TextStyle(fontSize: 11.5, height: 1.22, color: LiquidTokens.muted(ctx)),
                                         ),
                                       ),
                                     ],
@@ -404,19 +403,17 @@ class _NovelListScreenState extends ConsumerState<NovelListScreen> {
                                 ),
                               ),
                               const SizedBox(height: 7),
-                              Text(
-                                i18n.td(n.name),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              FixedLineTextSlot(
+                                text: i18n.td(n.name),
+                                lines: 2,
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                               ),
-                              if (n.author.isNotEmpty) ...[
+                              if (hasAnyAuthor) ...[
                                 const SizedBox(height: 2),
-                                Text(
-                                  i18n.td(n.author),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                FixedLineTextSlot(
+                                  text: n.author.isNotEmpty ? i18n.td(n.author) : '',
+                                  lines: 1,
+                                  style: TextStyle(fontSize: 11, height: 1.22, color: LiquidTokens.muted(ctx)),
                                 ),
                               ],
                             ],

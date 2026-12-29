@@ -3,15 +3,74 @@ import 'package:flutter/foundation.dart';
 enum PluginMediaType {
   comic,
   novel,
-  video;
+  video,
+  mixed;
+
+  bool get isConcrete => this != PluginMediaType.mixed;
 
   static PluginMediaType parse(String? raw) {
     return switch ((raw ?? '').trim().toLowerCase()) {
       'novel' => PluginMediaType.novel,
       'video' => PluginMediaType.video,
+      'mixed' => PluginMediaType.mixed,
       _ => PluginMediaType.comic,
     };
   }
+
+  static PluginMediaType? tryParseConcrete(String? raw) {
+    return switch ((raw ?? '').trim().toLowerCase()) {
+      'comic' => PluginMediaType.comic,
+      'novel' => PluginMediaType.novel,
+      'video' => PluginMediaType.video,
+      _ => null,
+    };
+  }
+
+  static PluginMediaType parseConcrete(
+    String? raw, {
+    PluginMediaType fallback = PluginMediaType.comic,
+  }) {
+    final safeFallback = fallback.isConcrete ? fallback : PluginMediaType.comic;
+    return tryParseConcrete(raw) ?? safeFallback;
+  }
+}
+
+List<PluginMediaType> _parseConcreteMediaTypesList(dynamic raw) {
+  if (raw is! List) return const [];
+  final out = <PluginMediaType>[];
+  for (final e in raw) {
+    final parsed = PluginMediaType.tryParseConcrete(e?.toString());
+    if (parsed != null && !out.contains(parsed)) {
+      out.add(parsed);
+    }
+  }
+  return List.unmodifiable(out);
+}
+
+List<PluginMediaType> _inferMediaTypesFromCapabilities(PluginCapabilities caps) {
+  final out = <PluginMediaType>[];
+  if (caps.chapter) out.add(PluginMediaType.comic);
+  if (caps.textChapter) out.add(PluginMediaType.novel);
+  if (caps.videos || caps.webVideo) out.add(PluginMediaType.video);
+  return List.unmodifiable(out);
+}
+
+PluginMediaType resolvePluginWorkMediaType({
+  required PluginManifest manifest,
+  PluginWorkDetail? detail,
+  PluginWorkItem? preview,
+  PluginChapter? chapter,
+  PluginFeedDef? feed,
+}) {
+  final chType = chapter?.mediaType;
+  if (chType != null && chType.isConcrete) return chType;
+  final detailType = detail?.mediaType;
+  if (detailType != null && detailType.isConcrete) return detailType;
+  final previewType = preview?.mediaType;
+  if (previewType != null && previewType.isConcrete) return previewType;
+  final feedType = feed?.mediaType;
+  if (feedType != null && feedType.isConcrete) return feedType;
+  return manifest.defaultConcreteMediaType;
 }
 
 enum PluginNetworkMode {
@@ -234,19 +293,28 @@ class PluginFilterDef {
 class PluginFeedDef {
   final String key;
   final String label;
+  final PluginMediaType? mediaType;
+  final String? layout; // 'grid' | 'list'
   final List<PluginFilterDef> options;
 
   const PluginFeedDef({
     required this.key,
     required this.label,
+    this.mediaType,
+    this.layout,
     this.options = const [],
   });
 
   factory PluginFeedDef.fromJson(Map<String, dynamic> json) {
     final rawOpts = json['options'];
+    final rawLayout = (json['layout']?.toString() ?? '').trim().toLowerCase();
     return PluginFeedDef(
       key: json['key']?.toString() ?? '',
       label: json['label']?.toString() ?? json['key']?.toString() ?? '',
+      mediaType: PluginMediaType.tryParseConcrete(
+        (json['mediaType'] ?? json['mediaKind'])?.toString(),
+      ),
+      layout: (rawLayout == 'grid' || rawLayout == 'list') ? rawLayout : null,
       options: rawOpts is List
           ? rawOpts
               .whereType<Map>()
@@ -259,6 +327,8 @@ class PluginFeedDef {
   Map<String, dynamic> toJson() => {
         'key': key,
         'label': label,
+        if (mediaType != null && mediaType!.isConcrete) 'mediaType': mediaType!.name,
+        if (layout != null) 'layout': layout,
         if (options.isNotEmpty) 'options': options.map((e) => e.toJson()).toList(),
       };
 }
@@ -408,6 +478,7 @@ class PluginManifest {
   final String minAppVersion;
   final String? maxAppVersion;
   final PluginMediaType type;
+  final List<PluginMediaType> mediaTypes;
   final String category;
   final String description;
   final String language;
@@ -438,6 +509,7 @@ class PluginManifest {
     required this.minAppVersion,
     this.maxAppVersion,
     required this.type,
+    this.mediaTypes = const [],
     this.category = 'other',
     this.description = '',
     this.language = 'multi',
@@ -461,6 +533,29 @@ class PluginManifest {
     this.capabilities = const PluginCapabilities(),
   });
 
+  List<PluginMediaType> get effectiveMediaTypes {
+    if (type.isConcrete) return [type];
+    final concrete = mediaTypes.where((e) => e.isConcrete).toList(growable: false);
+    if (concrete.isNotEmpty) return concrete;
+    final inferred = _inferMediaTypesFromCapabilities(capabilities);
+    if (inferred.isNotEmpty) return inferred;
+    return const [PluginMediaType.comic, PluginMediaType.novel, PluginMediaType.video];
+  }
+
+  bool supportsMediaType(PluginMediaType target) {
+    if (target == PluginMediaType.mixed) return type == PluginMediaType.mixed;
+    return effectiveMediaTypes.contains(target);
+  }
+
+  bool matchesFilter(String filter) {
+    if (filter == 'all' || filter.isEmpty) return true;
+    final target = PluginMediaType.tryParseConcrete(filter);
+    return target != null && supportsMediaType(target);
+  }
+
+  PluginMediaType get defaultConcreteMediaType =>
+      type.isConcrete ? type : effectiveMediaTypes.first;
+
   factory PluginManifest.fromJson(Map<String, dynamic> json) {
     final netMap = json['network'] is Map
         ? Map<String, dynamic>.from(json['network'] as Map)
@@ -478,6 +573,22 @@ class PluginManifest {
       });
     }
     final type = PluginMediaType.parse(json['type']?.toString());
+    final capabilities = json['capabilities'] is Map
+        ? PluginCapabilities.fromJson(
+            Map<String, dynamic>.from(json['capabilities'] as Map))
+        : const PluginCapabilities();
+    final declaredMediaTypes = _parseConcreteMediaTypesList(json['mediaTypes']);
+    final mediaTypes = type.isConcrete
+        ? <PluginMediaType>[type]
+        : (declaredMediaTypes.isNotEmpty
+            ? declaredMediaTypes
+            : (_inferMediaTypesFromCapabilities(capabilities).isNotEmpty
+                ? _inferMediaTypesFromCapabilities(capabilities)
+                : const <PluginMediaType>[
+                    PluginMediaType.comic,
+                    PluginMediaType.novel,
+                    PluginMediaType.video,
+                  ]));
     final feeds = (json['feeds'] as List?)
             ?.whereType<Map>()
             .map((e) => PluginFeedDef.fromJson(Map<String, dynamic>.from(e)))
@@ -498,6 +609,7 @@ class PluginManifest {
           ? json['maxAppVersion'].toString()
           : null,
       type: type,
+      mediaTypes: mediaTypes,
       category: json['category']?.toString() ?? 'other',
       description: json['description']?.toString() ?? '',
       language: json['language']?.toString() ?? 'multi',
@@ -535,10 +647,7 @@ class PluginManifest {
               .toList(growable: false) ??
           const [],
       idPattern: json['idPattern']?.toString() ?? '',
-      capabilities: json['capabilities'] is Map
-          ? PluginCapabilities.fromJson(
-              Map<String, dynamic>.from(json['capabilities'] as Map))
-          : const PluginCapabilities(),
+      capabilities: capabilities,
     );
   }
 
@@ -550,6 +659,8 @@ class PluginManifest {
         'minAppVersion': minAppVersion,
         'maxAppVersion': maxAppVersion,
         'type': type.name,
+        if (type == PluginMediaType.mixed || mediaTypes.isNotEmpty)
+          'mediaTypes': effectiveMediaTypes.map((e) => e.name).toList(),
         'category': category,
         'description': description,
         'language': language,
@@ -626,6 +737,7 @@ class PluginRepoEntry {
   final String minAppVersion;
   final String? maxAppVersion;
   final PluginMediaType type;
+  final List<PluginMediaType> mediaTypes;
   final String category;
   final String language;
   final String description;
@@ -643,6 +755,7 @@ class PluginRepoEntry {
     required this.minAppVersion,
     this.maxAppVersion,
     required this.type,
+    this.mediaTypes = const [],
     this.category = 'other',
     this.language = 'multi',
     this.description = '',
@@ -654,6 +767,24 @@ class PluginRepoEntry {
     this.accountType,
   });
 
+  List<PluginMediaType> get effectiveMediaTypes {
+    if (type.isConcrete) return [type];
+    final concrete = mediaTypes.where((e) => e.isConcrete).toList(growable: false);
+    if (concrete.isNotEmpty) return concrete;
+    return const [PluginMediaType.comic, PluginMediaType.novel, PluginMediaType.video];
+  }
+
+  bool supportsMediaType(PluginMediaType target) {
+    if (target == PluginMediaType.mixed) return type == PluginMediaType.mixed;
+    return effectiveMediaTypes.contains(target);
+  }
+
+  bool matchesFilter(String filter) {
+    if (filter == 'all' || filter.isEmpty) return true;
+    final target = PluginMediaType.tryParseConcrete(filter);
+    return target != null && supportsMediaType(target);
+  }
+
   factory PluginRepoEntry.fromJson(Map<String, dynamic> json) {
     return PluginRepoEntry(
       key: json['key']?.toString() ?? '',
@@ -664,6 +795,7 @@ class PluginRepoEntry {
           ? json['maxAppVersion'].toString()
           : null,
       type: PluginMediaType.parse(json['type']?.toString()),
+      mediaTypes: _parseConcreteMediaTypesList(json['mediaTypes']),
       category: json['category']?.toString() ?? 'other',
       language: json['language']?.toString() ?? 'multi',
       description: json['description']?.toString() ?? '',
@@ -687,6 +819,8 @@ class PluginRepoEntry {
         'minAppVersion': minAppVersion,
         'maxAppVersion': maxAppVersion,
         'type': type.name,
+        if (type == PluginMediaType.mixed && mediaTypes.isNotEmpty)
+          'mediaTypes': effectiveMediaTypes.map((e) => e.name).toList(),
         'category': category,
         'language': language,
         'description': description,
@@ -862,6 +996,7 @@ class PluginWorkItem {
   final String badge;
   final String duration;
   final String mediaKind;
+  final PluginMediaType? mediaType;
   final int? views;
   final String likes;
 
@@ -880,9 +1015,34 @@ class PluginWorkItem {
     this.badge = '',
     this.duration = '',
     this.mediaKind = '',
+    this.mediaType,
     this.views,
     this.likes = '',
   });
+
+  PluginWorkItem withMediaType(PluginMediaType nextType) {
+    final safeType = nextType.isConcrete ? nextType : null;
+    if (safeType == null || mediaType == safeType) return this;
+    return PluginWorkItem(
+      id: id,
+      title: title,
+      subtitle: subtitle,
+      cover: cover,
+      coverAspect: coverAspect,
+      authors: authors,
+      tags: tags,
+      pages: pages,
+      uploaded: uploaded,
+      category: category,
+      language: language,
+      badge: badge,
+      duration: duration,
+      mediaKind: mediaKind,
+      mediaType: safeType,
+      views: views,
+      likes: likes,
+    );
+  }
 
   factory PluginWorkItem.fromJson(Map<String, dynamic> json) {
     final rawTags = json['tags'];
@@ -921,6 +1081,9 @@ class PluginWorkItem {
       badge: json['badge']?.toString() ?? '',
       duration: json['duration']?.toString() ?? '',
       mediaKind: json['mediaKind']?.toString() ?? '',
+      mediaType: PluginMediaType.tryParseConcrete(
+        (json['mediaType'] ?? json['mediaKind'])?.toString(),
+      ),
       views: views,
       likes: json['likes']?.toString() ?? '',
     );
@@ -1028,13 +1191,21 @@ class PluginTagGroup {
 class PluginChapter {
   final String id;
   final String title;
+  final PluginMediaType? mediaType;
 
-  const PluginChapter({required this.id, required this.title});
+  const PluginChapter({
+    required this.id,
+    required this.title,
+    this.mediaType,
+  });
 
   factory PluginChapter.fromJson(Map<String, dynamic> json) {
     return PluginChapter(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
+      mediaType: PluginMediaType.tryParseConcrete(
+        (json['mediaType'] ?? json['mediaKind'])?.toString(),
+      ),
     );
   }
 }
@@ -1170,6 +1341,7 @@ class PluginWorkDetail {
   final String uploaded;
   final String likes;
   final String mediaKind;
+  final PluginMediaType? mediaType;
   final List<PluginChapter>? chapters;
   final String? singleChapterId;
   final List<PluginTagGroup> tags;
@@ -1198,6 +1370,7 @@ class PluginWorkDetail {
     this.uploaded = '',
     this.likes = '',
     this.mediaKind = '',
+    this.mediaType,
     this.chapters,
     this.singleChapterId,
     this.tags = const [],
@@ -1270,6 +1443,9 @@ class PluginWorkDetail {
       uploaded: json['uploaded']?.toString() ?? '',
       likes: json['likes']?.toString() ?? '',
       mediaKind: json['mediaKind']?.toString() ?? '',
+      mediaType: PluginMediaType.tryParseConcrete(
+        (json['mediaType'] ?? json['mediaKind'])?.toString(),
+      ),
       chapters: json['chapters'] is List
           ? (json['chapters'] as List)
               .whereType<Map>()
@@ -1322,12 +1498,14 @@ class PluginImageDecrypt {
   final String keyBase64;
   final String ivBase64;
   final int offset;
+  final int maxBytes;
 
   const PluginImageDecrypt({
     required this.type,
     this.keyBase64 = '',
     this.ivBase64 = '',
     this.offset = 0,
+    this.maxBytes = 0,
   });
 
   static PluginImageDecrypt? fromJson(dynamic raw) {
@@ -1335,11 +1513,14 @@ class PluginImageDecrypt {
     final map = Map<String, dynamic>.from(raw);
     final type = (map['type']?.toString() ?? '').toLowerCase();
     if (type != 'aes-cbc' && type != 'xor') return null;
+    final rawOffset = (map['offset'] as num?)?.toInt() ?? 0;
+    final rawMaxBytes = (map['maxBytes'] as num?)?.toInt() ?? 0;
     return PluginImageDecrypt(
       type: type,
       keyBase64: map['keyBase64']?.toString() ?? map['key']?.toString() ?? '',
       ivBase64: map['ivBase64']?.toString() ?? map['iv']?.toString() ?? '',
-      offset: (map['offset'] as num?)?.toInt() ?? 0,
+      offset: rawOffset < 0 ? 0 : rawOffset,
+      maxBytes: rawMaxBytes < 0 ? 0 : rawMaxBytes,
     );
   }
 
@@ -1348,6 +1529,7 @@ class PluginImageDecrypt {
         if (keyBase64.isNotEmpty) 'keyBase64': keyBase64,
         if (ivBase64.isNotEmpty) 'ivBase64': ivBase64,
         if (offset != 0) 'offset': offset,
+        if (maxBytes > 0) 'maxBytes': maxBytes,
       };
 }
 

@@ -14,6 +14,7 @@ import '../../core/desktop/desktop_lan_server.dart';
 import '../../plugins/storage/plugin_lan_sync.dart';
 import '../../core/network/app_proxy.dart';
 import '../../core/network/app_updater.dart';
+import '../../core/network/jm_image_decoder.dart';
 import '../../core/platform/platform_capabilities.dart';
 import '../../core/storage/media_disk_cache.dart';
 import '../../core/storage/offline_storage_helper.dart';
@@ -455,9 +456,17 @@ class HybridController extends StateNotifier<HybridState>
   final Map<String, Future<void>> _activeOfflineTaskFutures = {};
   final Map<String, String> _offlineCancelIntent = {}; // 'pause' | 'cancel'
   OfflinePluginDownloadDelegate? _pluginDownloadDelegate;
+  final Map<String, List<String>> _pluginCoverFallbacks = {};
+  final Set<String> _pluginCoverBackfillAttempted = {};
+  final Map<String, Future<void>> _inFlightPluginCoverCaches = {};
+  int _coverTmpSeq = 0;
+  int _offlineMutationEpoch = 0;
 
   void attachPluginDownloadDelegate(OfflinePluginDownloadDelegate delegate) {
     _pluginDownloadDelegate = delegate;
+    if (state.offlineReady && state.offlineAlbums.isNotEmpty) {
+      _scheduleMissingPluginCoverBackfills(state.offlineAlbums);
+    }
   }
   Future<void> _syncLanTail = Future<void>.value();
   Future<void> _settingsTail = Future<void>.value();
@@ -680,12 +689,14 @@ class HybridController extends StateNotifier<HybridState>
     );
     unawaited(_cleanupStaleExportTempFiles());
     await refreshOfflineState(normalizeInterruptedTasks: true);
+    if (!mounted) return;
     if (isDesktopPlatform && loaded.desktopLanHostEnabled) {
       await _applyDesktopLanHost(
         enabled: true,
         port: loaded.desktopLanHostPort,
         pin: loaded.desktopLanHostPin,
       );
+      if (!mounted) return;
     }
     await probeAndSwitch();
   }
@@ -1226,6 +1237,7 @@ class HybridController extends StateNotifier<HybridState>
 
     state = state.copyWith(probing: true);
     var probe = await _probeSingleServer(configuredUrl, state.settings.panelToken);
+    if (!mounted) return probe;
     final selfUsingDefaultPort =
         isDesktopPlatform && state.desktopLanHost.running && state.desktopLanHost.port == 8800;
     if (!probe.lanReachable &&
@@ -2620,7 +2632,8 @@ class HybridController extends StateNotifier<HybridState>
     }
   }
 
-  Future<void> _writeOfflineIndex(Map<String, OfflineChapterMeta> index) async {
+  Future<void> _writeOfflineIndex(Map<String, OfflineChapterMeta> index, {bool bumpEpoch = true}) async {
+    if (bumpEpoch) _offlineMutationEpoch++;
     final file = await _offlineIndexFile();
     final map = <String, dynamic>{};
     index.forEach((k, v) => map[k] = v.toJson());
@@ -2644,7 +2657,8 @@ class HybridController extends StateNotifier<HybridState>
     }
   }
 
-  Future<void> _writeOfflineFolders(List<OfflineFolderModel> folders) async {
+  Future<void> _writeOfflineFolders(List<OfflineFolderModel> folders, {bool bumpEpoch = true}) async {
+    if (bumpEpoch) _offlineMutationEpoch++;
     final file = await _offlineFoldersFile();
     await _atomicWriteText(file, jsonEncode(folders.map((f) => f.toJson()).toList()));
   }
@@ -2667,7 +2681,8 @@ class HybridController extends StateNotifier<HybridState>
     }
   }
 
-  Future<void> _writeOfflineAlbums(Map<String, OfflineAlbumMeta> albums) async {
+  Future<void> _writeOfflineAlbums(Map<String, OfflineAlbumMeta> albums, {bool bumpEpoch = true}) async {
+    if (bumpEpoch) _offlineMutationEpoch++;
     final file = await _offlineAlbumsFile();
     final map = <String, dynamic>{};
     albums.forEach((k, v) => map[k] = v.toJson());
@@ -2690,11 +2705,12 @@ class HybridController extends StateNotifier<HybridState>
     }
   }
 
-  Future<void> _writeOfflineTasks(List<OfflineDownloadTask> tasks, {bool force = true}) async {
+  Future<void> _writeOfflineTasks(List<OfflineDownloadTask> tasks, {bool force = true, bool bumpEpoch = true}) async {
     final now = DateTime.now();
     if (!force && now.difference(_lastTaskPersistAt).inMilliseconds < 1200) {
       return;
     }
+    if (bumpEpoch) _offlineMutationEpoch++;
     _lastTaskPersistAt = now;
     final file = await _offlineTasksFile();
     await _atomicWriteText(file, jsonEncode(tasks.map((t) => t.toJson()).toList()));
@@ -2778,39 +2794,65 @@ class HybridController extends StateNotifier<HybridState>
   }
 
   Future<void> refreshOfflineState({bool normalizeInterruptedTasks = false}) async {
-    final folders = await _readOfflineFolders();
-    final albumMetas = await _readOfflineAlbums();
-    var tasks = await _readOfflineTasks();
-    if (normalizeInterruptedTasks) {
-      var changed = false;
-      tasks = tasks.map((t) {
-        if (t.status == OfflineTaskStatus.running || t.status == OfflineTaskStatus.queued) {
-          changed = true;
-          return t.copyWith(
-            status: OfflineTaskStatus.paused,
-            clearError: true,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-          );
-        }
-        return t;
-      }).toList();
-      if (changed) {
-        await _writeOfflineTasks(tasks);
+    var shouldNormalize = normalizeInterruptedTasks;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final startEpoch = _offlineMutationEpoch;
+      final startFoldersRef = state.offlineFolders;
+      final startTasksRef = state.offlineTasks;
+
+      final folders = await _readOfflineFolders();
+      final albumMetas = await _readOfflineAlbums();
+      var tasks = await _readOfflineTasks();
+      if (shouldNormalize) {
+        shouldNormalize = false;
+        tasks = await _runOfflineIo(() async {
+          final latest = await _readOfflineTasks();
+          var changed = false;
+          final normalized = latest.map((t) {
+            if (t.status == OfflineTaskStatus.running || t.status == OfflineTaskStatus.queued) {
+              changed = true;
+              return t.copyWith(
+                status: OfflineTaskStatus.paused,
+                clearError: true,
+                updatedAt: DateTime.now().millisecondsSinceEpoch,
+              );
+            }
+            return t;
+          }).toList();
+          if (changed) {
+            await _writeOfflineTasks(normalized, force: true, bumpEpoch: false);
+          }
+          return normalized;
+        });
       }
+      final chapters = await listOfflineChapters(tasks: tasks);
+      final groups = buildOfflineAlbumGroups(
+        chapters: chapters,
+        albumMetas: albumMetas,
+        tasks: tasks,
+        validFolderIds: folders.map((f) => f.folderId).toSet(),
+      );
+      final resolvedGroups = await _resolveOfflineGroupsWithCoverRecovery(groups);
+      if (!mounted) return;
+      final mutated = _offlineMutationEpoch != startEpoch ||
+          !identical(state.offlineFolders, startFoldersRef) ||
+          !identical(state.offlineTasks, startTasksRef);
+      if (mutated && attempt == 0) {
+        continue;
+      }
+      final finalFolders =
+          !identical(state.offlineFolders, startFoldersRef) ? state.offlineFolders : folders;
+      final finalTasks =
+          !identical(state.offlineTasks, startTasksRef) ? state.offlineTasks : tasks;
+      state = state.copyWith(
+        offlineFolders: finalFolders,
+        offlineTasks: finalTasks,
+        offlineAlbums: resolvedGroups,
+        offlineReady: true,
+      );
+      _scheduleMissingPluginCoverBackfills(resolvedGroups);
+      return;
     }
-    final chapters = await listOfflineChapters(tasks: tasks);
-    final groups = buildOfflineAlbumGroups(
-      chapters: chapters,
-      albumMetas: albumMetas,
-      tasks: tasks,
-      validFolderIds: folders.map((f) => f.folderId).toSet(),
-    );
-    state = state.copyWith(
-      offlineFolders: folders,
-      offlineTasks: tasks,
-      offlineAlbums: groups,
-      offlineReady: true,
-    );
   }
 
   Future<void> _rebuildGroupsFromCurrentTasks() async {
@@ -2823,7 +2865,10 @@ class HybridController extends StateNotifier<HybridState>
       tasks: state.offlineTasks,
       validFolderIds: folders.map((f) => f.folderId).toSet(),
     );
-    state = state.copyWith(offlineAlbums: groups);
+    final resolvedGroups = await _resolveOfflineGroupsWithCoverRecovery(groups);
+    if (!mounted) return;
+    state = state.copyWith(offlineAlbums: resolvedGroups);
+    _scheduleMissingPluginCoverBackfills(resolvedGroups);
   }
 
   Future<String> _ensureLocalCover(String albumId, String coverUrl, List<String> fallbacks) async {
@@ -3191,6 +3236,8 @@ class HybridController extends StateNotifier<HybridState>
           albums.remove(removed.albumId);
           await _writeOfflineAlbums(albums);
           await _deleteOfflineAlbumCoverFiles(root, removed.albumId);
+          _pluginCoverFallbacks.remove(removed.albumId);
+          _pluginCoverBackfillAttempted.remove(removed.albumId);
         }
       }
     });
@@ -3240,6 +3287,8 @@ class HybridController extends StateNotifier<HybridState>
       await _writeOfflineAlbums(albums);
 
       await _deleteOfflineAlbumCoverFiles(root, albumId);
+      _pluginCoverFallbacks.remove(albumId);
+      _pluginCoverBackfillAttempted.remove(albumId);
 
       final nextTasks = state.offlineTasks.where((t) => t.albumId != albumId).toList();
       state = state.copyWith(offlineTasks: nextTasks);
@@ -3455,33 +3504,335 @@ class HybridController extends StateNotifier<HybridState>
     return addedCount;
   }
 
+  Future<bool> _isValidNonEmptyFile(String path) async {
+    final clean = path.trim();
+    if (clean.isEmpty) return false;
+    try {
+      final f = File(clean);
+      return await f.exists() && await f.length() > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> _findExistingOfflineCoverFile(Directory root, String albumId) async {
+    for (final ext in supportedOfflineImageExtensions) {
+      final candidate = File('${root.path}${Platform.pathSeparator}covers${Platform.pathSeparator}$albumId$ext');
+      try {
+        if (await candidate.exists() && await candidate.length() > 0) {
+          return candidate.path;
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  Future<String> _materializeComicFirstPageCover(
+    Directory root,
+    String albumId,
+    String photoId,
+  ) async {
+    final firstImages = await listOfflineChapterImages(photoId);
+    if (firstImages.isEmpty) return '';
+    final sourcePath = firstImages.first.localPath ?? '';
+    if (!await _isValidNonEmptyFile(sourcePath)) return '';
+    try {
+      final sourceFile = File(sourcePath);
+      final bytes = await sourceFile.readAsBytes();
+      if (bytes.isEmpty || !JmImageDecoder.isSupportedImageBytes(bytes)) {
+        return '';
+      }
+      final ext = detectOfflineImageExtension(bytes);
+      final coversDir = Directory('${root.path}${Platform.pathSeparator}covers');
+      await coversDir.create(recursive: true);
+      final target = File('${coversDir.path}${Platform.pathSeparator}$albumId$ext');
+      final stamp = '${DateTime.now().microsecondsSinceEpoch}.${++_coverTmpSeq}';
+      final part = File('${target.path}.part.$stamp');
+      await part.writeAsBytes(bytes, flush: true);
+      try {
+        await part.rename(target.path);
+      } on FileSystemException {
+        final bak = File('${target.path}.bak.$stamp');
+        var movedOld = false;
+        try {
+          if (await target.exists()) {
+            await target.rename(bak.path);
+            movedOld = true;
+          }
+          await part.rename(target.path);
+          if (movedOld && await bak.exists()) {
+            try {
+              await bak.delete();
+            } catch (_) {}
+          }
+        } catch (_) {
+          if (movedOld && await bak.exists() && !await target.exists()) {
+            try {
+              await bak.rename(target.path);
+            } catch (_) {}
+          }
+          try {
+            if (await part.exists()) await part.delete();
+          } catch (_) {}
+          rethrow;
+        }
+      }
+      for (final otherExt in supportedOfflineImageExtensions) {
+        if (otherExt == ext) continue;
+        final stale = File('${coversDir.path}${Platform.pathSeparator}$albumId$otherExt');
+        if (await stale.exists()) {
+          try {
+            await stale.delete();
+          } catch (_) {}
+        }
+      }
+      return target.path;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<List<OfflineAlbumGroup>> _resolveOfflineGroupsWithCoverRecovery(
+    List<OfflineAlbumGroup> groups,
+  ) async {
+    if (groups.isEmpty) return groups;
+    final root = await _offlineRootDir();
+    final recovered = <String, String>{};
+    final out = <OfflineAlbumGroup>[];
+
+    for (final g in groups) {
+      if (await _isValidNonEmptyFile(g.localCoverPath)) {
+        out.add(g);
+        continue;
+      }
+      var localPath = await _findExistingOfflineCoverFile(root, g.albumId);
+      if (localPath.isEmpty &&
+          g.mediaType == OfflineMediaType.comic &&
+          g.chapters.isNotEmpty) {
+        localPath = await _materializeComicFirstPageCover(
+          root,
+          g.albumId,
+          g.chapters.first.photoId,
+        );
+      }
+      if (localPath.isNotEmpty) {
+        recovered[g.albumId] = localPath;
+        out.add(
+          OfflineAlbumGroup(
+            albumId: g.albumId,
+            title: g.title,
+            author: g.author,
+            coverUrl: g.coverUrl,
+            localCoverPath: localPath,
+            folderId: g.folderId,
+            fromJmlis: g.fromJmlis,
+            chapters: g.chapters,
+            tasks: g.tasks,
+            updatedAt: g.updatedAt,
+            mediaType: g.mediaType,
+            coverAspect: g.coverAspect,
+            pluginKey: g.pluginKey,
+            pluginWorkId: g.pluginWorkId,
+            durationText: g.durationText,
+            qualityLabel: g.qualityLabel,
+          ),
+        );
+      } else {
+        out.add(
+          g.localCoverPath.isNotEmpty
+              ? OfflineAlbumGroup(
+                  albumId: g.albumId,
+                  title: g.title,
+                  author: g.author,
+                  coverUrl: g.coverUrl,
+                  localCoverPath: '',
+                  folderId: g.folderId,
+                  fromJmlis: g.fromJmlis,
+                  chapters: g.chapters,
+                  tasks: g.tasks,
+                  updatedAt: g.updatedAt,
+                  mediaType: g.mediaType,
+                  coverAspect: g.coverAspect,
+                  pluginKey: g.pluginKey,
+                  pluginWorkId: g.pluginWorkId,
+                  durationText: g.durationText,
+                  qualityLabel: g.qualityLabel,
+                )
+              : g,
+        );
+      }
+    }
+
+    if (recovered.isNotEmpty) {
+      await _runOfflineIo(() async {
+        final latestAlbums = await _readOfflineAlbums();
+        var albumsChanged = false;
+        recovered.forEach((albumId, path) {
+          final cur = latestAlbums[albumId];
+          if (cur != null && cur.localCoverPath != path) {
+            latestAlbums[albumId] = cur.copyWith(localCoverPath: path);
+            albumsChanged = true;
+          }
+        });
+        if (albumsChanged) {
+          await _writeOfflineAlbums(latestAlbums, bumpEpoch: false);
+        }
+        final idxMap = await _readOfflineIndex();
+        var idxChanged = false;
+        idxMap.updateAll((photoId, meta) {
+          final path = recovered[meta.albumId];
+          if (path != null && meta.localCoverPath != path) {
+            idxChanged = true;
+            return meta.copyWith(localCoverPath: path);
+          }
+          return meta;
+        });
+        if (idxChanged) {
+          await _writeOfflineIndex(idxMap, bumpEpoch: false);
+        }
+      });
+    }
+
+    return out;
+  }
+
+  void _scheduleMissingPluginCoverBackfills(List<OfflineAlbumGroup> groups) {
+    final delegate = _pluginDownloadDelegate;
+    if (delegate == null) return;
+    for (final g in groups) {
+      if (g.localCoverPath.isNotEmpty) continue;
+      if (g.pluginKey.isEmpty) continue;
+      final fallbacks = _pluginCoverFallbacks[g.albumId] ?? const <String>[];
+      final hasAnyUrl = g.coverUrl.trim().isNotEmpty ||
+          fallbacks.any((u) => u.trim().isNotEmpty);
+      if (!hasAnyUrl) continue;
+      if (!_pluginCoverBackfillAttempted.add(g.albumId)) continue;
+      unawaited(
+        _cachePluginCoverAsync(
+          pluginKey: g.pluginKey,
+          coverUrl: g.coverUrl,
+          fallbackUrls: fallbacks,
+          storageAlbumId: g.albumId,
+        ),
+      );
+    }
+  }
+
+  Future<String> _ensurePluginOfflineCoverAfterTask(
+    OfflineDownloadTask task,
+    Directory chapterDir,
+  ) async {
+    final root = await _offlineRootDir();
+    final albums = await _readOfflineAlbums();
+    final currentPath = albums[task.albumId]?.localCoverPath ?? '';
+    if (await _isValidNonEmptyFile(currentPath)) {
+      return currentPath;
+    }
+
+    var localPath = await _findExistingOfflineCoverFile(root, task.albumId);
+    final fallbacks = _pluginCoverFallbacks[task.albumId] ?? const <String>[];
+    final hasAnyUrl = task.coverUrl.trim().isNotEmpty ||
+        fallbacks.any((u) => u.trim().isNotEmpty);
+    if (localPath.isEmpty && _pluginDownloadDelegate != null && hasAnyUrl) {
+      localPath = await _pluginDownloadDelegate!.cachePluginCoverToOffline(
+        pluginKey: task.pluginKey,
+        coverUrl: task.coverUrl,
+        fallbackUrls: fallbacks,
+        offlineRoot: root,
+        storageAlbumId: task.albumId,
+      );
+    }
+    if (localPath.isEmpty && task.mediaType == OfflineMediaType.comic) {
+      localPath = await _materializeComicFirstPageCover(
+        root,
+        task.albumId,
+        task.photoId,
+      );
+    }
+    if (localPath.isNotEmpty) {
+      await _runOfflineIo(() async {
+        final latestAlbums = await _readOfflineAlbums();
+        final cur = latestAlbums[task.albumId];
+        if (cur != null && cur.localCoverPath != localPath) {
+          latestAlbums[task.albumId] = cur.copyWith(localCoverPath: localPath);
+          await _writeOfflineAlbums(latestAlbums);
+        }
+      });
+    }
+    return localPath;
+  }
+
+  List<String> _normalizeCoverFallbacks(String primaryUrl, List<String> fallbackUrls) {
+    final primary = primaryUrl.trim();
+    final seen = <String>{if (primary.isNotEmpty) primary};
+    final out = <String>[];
+    for (final raw in fallbackUrls) {
+      final clean = raw.trim();
+      if (clean.isEmpty || !seen.add(clean)) continue;
+      out.add(clean);
+    }
+    return out;
+  }
+
   Future<void> _cachePluginCoverAsync({
     required String pluginKey,
     required String coverUrl,
+    List<String> fallbackUrls = const [],
     required String storageAlbumId,
   }) async {
+    final existing = _inFlightPluginCoverCaches[storageAlbumId];
+    if (existing != null) {
+      return existing;
+    }
     final delegate = _pluginDownloadDelegate;
-    if (delegate == null || coverUrl.trim().isEmpty) return;
-    final root = await _offlineRootDir();
-    final localPath = await delegate.cachePluginCoverToOffline(
-      pluginKey: pluginKey,
-      coverUrl: coverUrl,
-      offlineRoot: root,
-      storageAlbumId: storageAlbumId,
-    );
-    if (localPath.isEmpty) return;
-    final updated = await _runOfflineIo(() async {
-      final latestAlbums = await _readOfflineAlbums();
-      final cur = latestAlbums[storageAlbumId];
-      if (cur != null && cur.localCoverPath != localPath) {
-        latestAlbums[storageAlbumId] = cur.copyWith(localCoverPath: localPath);
-        await _writeOfflineAlbums(latestAlbums);
-        return true;
+    final hasAny = coverUrl.trim().isNotEmpty ||
+        fallbackUrls.any((u) => u.trim().isNotEmpty);
+    if (delegate == null || !hasAny) return;
+    final task = () async {
+      final root = await _offlineRootDir();
+      final localPath = await delegate.cachePluginCoverToOffline(
+        pluginKey: pluginKey,
+        coverUrl: coverUrl,
+        fallbackUrls: fallbackUrls,
+        offlineRoot: root,
+        storageAlbumId: storageAlbumId,
+      );
+      if (localPath.isEmpty) return;
+      final updated = await _runOfflineIo(() async {
+        final latestAlbums = await _readOfflineAlbums();
+        var changed = false;
+        final cur = latestAlbums[storageAlbumId];
+        if (cur != null && cur.localCoverPath != localPath) {
+          latestAlbums[storageAlbumId] = cur.copyWith(localCoverPath: localPath);
+          await _writeOfflineAlbums(latestAlbums);
+          changed = true;
+        }
+        final idxMap = await _readOfflineIndex();
+        var idxChanged = false;
+        idxMap.updateAll((photoId, meta) {
+          if (meta.albumId == storageAlbumId && meta.localCoverPath != localPath) {
+            idxChanged = true;
+            return meta.copyWith(localCoverPath: localPath);
+          }
+          return meta;
+        });
+        if (idxChanged) {
+          await _writeOfflineIndex(idxMap);
+          changed = true;
+        }
+        return changed;
+      });
+      if (updated && mounted) {
+        await _rebuildGroupsFromCurrentTasks();
       }
-      return false;
-    });
-    if (updated) {
-      await _rebuildGroupsFromCurrentTasks();
+    }();
+    _inFlightPluginCoverCaches[storageAlbumId] = task;
+    try {
+      await task;
+    } finally {
+      if (identical(_inFlightPluginCoverCaches[storageAlbumId], task)) {
+        _inFlightPluginCoverCaches.remove(storageAlbumId);
+      }
     }
   }
 
@@ -3491,12 +3842,18 @@ class HybridController extends StateNotifier<HybridState>
     required String title,
     required String author,
     required String coverUrl,
+    List<String> coverFallbackUrls = const [],
     double? coverAspect,
     required List<({String id, String title, int index})> chapters,
     String? folderId,
   }) async {
     if (chapters.isEmpty) return 0;
     final storageAlbumId = pluginOfflineAlbumId(pluginKey, workId);
+    final fallbacks = _normalizeCoverFallbacks(coverUrl, coverFallbackUrls);
+    if (fallbacks.isNotEmpty) {
+      _pluginCoverFallbacks[storageAlbumId] = fallbacks;
+    }
+    _pluginCoverBackfillAttempted.remove(storageAlbumId);
     final now = DateTime.now().millisecondsSinceEpoch;
     final addedCount = await _runOfflineIo(() async {
       final albums = await _readOfflineAlbums();
@@ -3560,9 +3917,11 @@ class HybridController extends StateNotifier<HybridState>
       return count;
     });
 
+    _pluginCoverBackfillAttempted.add(storageAlbumId);
     unawaited(_cachePluginCoverAsync(
       pluginKey: pluginKey,
       coverUrl: coverUrl,
+      fallbackUrls: fallbacks,
       storageAlbumId: storageAlbumId,
     ));
 
@@ -3579,11 +3938,17 @@ class HybridController extends StateNotifier<HybridState>
     required String title,
     required String author,
     required String coverUrl,
+    List<String> coverFallbackUrls = const [],
     required List<OfflineNovelChapterSpec> chapters,
     String? folderId,
   }) async {
     if (chapters.isEmpty) return 0;
     final storageAlbumId = pluginOfflineAlbumId(pluginKey, workId);
+    final fallbacks = _normalizeCoverFallbacks(coverUrl, coverFallbackUrls);
+    if (fallbacks.isNotEmpty) {
+      _pluginCoverFallbacks[storageAlbumId] = fallbacks;
+    }
+    _pluginCoverBackfillAttempted.remove(storageAlbumId);
     final novelDirId = pluginOfflineNovelDirId(pluginKey, workId);
     final now = DateTime.now().millisecondsSinceEpoch;
     final addedCount = await _runOfflineIo(() async {
@@ -3641,9 +4006,11 @@ class HybridController extends StateNotifier<HybridState>
       return 1;
     });
 
+    _pluginCoverBackfillAttempted.add(storageAlbumId);
     unawaited(_cachePluginCoverAsync(
       pluginKey: pluginKey,
       coverUrl: coverUrl,
+      fallbackUrls: fallbacks,
       storageAlbumId: storageAlbumId,
     ));
 
@@ -3660,6 +4027,7 @@ class HybridController extends StateNotifier<HybridState>
     required String title,
     required String author,
     required String coverUrl,
+    List<String> coverFallbackUrls = const [],
     double? coverAspect,
     String durationText = '',
     required String episodeId,
@@ -3669,6 +4037,11 @@ class HybridController extends StateNotifier<HybridState>
     String? folderId,
   }) async {
     final storageAlbumId = pluginOfflineAlbumId(pluginKey, workId);
+    final fallbacks = _normalizeCoverFallbacks(coverUrl, coverFallbackUrls);
+    if (fallbacks.isNotEmpty) {
+      _pluginCoverFallbacks[storageAlbumId] = fallbacks;
+    }
+    _pluginCoverBackfillAttempted.remove(storageAlbumId);
     final storageDirId = pluginOfflineChapterDirId(pluginKey, workId, episodeId);
     final now = DateTime.now().millisecondsSinceEpoch;
     final qualityLabel = preferredQuality.isNotEmpty ? '${preferredQuality}P' : 'MP4';
@@ -3743,9 +4116,11 @@ class HybridController extends StateNotifier<HybridState>
       return 1;
     });
 
+    _pluginCoverBackfillAttempted.add(storageAlbumId);
     unawaited(_cachePluginCoverAsync(
       pluginKey: pluginKey,
       coverUrl: coverUrl,
+      fallbackUrls: fallbacks,
       storageAlbumId: storageAlbumId,
     ));
 
@@ -4261,6 +4636,7 @@ class HybridController extends StateNotifier<HybridState>
           if (cancelToken.isCancelled) {
             throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
           }
+          await _ensurePluginOfflineCoverAfterTask(task, chapterDir);
           await _writeOfflineChapterIndexEntry(task, pageCount: pageCount);
           _updateTaskInState(
             task.taskId,
@@ -4296,6 +4672,7 @@ class HybridController extends StateNotifier<HybridState>
           if (cancelToken.isCancelled) {
             throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
           }
+          await _ensurePluginOfflineCoverAfterTask(task, chapterDir);
           await _writeOfflineChapterIndexEntry(
             task,
             pageCount: res.downloadedChapters,
@@ -4338,6 +4715,7 @@ class HybridController extends StateNotifier<HybridState>
           if (cancelToken.isCancelled) {
             throw DioException.requestCancelled(requestOptions: RequestOptions(path: task.photoId), reason: 'cancelled');
           }
+          await _ensurePluginOfflineCoverAfterTask(task, chapterDir);
           await _writeOfflineChapterIndexEntry(
             task,
             pageCount: 1,

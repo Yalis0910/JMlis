@@ -402,11 +402,13 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('常规列表作品'), findsOneWidget);
-        expect(find.text('原站收藏'), findsOneWidget);
+        expect(find.text('原站收藏'), findsNothing);
+        expect(find.byIcon(CupertinoIcons.bookmark), findsOneWidget);
 
-        // Tap origin favorites chip
-        await tester.tap(find.text('原站收藏'));
+        // Tap origin favorites top-bar icon
+        await tester.tap(find.byIcon(CupertinoIcons.bookmark));
         await tester.pumpAndSettle();
+        expect(find.byIcon(CupertinoIcons.bookmark_fill), findsOneWidget);
         expect(tester.takeException(), isNull);
         expect(controller.favCalls.length, 1);
         expect(controller.favCalls.last.folder, isNull);

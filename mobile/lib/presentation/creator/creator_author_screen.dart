@@ -296,11 +296,10 @@ class _CreatorAuthorScreenState extends ConsumerState<CreatorAuthorScreen> {
                                           ),
                                         ),
                                         const SizedBox(height: 7),
-                                        Text(
-                                          i18n.td(w.name),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                        FixedLineTextSlot(
+                                          text: i18n.td(w.name),
+                                          lines: 2,
+                                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                                         ),
                                       ],
                                     ),

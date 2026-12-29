@@ -15,7 +15,8 @@ const dryRun = process.argv.includes('--dry-run');
 
 const KEY_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const VALID_TYPES = new Set(['comic', 'novel', 'video']);
+const CONCRETE_TYPES = new Set(['comic', 'novel', 'video']);
+const VALID_TYPES = new Set(['comic', 'novel', 'video', 'mixed']);
 const RESERVED_KEYS = new Set([
   'jm', 'local', 'system', 'builtin', 'default',
   'con', 'prn', 'aux', 'nul',
@@ -56,6 +57,14 @@ function probePlugin(runtimeCode, scriptCode, fileLabel) {
   vm.runInContext(scriptCode, ctx, { filename: fileLabel, timeout: 2000 });
   const raw = vm.runInContext('Jmlis.__inspectManifest()', ctx, { filename: 'inspect.js', timeout: 1000 });
   return JSON.parse(raw);
+}
+
+function hasCapabilityForMediaType(mediaType, caps) {
+  const c = caps || {};
+  if (mediaType === 'comic') return Boolean(c.chapter);
+  if (mediaType === 'novel') return Boolean(c.textChapter);
+  if (mediaType === 'video') return Boolean(c.videos || c.webVideo);
+  return false;
 }
 
 function main() {
@@ -111,7 +120,21 @@ function main() {
     if (manifest.maxAppVersion && !SEMVER_RE.test(manifest.maxAppVersion)) {
       errors.push(`[${dirName}] invalid maxAppVersion "${manifest.maxAppVersion}"`);
     }
-    if (!VALID_TYPES.has(manifest.type)) errors.push(`[${dirName}] invalid type "${manifest.type}"`);
+    if (!VALID_TYPES.has(manifest.type)) {
+      errors.push(`[${dirName}] invalid type "${manifest.type}"`);
+    } else if (manifest.type === 'mixed') {
+      if (!Array.isArray(manifest.mediaTypes) || manifest.mediaTypes.length === 0) {
+        errors.push(`[${dirName}] mixed plugin must declare non-empty mediaTypes`);
+      } else {
+        for (const mt of manifest.mediaTypes) {
+          if (!CONCRETE_TYPES.has(mt)) {
+            errors.push(`[${dirName}] invalid mediaType "${mt}" in mediaTypes`);
+          } else if (!hasCapabilityForMediaType(mt, manifest.capabilities)) {
+            errors.push(`[${dirName}] mixed plugin declares "${mt}" without required capability`);
+          }
+        }
+      }
+    }
     if (!Array.isArray(manifest.domains) || manifest.domains.length === 0) {
       errors.push(`[${dirName}] must declare at least one public domain`);
     } else {
@@ -129,6 +152,7 @@ function main() {
       minAppVersion: manifest.minAppVersion,
       maxAppVersion: manifest.maxAppVersion || null,
       type: manifest.type,
+      ...(manifest.type === 'mixed' ? { mediaTypes: manifest.mediaTypes } : {}),
       category: manifest.category || 'other',
       language: manifest.language || 'multi',
       description: manifest.description || '',

@@ -28,6 +28,9 @@ class PluginHostBridge {
   static const int maxLogEntries = 200;
   static const int maxRedirects = 5;
   static const int maxImageBytes = 20 * 1024 * 1024; // 20 MiB hard cap
+  static const String _defaultBrowserUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   static const String _cookiesSlot = 'cookies_json';
   static const String _uaSlot = 'user_agent';
   static const String _credsSlot = 'account_creds';
@@ -365,6 +368,47 @@ class PluginHostBridge {
     throw lastErr ?? const PluginException(PluginErrorCode.network, '网络请求失败');
   }
 
+  static bool _hasHeaderIgnoreCase(Map<String, String> headers, String lowerName) {
+    for (final k in headers.keys) {
+      if (k.toLowerCase() == lowerName) return true;
+    }
+    return false;
+  }
+
+  static String? _findHeaderIgnoreCase(Map<String, String> headers, String lowerName) {
+    for (final e in headers.entries) {
+      if (e.key.toLowerCase() == lowerName) return e.value;
+    }
+    return null;
+  }
+
+  void _applySafeMediaHeaders(
+    Map<String, String> reqHeaders, {
+    required bool isImage,
+    required bool includeDefaultReferer,
+  }) {
+    if (!_hasHeaderIgnoreCase(reqHeaders, 'user-agent')) {
+      final defaultUa = _findHeaderIgnoreCase(defaultNetworkHeaders, 'user-agent')?.trim();
+      reqHeaders['User-Agent'] =
+          (defaultUa != null && defaultUa.isNotEmpty) ? defaultUa : _defaultBrowserUserAgent;
+    }
+    if (!_hasHeaderIgnoreCase(reqHeaders, 'accept-language')) {
+      final defaultLang = _findHeaderIgnoreCase(defaultNetworkHeaders, 'accept-language')?.trim();
+      if (defaultLang != null && defaultLang.isNotEmpty) {
+        reqHeaders['Accept-Language'] = defaultLang;
+      }
+    }
+    if (includeDefaultReferer && !_hasHeaderIgnoreCase(reqHeaders, 'referer')) {
+      final defaultRef = _findHeaderIgnoreCase(defaultNetworkHeaders, 'referer')?.trim();
+      if (defaultRef != null && defaultRef.isNotEmpty) {
+        reqHeaders['Referer'] = defaultRef;
+      }
+    }
+    if (isImage && !_hasHeaderIgnoreCase(reqHeaders, 'accept')) {
+      reqHeaders['Accept'] = 'image/webp,image/png,image/jpeg,image/*;q=0.8';
+    }
+  }
+
   Future<Uint8List> fetchBinaryBytes({
     required String url,
     Map<String, String> headers = const {},
@@ -377,10 +421,47 @@ class PluginHostBridge {
     if (uri == null) {
       throw const PluginException(PluginErrorCode.config, '无效的图片地址');
     }
-    var currentUri = uri;
-    var currentHeaders = Map<String, String>.from(headers);
     final token = cancelToken ?? CancelToken();
     _registerToken(invocationId, token);
+    try {
+      const maxAttempts = 2;
+      for (var attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          return await _fetchBinaryBytesOnce(
+            initialUri: uri,
+            headers: headers,
+            timeoutMs: timeoutMs,
+            maxBytes: maxBytes,
+            token: token,
+          );
+        } on PluginException catch (e) {
+          final isCancelled = token.isCancelled ||
+              (e.extra is Map && (e.extra as Map)['cancelled'] == true) ||
+              (invocationId.isNotEmpty && _cancelledInvocations.contains(invocationId));
+          final retryable = !isCancelled &&
+              (e.code == PluginErrorCode.network || e.code == PluginErrorCode.timeout);
+          if (retryable && attempt + 1 < maxAttempts) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            continue;
+          }
+          rethrow;
+        }
+      }
+      throw const PluginException(PluginErrorCode.network, '图片下载失败');
+    } finally {
+      _unregisterToken(invocationId, token);
+    }
+  }
+
+  Future<Uint8List> _fetchBinaryBytesOnce({
+    required Uri initialUri,
+    required Map<String, String> headers,
+    required int timeoutMs,
+    required int maxBytes,
+    required CancelToken token,
+  }) async {
+    var currentUri = initialUri;
+    var currentHeaders = Map<String, String>.from(headers);
     try {
       for (var hop = 0; hop <= maxRedirects; hop++) {
         await _validateHopUrl(currentUri, allowUnlistedDomains: true);
@@ -388,6 +469,11 @@ class PluginHostBridge {
           currentUri,
           currentHeaders,
           includeDefaultNetworkHeaders: false,
+        );
+        _applySafeMediaHeaders(
+          reqHeaders,
+          isImage: true,
+          includeDefaultReferer: hop == 0,
         );
         final resp = await _dio.request<ResponseBody>(
           currentUri.toString(),
@@ -464,8 +550,6 @@ class PluginHostBridge {
         throw const PluginException(PluginErrorCode.timeout, '图片下载超时');
       }
       throw PluginException(PluginErrorCode.network, '图片下载失败: ${e.message ?? e.type.name}');
-    } finally {
-      _unregisterToken(invocationId, token);
     }
   }
 
@@ -1123,12 +1207,14 @@ class PluginHostBridge {
   Future<String> _buildCookieHeaderForHost(String host) async {
     final jar = await _ensureCookiesLoaded();
     final h = host.toLowerCase();
+    final matchedDomains = jar.keys
+        .where((domain) => h == domain || h.endsWith('.$domain'))
+        .toList(growable: false)
+      ..sort((a, b) => a.length.compareTo(b.length));
     final merged = <String, String>{};
-    jar.forEach((domain, entries) {
-      if (h == domain || h.endsWith('.$domain')) {
-        merged.addAll(entries);
-      }
-    });
+    for (final domain in matchedDomains) {
+      merged.addAll(jar[domain]!);
+    }
     if (merged.isEmpty) return '';
     return merged.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
@@ -1240,10 +1326,8 @@ class PluginHostBridge {
     if (allowedDomains.isNotEmpty && !PluginUrlGuard.matchesDomain(targetDomain, allowedDomains)) {
       throw PluginException(PluginErrorCode.config, 'Cookie 域名不在白名单内: $targetDomain');
     }
-    final jar = await _ensureCookiesLoaded();
+    final parsed = <String, String>{};
     final cleaned = rawCookieHeader.trim().replaceFirst(RegExp(r'^cookie:\s*', caseSensitive: false), '');
-    var imported = 0;
-    final bucket = (jar[targetDomain] ??= {});
     for (final part in cleaned.split(';')) {
       final seg = part.trim();
       final eq = seg.indexOf('=');
@@ -1251,11 +1335,55 @@ class PluginHostBridge {
       final name = seg.substring(0, eq).trim();
       final value = seg.substring(eq + 1).trim();
       if (name.isEmpty || value.isEmpty) continue;
-      bucket[name] = value;
-      imported++;
+      parsed[name] = value;
     }
-    if (bucket.isEmpty) jar.remove(targetDomain);
-    if (imported > 0) await _persistCookies();
+    if (parsed.isEmpty) return 0;
+    return importCookiesByDomain({targetDomain: parsed});
+  }
+
+  /// Merges cookies synced from the WebView cookie store keyed by their real
+  /// host bucket (including host-only buckets such as `www.<domain>`).
+  ///
+  /// When [replaceDomains] is provided, those buckets are cleared before
+  /// applying [cookiesByDomain] so stale or logged-out cookies are removed.
+  Future<int> importCookiesByDomain(
+    Map<String, Map<String, String>> cookiesByDomain, {
+    Iterable<String> replaceDomains = const [],
+  }) async {
+    if (cookiesByDomain.isEmpty && replaceDomains.isEmpty) return 0;
+    final jar = await _ensureCookiesLoaded();
+    var changed = false;
+    for (final rawDomain in replaceDomains) {
+      final bucketDomain = rawDomain.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+      if (bucketDomain.isEmpty) continue;
+      if (allowedDomains.isNotEmpty &&
+          !PluginUrlGuard.matchesDomain(bucketDomain, allowedDomains)) {
+        continue;
+      }
+      if (jar.remove(bucketDomain) != null) {
+        changed = true;
+      }
+    }
+    var imported = 0;
+    cookiesByDomain.forEach((rawDomain, entries) {
+      final bucketDomain = rawDomain.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+      if (bucketDomain.isEmpty) return;
+      if (allowedDomains.isNotEmpty &&
+          !PluginUrlGuard.matchesDomain(bucketDomain, allowedDomains)) {
+        return;
+      }
+      final bucket = (jar[bucketDomain] ??= {});
+      entries.forEach((name, value) {
+        final cleanName = name.trim();
+        final cleanValue = value.trim();
+        if (cleanName.isEmpty || cleanValue.isEmpty) return;
+        bucket[cleanName] = cleanValue;
+        imported++;
+        changed = true;
+      });
+      if (bucket.isEmpty) jar.remove(bucketDomain);
+    });
+    if (changed) await _persistCookies();
     return imported;
   }
 

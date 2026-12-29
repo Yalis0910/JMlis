@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/Yalis0910/JMlis/releases"><img src="https://img.shields.io/github/v/release/Yalis0910/JMlis?style=flat-square&color=25414A&label=Release" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Version-3.1.0-25414A?style=flat-square" alt="Version 3.1.0" />
+  <img src="https://img.shields.io/badge/Version-3.1.1-25414A?style=flat-square" alt="Version 3.1.1" />
   <a href="https://github.com/Yalis0910/JMlis-Plugin"><img src="https://img.shields.io/badge/Plugins-JMlis--Plugin-25414A?style=flat-square" alt="Official Plugin Repository: JMlis-Plugin" /></a>
   <img src="https://img.shields.io/badge/Desktop-Flutter%20Windows-0f172a?style=flat-square" alt="Desktop: Flutter Windows" />
   <img src="https://img.shields.io/badge/Mobile-Flutter%20Android-1e293b?style=flat-square" alt="Mobile: Flutter Android" />

@@ -412,7 +412,11 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
           final seq = ++_fetchSeq;
           unawaited(
             File(localFilePath).exists().then((exists) {
-              _rememberLocalExists(localFilePath, exists);
+              if (exists) {
+                _rememberLocalExists(localFilePath, true);
+              } else {
+                _localExistsCache.remove(localFilePath);
+              }
               if (!mounted || seq != _fetchSeq) return;
               if (exists) {
                 setState(() => _hasVerifiedLocalFile = true);
@@ -615,7 +619,7 @@ class _ModernCoverImageState extends ConsumerState<ModernCoverImage> {
                   );
                 },
                 errorBuilder: (ctx, _, __) {
-                  _rememberLocalExists(localFilePath, false);
+                  _localExistsCache.remove(localFilePath);
                   if (!_localFileFailed && urls.isNotEmpty) {
                     final seq = _fetchSeq;
                     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -782,6 +786,52 @@ ComicGridMetrics resolveComicGridMetrics(int crossCount) {
     crossAxisSpacing: 12,
     childAspectRatio: 0.60,
   );
+}
+
+/// Reserves a deterministic vertical slot for [lines] of text so sibling cards
+/// with 1-line vs 2-line titles (or optional meta rows) keep identical cover heights.
+class FixedLineTextSlot extends StatelessWidget {
+  final String text;
+  final int lines;
+  final TextStyle style;
+  final AlignmentGeometry alignment;
+
+  const FixedLineTextSlot({
+    super.key,
+    required this.text,
+    required this.lines,
+    required this.style,
+    this.alignment = Alignment.topLeft,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fontSize = style.fontSize ?? 13.0;
+    final lineHeight = style.height ?? 1.25;
+    final scaledFontSize = MediaQuery.textScalerOf(context).scale(fontSize);
+    final slotHeight = (scaledFontSize * lineHeight * lines).ceilToDouble();
+    return SizedBox(
+      width: double.infinity,
+      height: slotHeight,
+      child: text.isEmpty
+          ? null
+          : Align(
+              alignment: alignment,
+              child: Text(
+                text,
+                maxLines: lines,
+                overflow: TextOverflow.ellipsis,
+                style: style.copyWith(height: lineHeight),
+                strutStyle: StrutStyle(
+                  fontSize: fontSize,
+                  height: lineHeight,
+                  leading: 0,
+                  forceStrutHeight: true,
+                ),
+              ),
+            ),
+    );
+  }
 }
 
 /// Solid Reading Card with Clear Glass cover chips & smooth desktop hover interaction.
@@ -1045,10 +1095,9 @@ class _ModernComicCardState extends ConsumerState<ModernComicCard> {
               SizedBox(height: isUltraCompact ? 4 : (isCompact ? 6 : 8)),
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: textPadH),
-                child: Text(
-                  album.title.isEmpty ? 'JM${album.albumId}' : i18n.td(album.title),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                child: FixedLineTextSlot(
+                  text: album.title.isEmpty ? 'JM${album.albumId}' : i18n.td(album.title),
+                  lines: 2,
                   style: TextStyle(
                     fontSize: titleSize,
                     fontWeight: FontWeight.w600,
@@ -1060,15 +1109,18 @@ class _ModernComicCardState extends ConsumerState<ModernComicCard> {
               SizedBox(height: isCompact ? 2 : 3),
               Padding(
                 padding: EdgeInsets.fromLTRB(textPadH, 0, textPadH, isCompact ? 1 : 2),
-                child: Text(
-                  album.author.isNotEmpty
+                child: FixedLineTextSlot(
+                  text: album.author.isNotEmpty
                       ? i18n.td(album.author)
                       : (album.tags.isNotEmpty
                           ? album.tags.take(2).map((t) => '#${i18n.td(t)}').join(' ')
                           : (categoryLabel.isNotEmpty ? categoryLabel : i18n.s.featuredComic)),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: authorSize, color: LiquidTokens.muted(context)),
+                  lines: 1,
+                  style: TextStyle(
+                    fontSize: authorSize,
+                    height: 1.22,
+                    color: LiquidTokens.muted(context),
+                  ),
                 ),
               ),
             ],
@@ -1874,7 +1926,7 @@ class _AccountLoginSheetState extends ConsumerState<_AccountLoginSheet> {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Image.asset('assets/icon/app_icon.png', width: 38, height: 38),
+                  child: Image.asset('assets/icon/app_icon_ui.png', width: 38, height: 38),
                 ),
                 const SizedBox(width: 12),
                 Expanded(

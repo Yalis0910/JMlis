@@ -141,7 +141,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
                 ClipRRect(
                   borderRadius: BorderRadius.circular(20),
                   child: Image.asset(
-                    'assets/icon/app_icon.png',
+                    'assets/icon/app_icon_ui.png',
                     width: 68,
                     height: 68,
                   ),
@@ -183,7 +183,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
                   ClipRRect(
                     borderRadius: BorderRadius.circular(20),
                     child: Image.asset(
-                      'assets/icon/app_icon.png',
+                      'assets/icon/app_icon_ui.png',
                       width: 68,
                       height: 68,
                     ),

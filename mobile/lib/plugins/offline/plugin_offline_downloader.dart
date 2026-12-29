@@ -107,12 +107,20 @@ class PluginOfflineDownloader implements OfflinePluginDownloadDelegate {
           if (meta.url.isEmpty) {
             throw PluginException(PluginErrorCode.parse, '第 $pageIndex 页图片地址为空');
           }
+          final normalizedUrl = PluginImageService.normalizeImageUrl(
+            meta.url,
+            fallbackOrigin: plugin.manifest.homepage,
+            upgradeHttpToHttps: false,
+          );
+          if (normalizedUrl.isEmpty) {
+            throw PluginException(PluginErrorCode.parse, '第 $pageIndex 页图片地址无效');
+          }
           final mergedHeaders = <String, String>{
             ...plugin.manifest.imageHeaders,
             ...meta.headers,
           };
           final raw = await bridge.fetchBinaryBytes(
-            url: meta.url,
+            url: normalizedUrl,
             headers: mergedHeaders,
             maxBytes: PluginImageService.maxImageBytes,
             cancelToken: cancelToken,
@@ -412,31 +420,72 @@ class PluginOfflineDownloader implements OfflinePluginDownloadDelegate {
     );
   }
 
+  static int _coverTmpSeq = 0;
+
   @override
   Future<String> cachePluginCoverToOffline({
     required String pluginKey,
     required String coverUrl,
+    List<String> fallbackUrls = const [],
     required Directory offlineRoot,
     required String storageAlbumId,
   }) async {
-    if (coverUrl.trim().isEmpty) return '';
+    final hasAny = coverUrl.trim().isNotEmpty ||
+        fallbackUrls.any((u) => u.trim().isNotEmpty);
+    if (!hasAny) return '';
     try {
       final cached = await _pluginController.fetchCoverFile(
         pluginKey: pluginKey,
         coverUrl: coverUrl,
+        fallbackUrls: fallbackUrls,
       );
       if (cached == null || !await cached.exists()) return '';
       final bytes = await cached.readAsBytes();
-      if (bytes.isEmpty) return '';
+      if (bytes.isEmpty || !JmImageDecoder.isSupportedImageBytes(bytes)) return '';
       final ext = detectOfflineImageExtension(bytes);
-      final target = File(
-        '${offlineRoot.path}${Platform.pathSeparator}covers${Platform.pathSeparator}$storageAlbumId$ext',
-      );
-      await target.parent.create(recursive: true);
-      final part = File('${target.path}.part');
+      final coversDir = Directory('${offlineRoot.path}${Platform.pathSeparator}covers');
+      await coversDir.create(recursive: true);
+      final target = File('${coversDir.path}${Platform.pathSeparator}$storageAlbumId$ext');
+      final stamp = '${DateTime.now().microsecondsSinceEpoch}.${++_coverTmpSeq}';
+      final part = File('${target.path}.part.$stamp');
       await part.writeAsBytes(bytes, flush: true);
-      if (await target.exists()) await target.delete();
-      await part.rename(target.path);
+      try {
+        await part.rename(target.path);
+      } on FileSystemException {
+        final bak = File('${target.path}.bak.$stamp');
+        var movedOld = false;
+        try {
+          if (await target.exists()) {
+            await target.rename(bak.path);
+            movedOld = true;
+          }
+          await part.rename(target.path);
+          if (movedOld && await bak.exists()) {
+            try {
+              await bak.delete();
+            } catch (_) {}
+          }
+        } catch (_) {
+          if (movedOld && await bak.exists() && !await target.exists()) {
+            try {
+              await bak.rename(target.path);
+            } catch (_) {}
+          }
+          try {
+            if (await part.exists()) await part.delete();
+          } catch (_) {}
+          rethrow;
+        }
+      }
+      for (final otherExt in supportedOfflineImageExtensions) {
+        if (otherExt == ext) continue;
+        final stale = File('${coversDir.path}${Platform.pathSeparator}$storageAlbumId$otherExt');
+        if (await stale.exists()) {
+          try {
+            await stale.delete();
+          } catch (_) {}
+        }
+      }
       return target.path;
     } catch (_) {
       return '';

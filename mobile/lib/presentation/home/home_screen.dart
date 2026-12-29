@@ -337,7 +337,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               children: [
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(999),
-                                  child: Image.asset('assets/icon/app_icon.png', width: 32, height: 32),
+                                  child: Image.asset('assets/icon/app_icon_ui.png', width: 32, height: 32),
                                 ),
                                 const SizedBox(width: 10),
                                 const Expanded(

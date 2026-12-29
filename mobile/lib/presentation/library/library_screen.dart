@@ -1220,6 +1220,48 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
+  static const String _defaultPluginCoverUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  ({String localPath, Map<String, String> headers}) _resolveOfflineCoverDisplay(
+    OfflineAlbumGroup g,
+    PluginController pluginCtrl,
+  ) {
+    String localPath = g.localCoverPath;
+    if (g.pluginKey.isEmpty) {
+      return (localPath: localPath, headers: const {});
+    }
+    if (localPath.isEmpty) {
+      final cached = pluginCtrl.peekCachedCoverSync(
+        pluginKey: g.pluginKey,
+        coverUrl: g.coverUrl,
+      );
+      if (cached != null) {
+        localPath = cached.path;
+      }
+    }
+    final manifest = pluginCtrl.pluginByKey(g.pluginKey)?.manifest;
+    if (manifest == null) {
+      return (
+        localPath: localPath,
+        headers: const {'User-Agent': _defaultPluginCoverUserAgent},
+      );
+    }
+    final headers = <String, String>{...manifest.imageHeaders};
+    String? ua;
+    manifest.networkHeaders.forEach((k, v) {
+      if (k.toLowerCase() == 'user-agent' && v.trim().isNotEmpty) {
+        ua = v.trim();
+      }
+    });
+    final hasUa = headers.keys.any((k) => k.toLowerCase() == 'user-agent');
+    if (!hasUa) {
+      headers['User-Agent'] = ua ?? _defaultPluginCoverUserAgent;
+    }
+    return (localPath: localPath, headers: headers);
+  }
+
   String _offlineBadgeText(AppI18n i18n, OfflineAlbumGroup g) {
     if (g.hasActiveDownload) {
       final relevant = g.tasks.where((t) => t.status.isIncomplete);
@@ -1827,6 +1869,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final favContentType = ref.watch(hybridControllerProvider.select((s) => s.favContentType));
     final folders = _folders.isNotEmpty ? _folders : (_favResult?.folders ?? const <FavoriteFolder>[]);
     final albums = _favResult?.albums ?? const <ComicSummary>[];
+    final hasAnyNovelFavAuthor = _novelFavs.any((n) => n.author.isNotEmpty);
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final favGridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
     final ctrl = ref.read(hybridControllerProvider.notifier);
@@ -2205,19 +2248,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 ),
                               ),
                               const SizedBox(height: 7),
-                              Text(
-                                i18n.td(n.name),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              FixedLineTextSlot(
+                                text: i18n.td(n.name),
+                                lines: 2,
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                               ),
-                              if (n.author.isNotEmpty) ...[
+                              if (hasAnyNovelFavAuthor) ...[
                                 const SizedBox(height: 2),
-                                Text(
-                                  i18n.td(n.author),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                FixedLineTextSlot(
+                                  text: n.author.isNotEmpty ? i18n.td(n.author) : '',
+                                  lines: 1,
+                                  style: TextStyle(fontSize: 11, height: 1.22, color: LiquidTokens.muted(ctx)),
                                 ),
                               ],
                             ],
@@ -3715,9 +3756,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           final isJmOnlineNovel =
               g.pluginKey.isEmpty && g.mediaType == OfflineMediaType.novel && g.pluginWorkId.isNotEmpty;
           final hasOnlineDetail = isJmOnlineComic || isJmOnlineNovel || pluginAvailable;
+          final sheetPluginCtrl = sheetRef.read(pluginControllerProvider.notifier);
+          final sheetCoverInfo = _resolveOfflineCoverDisplay(g, sheetPluginCtrl);
+          final sheetIsVideo = g.mediaType == OfflineMediaType.video;
           final readerCoverUrl = g.coverUrl.isNotEmpty
               ? g.coverUrl
-              : (g.localCoverPath.isNotEmpty ? 'file://${g.localCoverPath}' : '');
+              : (sheetCoverInfo.localPath.isNotEmpty ? 'file://${sheetCoverInfo.localPath}' : '');
 
           final episodes = g.chapters
               .asMap()
@@ -3792,9 +3836,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         children: [
                           ModernCoverImage(
                             coverUrl: g.coverUrl,
-                            localPath: g.localCoverPath,
-                            width: 64,
-                            height: 86,
+                            localPath: sheetCoverInfo.localPath,
+                            headers: sheetCoverInfo.headers,
+                            width: sheetIsVideo ? 104 : 64,
+                            height: sheetIsVideo ? 64 : 86,
                             borderRadius: 12,
                           ),
                           const SizedBox(width: 12),
@@ -4329,21 +4374,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 ),
                               ),
                               const SizedBox(height: 7),
-                              Text(
-                                i18n.td(it.title),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              FixedLineTextSlot(
+                                text: i18n.td(it.title),
+                                lines: 2,
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                               ),
-                              if (it.author.isNotEmpty) ...[
-                                const SizedBox(height: 2),
-                                Text(
-                                  i18n.td(it.author),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
-                                ),
-                              ],
+                              const SizedBox(height: 2),
+                              FixedLineTextSlot(
+                                text: it.author.isNotEmpty ? i18n.td(it.author) : '',
+                                lines: 1,
+                                style: TextStyle(fontSize: 11, height: 1.22, color: LiquidTokens.muted(ctx)),
+                              ),
                             ],
                           ),
                         ),
@@ -4426,6 +4467,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     final i18n = ref.watch(appI18nProvider);
     final ctrl = ref.read(hybridControllerProvider.notifier);
+    ref.watch(pluginControllerProvider.select((s) => s.plugins.length));
+    final pluginCtrl = ref.read(pluginControllerProvider.notifier);
+    if (offlineAlbums.any((g) => g.pluginKey.isNotEmpty) &&
+        !ref.read(pluginControllerProvider).initialized) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(pluginCtrl.ensureInitialized());
+      });
+    }
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final offlineGridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
     final incompleteTasks = offlineTasks.where((t) => t.status.isIncomplete).toList();
@@ -4677,10 +4726,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             delegate: SliverChildBuilderDelegate(
               (ctx, idx) {
                 final g = visibleAlbums[idx];
+                final coverInfo = _resolveOfflineCoverDisplay(g, pluginCtrl);
                 final card = GestureDetector(
                   onLongPress: () => _pickMoveOfflineFolder(g.albumId, g.folderId),
                   child: ModernComicCard(
-                    localCoverPath: g.localCoverPath,
+                    localCoverPath: coverInfo.localPath,
                     badge: _offlineBadgeText(i18n, g),
                     album: ComicSummary(
                       albumId: g.albumId,
@@ -4693,6 +4743,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   ? '离线小说 · ${g.totalPages}章'
                                   : i18n.fmt(i18n.s.totalChaptersTpl, {'count': g.chapters.length}))),
                       coverUrl: g.coverUrl,
+                      coverHeaders: coverInfo.headers,
                     ),
                     onTap: () => _openOfflineAlbumSheet(g),
                   ),

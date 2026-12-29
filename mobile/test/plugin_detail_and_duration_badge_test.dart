@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -17,9 +19,9 @@ import 'package:jmlis/presentation/theme/liquid_glass_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _StubHybridController extends HybridController {
-  _StubHybridController({List<String> blockedTags = const []}) {
+  _StubHybridController({List<String> blockedTags = const [], int gridColumns = 0}) {
     state = HybridState(
-      settings: HybridSettings(blockedTags: blockedTags),
+      settings: HybridSettings(blockedTags: blockedTags, gridColumns: gridColumns),
       activeMode: ActiveMode.directJm,
     );
   }
@@ -70,6 +72,7 @@ class _StubVideoPluginController extends PluginController {
   final List<_RecordedInteractionCall> interactionCalls = [];
   final List<int> relatedPages = [];
   final List<String> suggestionQueries = [];
+  final List<({String url, List<String> fallbacks})> coverRequests = [];
   final Future<PluginWorkPage> Function(String feedKey, int page)? onFetchFeed;
   final Future<PluginWorkPage> Function(_RecordedSearchCall call)? onSearch;
   final Future<PluginWorkDetail> Function(String workId)? onFetchDetail;
@@ -150,6 +153,7 @@ class _StubVideoPluginController extends PluginController {
     int page = 1,
     String? cursor,
     Map<String, dynamic> filters = const {},
+    String? mediaType,
     CancelToken? cancelToken,
   }) {
     final call = _RecordedSearchCall(
@@ -216,6 +220,16 @@ class _StubVideoPluginController extends PluginController {
     suggestionQueries.add(keyword);
     if (onSearchSuggestions != null) return onSearchSuggestions!(keyword);
     return Future.value(const []);
+  }
+
+  @override
+  Future<File?> fetchCoverFile({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+  }) async {
+    coverRequests.add((url: coverUrl, fallbacks: List<String>.from(fallbackUrls)));
+    return null;
   }
 
   @override
@@ -757,8 +771,9 @@ void main() {
       expect(find.textContaining('1763次'), findsOneWidget);
       expect(find.textContaining('92%'), findsOneWidget);
       final grid = tester.widget<SliverGrid>(find.byType(SliverGrid));
-      final delegate = grid.gridDelegate as SliverGridDelegateWithMaxCrossAxisExtent;
-      expect(delegate.childAspectRatio, closeTo(1.08, 0.01));
+      final delegate = grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      expect(delegate.crossAxisCount, 3);
+      expect(delegate.childAspectRatio, closeTo(0.98, 0.01));
 
       await tester.enterText(find.byType(CupertinoSearchTextField), '原神');
       await tester.pump(const Duration(milliseconds: 350));
@@ -1043,6 +1058,271 @@ void main() {
       );
       expect(landCardSize.width, 168);
       expect(portCardSize.width, 108);
+    });
+  });
+
+  group('Plugin grid columns & compact detail layout regressions', () {
+    test('resolvePluginGridMetrics respects portrait and landscape overrides', () {
+      expect(
+        resolvePluginGridMetrics(
+          viewportWidth: 360,
+          contentWidth: 328,
+          gridColumns: 0,
+          desktop: false,
+          landscape: false,
+        ).crossAxisCount,
+        2,
+      );
+      for (final cols in [2, 3, 4, 5, 6]) {
+        expect(
+          resolvePluginGridMetrics(
+            viewportWidth: 360,
+            contentWidth: 328,
+            gridColumns: cols,
+            desktop: false,
+            landscape: false,
+          ).crossAxisCount,
+          cols,
+        );
+        expect(
+          resolvePluginGridMetrics(
+            viewportWidth: 360,
+            contentWidth: 328,
+            gridColumns: cols,
+            desktop: false,
+            landscape: true,
+          ).crossAxisCount,
+          cols,
+        );
+      }
+      expect(
+        resolvePluginGridMetrics(
+          viewportWidth: 1280,
+          contentWidth: 1160,
+          gridColumns: 0,
+          desktop: true,
+          landscape: true,
+        ).crossAxisCount,
+        4,
+      );
+    });
+
+    testWidgets('PluginBrowseScreen applies gridColumns 2/3/4 on 360px screen without overflow',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final items = List.generate(
+        8,
+        (i) => PluginWorkItem(
+          id: 'item_$i',
+          title: '超长插件作品标题用于验证窄屏多列排版不会产生溢出 $i',
+          cover: '',
+          pages: 20 + i,
+          category: '同人志',
+        ),
+      );
+      final plugin = InstalledPluginRecord(
+        key: 'comic_grid',
+        version: '1.0.0',
+        originRepoUrl: 'https://example.com/index.json',
+        enabled: true,
+        sha256: 'abc',
+        installedAtMs: 0,
+        updatedAtMs: 0,
+        manifest: const PluginManifest(
+          apiVersion: 1,
+          key: 'comic_grid',
+          name: '网格测试源',
+          version: '1.0.0',
+          minAppVersion: '3.0.0',
+          type: PluginMediaType.comic,
+          browseLayout: 'grid',
+          defaultFeed: 'latest',
+          feeds: [PluginFeedDef(key: 'latest', label: '最新')],
+          capabilities: PluginCapabilities(feed: true, detail: true),
+        ),
+      );
+
+      for (final cols in [2, 3, 4]) {
+        SharedPreferences.setMockInitialValues({'hybrid_grid_columns': cols});
+        final controller = _StubVideoPluginController(
+          plugin: plugin,
+          onFetchFeed: (_, page) async => PluginWorkPage(
+            items: items,
+            page: page,
+            hasNext: false,
+          ),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey('browse_cols_$cols'),
+            overrides: [
+              hybridControllerProvider
+                  .overrideWith((_) => _StubHybridController(gridColumns: cols)),
+              pluginControllerProvider.overrideWith((_) => controller),
+            ],
+            child: CupertinoApp(
+              localizationsDelegates: const [
+                GlobalCupertinoLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                DefaultCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: const [
+                Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans', countryCode: 'CN'),
+                Locale('en', 'US'),
+              ],
+              theme: CupertinoThemeData(
+                textTheme: LiquidTokens.buildTextTheme(dark: false),
+              ),
+              home: const PluginBrowseScreen(pluginKey: 'comic_grid'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Overflow at $cols columns');
+        final grid = tester.widget<SliverGrid>(find.byType(SliverGrid).first);
+        final delegate = grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+        expect(delegate.crossAxisCount, cols);
+      }
+    });
+
+    testWidgets('PluginDetailScreen renders aligned full-width CTA and secondary grid on compact viewports, and passes preview cover fallback',
+        (tester) async {
+      for (final sz in [const Size(360, 800), const Size(520, 700)]) {
+        tester.view.physicalSize = sz;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final controller = _StubVideoPluginController(
+          plugin: _makeVideoPlugin(
+            comments: false,
+            interaction: true,
+            favoriteFolders: true,
+          ),
+          onFetchDetail: (id) async => PluginWorkDetail(
+            id: id,
+            title: '移动端按钮布局与封面回退验证标题非常长',
+            cover: 'https://cdn.example.com/detail-cover.jpg',
+            chapters: const [PluginChapter(id: 'c1', title: '第 1 话')],
+            isFavorited: false,
+            isSubscribed: false,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey('detail_${sz.width}'),
+            overrides: [
+              hybridControllerProvider.overrideWith((_) => _StubHybridController()),
+              pluginControllerProvider.overrideWith((_) => controller),
+            ],
+            child: CupertinoApp(
+              localizationsDelegates: const [
+                GlobalCupertinoLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                DefaultCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: const [
+                Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans', countryCode: 'CN'),
+                Locale('en', 'US'),
+              ],
+              theme: CupertinoThemeData(
+                textTheme: LiquidTokens.buildTextTheme(dark: false),
+              ),
+              home: const PluginDetailScreen(
+                pluginKey: 'hanime_test',
+                workId: 'w_compact',
+                preview: PluginWorkItem(
+                  id: 'w_compact',
+                  title: '预览标题',
+                  cover: 'https://cdn.example.com/preview-cover.jpg',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull, reason: 'Overflow in compact detail at $sz');
+        expect(find.text('播放'), findsOneWidget);
+        expect(find.text('本地收藏'), findsOneWidget);
+        expect(find.text('下载'), findsOneWidget);
+        expect(find.text('原站收藏'), findsOneWidget);
+        expect(find.text('管理收藏夹'), findsOneWidget);
+        expect(find.text('订阅作者'), findsOneWidget);
+        expect(
+          controller.coverRequests.any(
+            (r) =>
+                r.url == 'https://cdn.example.com/detail-cover.jpg' &&
+                r.fallbacks.contains('https://cdn.example.com/preview-cover.jpg'),
+          ),
+          isTrue,
+        );
+      }
+    });
+
+    testWidgets('PluginBrowseScreen keeps sibling cover heights identical in portrait and landscape grids', (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      for (final isLandscape in [false, true]) {
+        final controller = _StubVideoPluginController(
+          plugin: _makeVideoPlugin(comments: false),
+          onFetchFeed: (_, __) async => PluginWorkPage(
+            items: [
+              PluginWorkItem(
+                id: 'a',
+                title: '短标题',
+                cover: 'https://cdn.example.com/a.jpg',
+                coverAspect: isLandscape ? 16 / 9 : 268 / 394,
+              ),
+              PluginWorkItem(
+                id: 'b',
+                title: '这是一个非常非常长一定会换行显示为两行甚至截断的作品标题示例文本',
+                cover: 'https://cdn.example.com/b.jpg',
+                coverAspect: isLandscape ? 16 / 9 : 268 / 394,
+                authors: isLandscape ? const ['作者B'] : const [],
+              ),
+            ],
+            page: 1,
+            hasNext: false,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey('cover_height_$isLandscape'),
+            overrides: [
+              hybridControllerProvider.overrideWith((_) => _StubHybridController()),
+              pluginControllerProvider.overrideWith((_) => controller),
+            ],
+            child: CupertinoApp(
+              localizationsDelegates: const [
+                GlobalCupertinoLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                DefaultCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: const [
+                Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans', countryCode: 'CN'),
+                Locale('en', 'US'),
+              ],
+              theme: CupertinoThemeData(
+                textTheme: LiquidTokens.buildTextTheme(dark: false),
+              ),
+              home: const PluginBrowseScreen(pluginKey: 'hanime_test'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull, reason: 'Overflow in landscape=$isLandscape');
+        final h0 = tester.getSize(find.byType(PluginCoverImage).at(0)).height;
+        final h1 = tester.getSize(find.byType(PluginCoverImage).at(1)).height;
+        expect(h0, closeTo(h1, 0.01), reason: 'Cover heights differ for landscape=$isLandscape');
+      }
     });
   });
 }

@@ -11,6 +11,7 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/app_proxy.dart';
+import '../../core/network/app_updater.dart';
 import '../models/plugin_models.dart';
 import '../runtime/plugin_runtime_pool.dart';
 import '../security/plugin_url_guard.dart';
@@ -21,10 +22,7 @@ import '../security/plugin_url_guard.dart';
 /// export/import.
 class PluginRepositoryManager {
   static const int supportedApiVersion = 1;
-  static const String currentAppVersion = String.fromEnvironment(
-    'APP_VERSION',
-    defaultValue: '3.0.0',
-  );
+  static const String currentAppVersion = kAppVersion;
 
   static const _kReposPref = 'jmlis_plugin_repos_v1';
   static const _kInstalledPref = 'jmlis_plugin_installed_v1';
@@ -557,6 +555,17 @@ class PluginRepositoryManager {
           PluginErrorCode.blocked,
           '插件脚本元数据与仓库索引不一致，已中止安装',
         );
+      }
+      if (entry.type == PluginMediaType.mixed && entry.mediaTypes.isNotEmpty) {
+        final entrySet = entry.effectiveMediaTypes.toSet();
+        final manifestSet = manifest.effectiveMediaTypes.toSet();
+        if (entrySet.length != manifestSet.length ||
+            !entrySet.containsAll(manifestSet)) {
+          throw const PluginException(
+            PluginErrorCode.blocked,
+            '插件脚本声明的媒体类型与仓库索引不一致，已中止安装',
+          );
+        }
       }
       if (entry.domains.isNotEmpty) {
         final declared = entry.domains.map((d) => d.trim().toLowerCase()).toSet();

@@ -42,7 +42,7 @@ class PluginFavoriteRecord {
     return PluginFavoriteRecord(
       sourceKey: json['sourceKey']?.toString() ?? '',
       workId: json['workId']?.toString() ?? '',
-      mediaType: PluginMediaType.parse(json['mediaType']?.toString()),
+      mediaType: PluginMediaType.parseConcrete(json['mediaType']?.toString()),
       title: json['title']?.toString() ?? '',
       cover: json['cover']?.toString() ?? '',
       authors: (json['authors'] as List?)
@@ -108,7 +108,7 @@ class PluginProgressRecord {
     return PluginProgressRecord(
       sourceKey: json['sourceKey']?.toString() ?? '',
       workId: json['workId']?.toString() ?? '',
-      mediaType: PluginMediaType.parse(json['mediaType']?.toString()),
+      mediaType: PluginMediaType.parseConcrete(json['mediaType']?.toString()),
       title: json['title']?.toString() ?? '',
       cover: json['cover']?.toString() ?? '',
       chapterId: json['chapterId']?.toString() ?? '',
@@ -184,12 +184,15 @@ class PluginBookmarkRecord {
     bool deleted = false,
   }) {
     final safeKey = PluginUrlGuard.validatePluginKey(sourceKey);
-    final locSuffix = mediaType == PluginMediaType.video ? 'v$positionSeconds' : '$pageIndex';
+    final safeMediaType =
+        mediaType.isConcrete ? mediaType : PluginMediaType.comic;
+    final locSuffix =
+        safeMediaType == PluginMediaType.video ? 'v$positionSeconds' : '$pageIndex';
     return PluginBookmarkRecord(
       bookmarkId: '$safeKey::$workId::$chapterId::$locSuffix',
       sourceKey: safeKey,
       workId: workId,
-      mediaType: mediaType,
+      mediaType: safeMediaType,
       title: title,
       chapterId: chapterId,
       chapterTitle: chapterTitle,
@@ -206,7 +209,7 @@ class PluginBookmarkRecord {
       bookmarkId: json['bookmarkId']?.toString() ?? '',
       sourceKey: json['sourceKey']?.toString() ?? '',
       workId: json['workId']?.toString() ?? '',
-      mediaType: PluginMediaType.parse(json['mediaType']?.toString()),
+      mediaType: PluginMediaType.parseConcrete(json['mediaType']?.toString()),
       title: json['title']?.toString() ?? '',
       chapterId: json['chapterId']?.toString() ?? '',
       chapterTitle: json['chapterTitle']?.toString() ?? '',
@@ -411,6 +414,8 @@ class PluginLibraryStore {
   }) async {
     await ensureLoaded();
     final safeKey = PluginUrlGuard.validatePluginKey(sourceKey);
+    final safeMediaType =
+        mediaType.isConcrete ? mediaType : PluginMediaType.comic;
     final key = '$safeKey::$workId';
     final prev = _favorites[key];
     final currentlyFav = isFavorite(safeKey, workId);
@@ -419,7 +424,7 @@ class PluginLibraryStore {
     _favorites[key] = PluginFavoriteRecord(
       sourceKey: safeKey,
       workId: workId,
-      mediaType: mediaType,
+      mediaType: safeMediaType,
       title: title,
       cover: cover,
       authors: authors,
@@ -543,7 +548,25 @@ class PluginLibraryStore {
   Future<void> recordProgress(PluginProgressRecord record) async {
     await ensureLoaded();
     final safeKey = PluginUrlGuard.validatePluginKey(record.sourceKey);
-    _progress['$safeKey::${record.workId}'] = record;
+    final safeRecord = record.mediaType.isConcrete
+        ? record
+        : PluginProgressRecord(
+            sourceKey: record.sourceKey,
+            workId: record.workId,
+            mediaType: PluginMediaType.comic,
+            title: record.title,
+            cover: record.cover,
+            chapterId: record.chapterId,
+            chapterTitle: record.chapterTitle,
+            pageIndex: record.pageIndex,
+            totalPages: record.totalPages,
+            scrollRatio: record.scrollRatio,
+            positionSeconds: record.positionSeconds,
+            durationSeconds: record.durationSeconds,
+            updatedAtMs: record.updatedAtMs,
+            deleted: record.deleted,
+          );
+    _progress['$safeKey::${record.workId}'] = safeRecord;
     await _saveProgress();
   }
 
@@ -568,7 +591,23 @@ class PluginLibraryStore {
   Future<void> upsertBookmark(PluginBookmarkRecord record) async {
     await ensureLoaded();
     PluginUrlGuard.validatePluginKey(record.sourceKey);
-    _bookmarks[record.bookmarkId] = record;
+    final safeRecord = record.mediaType.isConcrete
+        ? record
+        : PluginBookmarkRecord(
+            bookmarkId: record.bookmarkId,
+            sourceKey: record.sourceKey,
+            workId: record.workId,
+            mediaType: PluginMediaType.comic,
+            title: record.title,
+            chapterId: record.chapterId,
+            chapterTitle: record.chapterTitle,
+            pageIndex: record.pageIndex,
+            positionSeconds: record.positionSeconds,
+            note: record.note,
+            updatedAtMs: record.updatedAtMs,
+            deleted: record.deleted,
+          );
+    _bookmarks[record.bookmarkId] = safeRecord;
     await _saveBookmarks();
   }
 

@@ -4,8 +4,10 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/i18n/app_i18n.dart';
 import '../../data/repositories/hybrid_controller.dart';
 import '../../data/sources/comic_data_source.dart';
 import '../../plugins/models/plugin_models.dart';
@@ -20,13 +22,79 @@ String pluginMediaTypeLabel(PluginMediaType type) => switch (type) {
       PluginMediaType.comic => '漫画',
       PluginMediaType.novel => '小说',
       PluginMediaType.video => '视频',
+      PluginMediaType.mixed => '综合',
     };
 
 IconData pluginMediaTypeIcon(PluginMediaType type) => switch (type) {
       PluginMediaType.comic => CupertinoIcons.book_circle,
       PluginMediaType.novel => CupertinoIcons.doc_text,
       PluginMediaType.video => CupertinoIcons.play_circle,
+      PluginMediaType.mixed => CupertinoIcons.square_grid_2x2,
     };
+
+String pluginMediaTypesSummary(
+  PluginMediaType type,
+  List<PluginMediaType> mediaTypes,
+) {
+  if (type.isConcrete) return pluginMediaTypeLabel(type);
+  final concrete = mediaTypes.where((e) => e.isConcrete).toList(growable: false);
+  if (concrete.isEmpty) return '综合';
+  return '综合 · ${concrete.map(pluginMediaTypeLabel).join('/')}';
+}
+
+String pluginManifestTypeSummary(PluginManifest m) =>
+    pluginMediaTypesSummary(m.type, m.effectiveMediaTypes);
+
+String pluginRepoEntryTypeSummary(PluginRepoEntry e) =>
+    pluginMediaTypesSummary(e.type, e.effectiveMediaTypes);
+
+class PluginMediaTypeBadge extends StatelessWidget {
+  final PluginMediaType mediaType;
+  final bool compact;
+  final bool overlay;
+
+  const PluginMediaTypeBadge({
+    super.key,
+    required this.mediaType,
+    this.compact = false,
+    this.overlay = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final label = pluginMediaTypeLabel(mediaType);
+    final accent = LiquidTokens.accentStrong(context);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 5 : 7,
+        vertical: compact ? 1.5 : 2,
+      ),
+      decoration: BoxDecoration(
+        color: overlay
+            ? const Color(0xFF0F1920).withValues(alpha: 0.68)
+            : accent.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(overlay ? 5 : 999),
+        border: overlay
+            ? Border.all(
+                color: CupertinoColors.white.withValues(alpha: 0.24),
+                width: 0.5,
+              )
+            : null,
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: compact ? 9.5 : 10.5,
+          fontWeight: FontWeight.w600,
+          height: 1.15,
+          color: overlay ? CupertinoColors.white : accent,
+        ),
+      ),
+    );
+  }
+}
 
 Color parsePluginColor(String raw, Color fallback) {
   final clean = raw.trim().replaceFirst('#', '');
@@ -54,26 +122,79 @@ String formatPluginCount(int count) {
   return '$count';
 }
 
+/// Resolves plugin grid column count and aspect ratio from the global
+/// `hybrid_grid_columns` setting (`0` = auto, `2..6` = explicit override).
+ComicGridMetrics resolvePluginGridMetrics({
+  required double viewportWidth,
+  required double contentWidth,
+  required int gridColumns,
+  required bool desktop,
+  required bool landscape,
+}) {
+  if (!landscape) {
+    final crossCount = desktop
+        ? resolveComicGridColumnsForContentWidth(contentWidth, gridColumns)
+        : resolveComicGridColumnsForWidth(viewportWidth, gridColumns);
+    return resolveComicGridMetrics(crossCount);
+  }
+  final int crossCount;
+  if (gridColumns >= 2 && gridColumns <= 6) {
+    crossCount = gridColumns;
+  } else if (desktop) {
+    crossCount = contentWidth >= 1120 ? 4 : (contentWidth >= 740 ? 3 : 2);
+  } else {
+    crossCount = viewportWidth >= 680 ? 3 : 2;
+  }
+  if (crossCount >= 4) {
+    return ComicGridMetrics(
+      crossAxisCount: crossCount,
+      mainAxisSpacing: 10,
+      crossAxisSpacing: 8,
+      childAspectRatio: 0.90,
+    );
+  }
+  if (crossCount == 3) {
+    return const ComicGridMetrics(
+      crossAxisCount: 3,
+      mainAxisSpacing: 10,
+      crossAxisSpacing: 10,
+      childAspectRatio: 0.98,
+    );
+  }
+  return const ComicGridMetrics(
+    crossAxisCount: 2,
+    mainAxisSpacing: 12,
+    crossAxisSpacing: 12,
+    childAspectRatio: 1.08,
+  );
+}
+
 /// Cover widget inheriting `CoverPrivacyMode` (`show` / `blur` / `hide` +
 /// custom hidden cover image) and loading plugin covers through `PluginHostBridge`.
 class PluginCoverImage extends ConsumerStatefulWidget {
   final String pluginKey;
   final String url;
+  final List<String> fallbackUrls;
   final double? width;
   final double? height;
   final double borderRadius;
   final BoxFit fit;
   final IconData fallbackIcon;
+  final bool allowPreview;
+  final bool tapToPreview;
 
   const PluginCoverImage({
     super.key,
     required this.pluginKey,
     required this.url,
+    this.fallbackUrls = const [],
     this.width,
     this.height,
     this.borderRadius = 12,
     this.fit = BoxFit.cover,
     this.fallbackIcon = CupertinoIcons.photo,
+    this.allowPreview = true,
+    this.tapToPreview = false,
   });
 
   @override
@@ -84,41 +205,64 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
   File? _file;
   bool _loading = false;
   String _loadedKey = '';
+  bool _retriedAfterDecodeError = false;
+  bool _loadScheduled = false;
+  bool _tempReveal = false;
+  CoverPrivacyMode? _lastPrivacy;
+
+  String get _currentKey =>
+      '${widget.pluginKey}|${widget.url}|${widget.fallbackUrls.join('\x00')}';
+
+  bool get _hasAnyUrl =>
+      widget.url.trim().isNotEmpty || widget.fallbackUrls.any((u) => u.trim().isNotEmpty);
 
   @override
   void initState() {
     super.initState();
-    _load();
+    final privacy = ref.read(hybridControllerProvider).settings.coverPrivacyMode;
+    if (privacy != CoverPrivacyMode.hide && _hasAnyUrl) {
+      final cached = ref.read(pluginControllerProvider.notifier).peekCachedCoverSync(
+            pluginKey: widget.pluginKey,
+            coverUrl: widget.url,
+            fallbackUrls: widget.fallbackUrls,
+          );
+      if (cached != null) {
+        _file = cached;
+        _loadedKey = _currentKey;
+      } else {
+        _loading = true;
+        _loadedKey = _currentKey;
+        unawaited(_fetchAsync(_currentKey, widget.url, widget.fallbackUrls));
+      }
+    } else if (!_hasAnyUrl) {
+      _loadedKey = _currentKey;
+    }
   }
 
   @override
   void didUpdateWidget(covariant PluginCoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.pluginKey != widget.pluginKey || oldWidget.url != widget.url) {
+    if (oldWidget.pluginKey != widget.pluginKey ||
+        oldWidget.url != widget.url ||
+        !listEquals(oldWidget.fallbackUrls, widget.fallbackUrls)) {
+      _retriedAfterDecodeError = false;
+      _tempReveal = false;
+      final privacy = ref.read(hybridControllerProvider).settings.coverPrivacyMode;
+      if (privacy == CoverPrivacyMode.hide) {
+        _file = null;
+        _loading = false;
+        _loadedKey = '';
+        return;
+      }
       _load();
     }
   }
 
-  Future<void> _load() async {
-    final key = '${widget.pluginKey}|${widget.url}';
-    if (_loadedKey == key) return;
-    _loadedKey = key;
-    if (widget.url.trim().isEmpty) {
-      if (mounted) {
-        setState(() {
-          _file = null;
-          _loading = false;
-        });
-      }
-      return;
-    }
-    setState(() {
-      _file = null;
-      _loading = true;
-    });
+  Future<void> _fetchAsync(String key, String primaryUrl, List<String> fallbacks) async {
     final file = await ref.read(pluginControllerProvider.notifier).fetchCoverFile(
           pluginKey: widget.pluginKey,
-          coverUrl: widget.url,
+          coverUrl: primaryUrl,
+          fallbackUrls: fallbacks,
         );
     if (!mounted || _loadedKey != key) return;
     setState(() {
@@ -127,11 +271,100 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
     });
   }
 
+  void _load() {
+    final key = _currentKey;
+    if (_loadedKey == key) return;
+    _loadedKey = key;
+    if (!_hasAnyUrl) {
+      if (mounted) {
+        setState(() {
+          _file = null;
+          _loading = false;
+        });
+      }
+      return;
+    }
+    final cached = ref.read(pluginControllerProvider.notifier).peekCachedCoverSync(
+          pluginKey: widget.pluginKey,
+          coverUrl: widget.url,
+          fallbackUrls: widget.fallbackUrls,
+        );
+    if (cached != null) {
+      if (mounted) {
+        setState(() {
+          _file = cached;
+          _loading = false;
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _file = null;
+        _loading = true;
+      });
+    }
+    unawaited(_fetchAsync(key, widget.url, widget.fallbackUrls));
+  }
+
+  void _handleDecodeError() {
+    if (_retriedAfterDecodeError) return;
+    _retriedAfterDecodeError = true;
+    final key = _currentKey;
+    final failedFile = _file;
+    final ctrl = ref.read(pluginControllerProvider.notifier);
+    final fallbacks = widget.fallbackUrls.where((u) => u.trim().isNotEmpty).toList(growable: false);
+    final primaryUrl = widget.url.trim();
+    unawaited(() async {
+      if (failedFile != null) {
+        try {
+          await FileImage(failedFile).evict();
+        } catch (_) {}
+      }
+      if (primaryUrl.isNotEmpty) {
+        await ctrl.invalidateCachedCover(pluginKey: widget.pluginKey, coverUrl: primaryUrl);
+      }
+      for (final fb in fallbacks) {
+        await ctrl.invalidateCachedCover(pluginKey: widget.pluginKey, coverUrl: fb);
+      }
+      if (!mounted || _loadedKey != key) return;
+      File? next;
+      if (fallbacks.isNotEmpty) {
+        next = await ctrl.fetchCoverFile(
+          pluginKey: widget.pluginKey,
+          coverUrl: fallbacks.first,
+          fallbackUrls: [
+            ...fallbacks.skip(1),
+            if (primaryUrl.isNotEmpty) primaryUrl,
+          ],
+        );
+      } else if (primaryUrl.isNotEmpty) {
+        next = await ctrl.fetchCoverFile(
+          pluginKey: widget.pluginKey,
+          coverUrl: primaryUrl,
+        );
+      }
+      if (!mounted || _loadedKey != key) return;
+      setState(() {
+        _file = next;
+        _loading = false;
+      });
+    }());
+  }
+
   @override
   Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
     final privacy = ref.watch(hybridControllerProvider.select((s) => s.settings.coverPrivacyMode));
     final customHidden =
         ref.watch(hybridControllerProvider.select((s) => s.settings.customHiddenCoverPath));
+
+    if (_lastPrivacy != null && _lastPrivacy != privacy && _tempReveal) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _tempReveal = false);
+      });
+    }
+    _lastPrivacy = privacy;
 
     if (privacy == CoverPrivacyMode.hide) {
       return HiddenCoverView(
@@ -143,6 +376,14 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
       );
     }
 
+    if (_loadedKey != _currentKey && !_loading && !_loadScheduled) {
+      _loadScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadScheduled = false;
+        if (mounted) _load();
+      });
+    }
+
     Widget content;
     if (_file != null) {
       content = Image.file(
@@ -151,7 +392,14 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
         height: widget.height,
         fit: widget.fit,
         gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => _fallback(context),
+        errorBuilder: (_, __, ___) {
+          if (!_retriedAfterDecodeError && _hasAnyUrl) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _handleDecodeError();
+            });
+          }
+          return _fallback(context);
+        },
       );
     } else if (_loading) {
       content = Container(
@@ -165,11 +413,87 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
       content = _fallback(context);
     }
 
-    if (privacy == CoverPrivacyMode.blur) {
-      content = ImageFiltered(
-        imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: content,
+    final hasImage = _file != null;
+    final isBlurred = privacy == CoverPrivacyMode.blur && !_tempReveal && hasImage;
+    final explicitSizeTooSmall = (widget.width != null && widget.width! < 72) ||
+        (widget.height != null && widget.height! < 44);
+    final showPreviewOverlay = widget.allowPreview &&
+        !explicitSizeTooSmall &&
+        privacy == CoverPrivacyMode.blur &&
+        hasImage;
+
+    if (isBlurred) {
+      content = RepaintBoundary(
+        child: ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+          child: content,
+        ),
       );
+    }
+
+    Widget buildEyeToggle() => Positioned(
+          right: 7,
+          bottom: 8,
+          child: Semantics(
+            button: true,
+            label: isBlurred ? i18n.s.previewCover : i18n.s.blurCover,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _tempReveal = !_tempReveal),
+                child: Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F1920).withValues(alpha: 0.62),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: CupertinoColors.white.withValues(alpha: 0.36),
+                      width: 0.7,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    isBlurred ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
+                    size: 14,
+                    color: CupertinoColors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+    if (showPreviewOverlay) {
+      final baseContent = widget.tapToPreview
+          ? MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _tempReveal = !_tempReveal),
+                child: content,
+              ),
+            )
+          : content;
+      if (widget.width == null || widget.height == null) {
+        content = LayoutBuilder(
+          builder: (_, constraints) {
+            final enoughW = !constraints.hasBoundedWidth || constraints.maxWidth >= 72;
+            final enoughH = !constraints.hasBoundedHeight || constraints.maxHeight >= 44;
+            if (!enoughW || !enoughH) return baseContent;
+            return Stack(
+              fit: StackFit.passthrough,
+              children: [baseContent, buildEyeToggle()],
+            );
+          },
+        );
+      } else {
+        content = Stack(
+          fit: StackFit.passthrough,
+          children: [baseContent, buildEyeToggle()],
+        );
+      }
     }
 
     return ClipRRect(
@@ -884,4 +1208,569 @@ class _PluginSettingsSheetState extends ConsumerState<_PluginSettingsSheet> {
       child: inner,
     );
   }
+}
+
+/// Filter dimension descriptor shared by `PluginBrowseScreen` and the
+/// adaptive single/multi filter picker sheets.
+class PluginFilterGroupData {
+  final String key;
+  final String label;
+  final String selectedValue;
+  final String defaultValue;
+  final List<PluginOptionChoice> choices;
+  final bool loading;
+
+  const PluginFilterGroupData({
+    required this.key,
+    required this.label,
+    required this.selectedValue,
+    required this.defaultValue,
+    required this.choices,
+    this.loading = false,
+  });
+}
+
+Future<String?> showPluginSingleFilterSheet({
+  required BuildContext context,
+  required String title,
+  required List<PluginOptionChoice> choices,
+  required String selectedValue,
+}) {
+  return showAdaptiveSheet<String>(
+    context: context,
+    maxWidth: 520,
+    builder: (ctx) => _PluginSingleFilterSheet(
+      title: title,
+      choices: choices,
+      selectedValue: selectedValue,
+    ),
+  );
+}
+
+class _PluginSingleFilterSheet extends StatefulWidget {
+  final String title;
+  final List<PluginOptionChoice> choices;
+  final String selectedValue;
+
+  const _PluginSingleFilterSheet({
+    required this.title,
+    required this.choices,
+    required this.selectedValue,
+  });
+
+  @override
+  State<_PluginSingleFilterSheet> createState() => _PluginSingleFilterSheetState();
+}
+
+class _PluginSingleFilterSheetState extends State<_PluginSingleFilterSheet> {
+  final TextEditingController _filterCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final showSearch = widget.choices.length >= 16;
+    final filtered = _query.isEmpty
+        ? widget.choices
+        : widget.choices
+            .where((c) => c.label.toLowerCase().contains(_query))
+            .toList(growable: false);
+
+    final inner = SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 12, 20, isDialog ? 20 : 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isDialog) ...[
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.separator(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: widget.title,
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            color: LiquidTokens.ink(context),
+                          ),
+                        ),
+                        TextSpan(
+                          text: ' (${widget.choices.length})',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: LiquidTokens.muted(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  label: '关闭',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: CupertinoButton(
+                      padding: const EdgeInsets.all(4),
+                      minimumSize: const Size(32, 32),
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Icon(
+                        CupertinoIcons.xmark,
+                        size: 18,
+                        color: LiquidTokens.muted(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (showSearch) ...[
+              const SizedBox(height: 10),
+              CupertinoSearchTextField(
+                controller: _filterCtrl,
+                placeholder: '筛选${widget.title}…',
+                onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                onSuffixTap: () {
+                  _filterCtrl.clear();
+                  setState(() => _query = '');
+                },
+              ),
+            ],
+            const SizedBox(height: 12),
+            Flexible(
+              child: SingleChildScrollView(
+                child: filtered.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: Text(
+                            '无匹配选项',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: LiquidTokens.muted(context),
+                            ),
+                          ),
+                        ),
+                      )
+                    : LayoutBuilder(
+                        builder: (ctx, constraints) {
+                          final maxChipTextW = math.max(40.0, constraints.maxWidth - 24);
+                          return Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final choice in filtered)
+                                _buildFilterSheetChoiceChip(
+                                  context: ctx,
+                                  label: choice.label,
+                                  selected: choice.value == widget.selectedValue,
+                                  maxTextWidth: maxChipTextW,
+                                  onTap: () => Navigator.of(ctx).pop(choice.value),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return _wrapKeyboardSafeCompactSheet(
+      context: context,
+      isDialog: isDialog,
+      child: inner,
+    );
+  }
+}
+
+Future<Map<String, String>?> showPluginMultiFilterSheet({
+  required BuildContext context,
+  required List<PluginFilterGroupData> groups,
+  ValueListenable<List<PluginFilterGroupData>>? groupsListenable,
+  String title = '筛选条件',
+}) {
+  return showAdaptiveSheet<Map<String, String>>(
+    context: context,
+    maxWidth: 540,
+    builder: (ctx) => _PluginMultiFilterSheet(
+      title: title,
+      groups: groups,
+      groupsListenable: groupsListenable,
+    ),
+  );
+}
+
+class _PluginMultiFilterSheet extends StatefulWidget {
+  final String title;
+  final List<PluginFilterGroupData> groups;
+  final ValueListenable<List<PluginFilterGroupData>>? groupsListenable;
+
+  const _PluginMultiFilterSheet({
+    required this.title,
+    required this.groups,
+    this.groupsListenable,
+  });
+
+  @override
+  State<_PluginMultiFilterSheet> createState() => _PluginMultiFilterSheetState();
+}
+
+class _PluginMultiFilterSheetState extends State<_PluginMultiFilterSheet> {
+  final TextEditingController _filterCtrl = TextEditingController();
+  late final Map<String, String> _draft;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.groupsListenable?.value ?? widget.groups;
+    _draft = {
+      for (final g in initial) g.key: g.selectedValue,
+    };
+  }
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  void _ensureDraftDefaults(List<PluginFilterGroupData> groups) {
+    for (final g in groups) {
+      _draft.putIfAbsent(g.key, () => g.selectedValue);
+    }
+  }
+
+  String _draftLabelFor(PluginFilterGroupData group) {
+    final val = _draft[group.key] ?? group.defaultValue;
+    final found = group.choices.where((c) => c.value == val).firstOrNull;
+    if (found != null && found.label.isNotEmpty) return found.label;
+    if (val.isNotEmpty) return val;
+    return '默认';
+  }
+
+  Widget _buildSheetBody(BuildContext context, List<PluginFilterGroupData> currentGroups) {
+    _ensureDraftDefaults(currentGroups);
+    final isDialog = isAdaptiveDialogPresentation(context);
+    final totalChoices = currentGroups.fold<int>(0, (sum, g) => sum + g.choices.length);
+    final showSearch = totalChoices >= 24 || currentGroups.any((g) => g.choices.length >= 16);
+    final hasNonDefault = currentGroups.any((g) => _draft[g.key] != g.defaultValue);
+
+    final visibleGroups = <({PluginFilterGroupData group, List<PluginOptionChoice> choices})>[];
+    for (final g in currentGroups) {
+      final filtered = _query.isEmpty
+          ? g.choices
+          : g.choices.where((c) => c.label.toLowerCase().contains(_query)).toList(growable: false);
+      if (_query.isNotEmpty && filtered.isEmpty) continue;
+      visibleGroups.add((group: g, choices: filtered));
+    }
+
+    final inner = SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 12, 20, isDialog ? 18 : 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isDialog) ...[
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: LiquidTokens.separator(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: LiquidTokens.ink(context),
+                    ),
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  label: '取消',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: CupertinoButton(
+                      padding: const EdgeInsets.all(4),
+                      minimumSize: const Size(32, 32),
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Icon(
+                        CupertinoIcons.xmark,
+                        size: 18,
+                        color: LiquidTokens.muted(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (showSearch) ...[
+              const SizedBox(height: 10),
+              CupertinoSearchTextField(
+                controller: _filterCtrl,
+                placeholder: '搜索选项…',
+                onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                onSuffixTap: () {
+                  _filterCtrl.clear();
+                  setState(() => _query = '');
+                },
+              ),
+            ],
+            const SizedBox(height: 12),
+            Flexible(
+              child: SingleChildScrollView(
+                child: visibleGroups.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: Text(
+                            '无匹配选项',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: LiquidTokens.muted(context),
+                            ),
+                          ),
+                        ),
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (int i = 0; i < visibleGroups.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 16),
+                            Builder(
+                              builder: (ctx) {
+                                final g = visibleGroups[i].group;
+                                final choices = visibleGroups[i].choices;
+                                final currentLabel = _draftLabelFor(g);
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          g.label,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: LiquidTokens.ink(ctx),
+                                          ),
+                                        ),
+                                        if (g.loading) ...[
+                                          const SizedBox(width: 6),
+                                          const CupertinoActivityIndicator(radius: 6.5),
+                                        ],
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            currentLabel,
+                                            textAlign: TextAlign.right,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              color: LiquidTokens.accentStrong(ctx),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    LayoutBuilder(
+                                      builder: (wrapCtx, constraints) {
+                                        final maxChipTextW =
+                                            math.max(40.0, constraints.maxWidth - 24);
+                                        return Wrap(
+                                          spacing: 8,
+                                          runSpacing: 8,
+                                          children: [
+                                            for (final choice in choices)
+                                              _buildFilterSheetChoiceChip(
+                                                context: wrapCtx,
+                                                label: choice.label,
+                                                selected: _draft[g.key] == choice.value,
+                                                maxTextWidth: maxChipTextW,
+                                                onTap: () =>
+                                                    setState(() => _draft[g.key] = choice.value),
+                                              ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                        ],
+                      ),
+              ),
+            ),
+            Container(
+              margin: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.only(top: 12),
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: LiquidTokens.separator(context), width: 0.6),
+                ),
+              ),
+              child: Row(
+                children: [
+                  MouseRegion(
+                    cursor: hasNonDefault ? SystemMouseCursors.click : SystemMouseCursors.basic,
+                    child: CupertinoButton(
+                      key: const ValueKey('plugin_multi_filter_sheet_reset_btn'),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                      minimumSize: Size.zero,
+                      color: LiquidTokens.elevated(context),
+                      borderRadius: BorderRadius.circular(10),
+                      onPressed: hasNonDefault
+                          ? () {
+                              setState(() {
+                                for (final g in currentGroups) {
+                                  _draft[g.key] = g.defaultValue;
+                                }
+                              });
+                            }
+                          : null,
+                      child: Text(
+                        '重置',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: hasNonDefault
+                              ? LiquidTokens.ink(context)
+                              : LiquidTokens.muted(context).withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: CupertinoButton(
+                        key: const ValueKey('plugin_multi_filter_sheet_apply_btn'),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        minimumSize: Size.zero,
+                        color: LiquidTokens.scene(context),
+                        borderRadius: BorderRadius.circular(10),
+                        onPressed: () =>
+                            Navigator.of(context).pop(Map<String, String>.from(_draft)),
+                        child: const Text(
+                          '应用',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: CupertinoColors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return _wrapKeyboardSafeCompactSheet(
+      context: context,
+      isDialog: isDialog,
+      child: inner,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final listenable = widget.groupsListenable;
+    if (listenable == null) {
+      return _buildSheetBody(context, widget.groups);
+    }
+    return ValueListenableBuilder<List<PluginFilterGroupData>>(
+      valueListenable: listenable,
+      builder: (ctx, latestGroups, _) => _buildSheetBody(ctx, latestGroups),
+    );
+  }
+}
+
+Widget _buildFilterSheetChoiceChip({
+  required BuildContext context,
+  required String label,
+  required bool selected,
+  required double maxTextWidth,
+  required VoidCallback onTap,
+}) {
+  return MouseRegion(
+    cursor: SystemMouseCursors.click,
+    child: CupertinoButton(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      minimumSize: Size.zero,
+      color: selected ? LiquidTokens.scene(context) : LiquidTokens.elevated(context),
+      borderRadius: BorderRadius.circular(10),
+      onPressed: onTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxTextWidth),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: selected ? CupertinoColors.white : LiquidTokens.ink(context),
+          ),
+        ),
+      ),
+    ),
+  );
 }

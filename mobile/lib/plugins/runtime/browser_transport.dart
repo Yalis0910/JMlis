@@ -42,6 +42,109 @@ class BrowserTransport {
         .toList(growable: false);
   }
 
+  /// Hosts that may hold cookies for the declared plugin domains. Host-only
+  /// cookies are scoped to the exact host that set them (commonly `www.<domain>`),
+  /// so both the bare domain and the `www.` variant are queried.
+  @visibleForTesting
+  static List<String> cookieQueryHosts(
+    List<String> domains, {
+    String? currentHost,
+  }) {
+    final allowed = _normalizeDomains(domains);
+    final out = <String>[];
+    final seen = <String>{};
+    void add(String raw) {
+      final host = raw.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+      if (host.isEmpty) return;
+      if (!PluginUrlGuard.matchesDomain(host, allowed)) return;
+      if (seen.add(host)) out.add(host);
+    }
+
+    if (currentHost != null) add(currentHost);
+    for (final d in allowed) {
+      add(d);
+      if (!d.startsWith('www.')) add('www.$d');
+    }
+    return out;
+  }
+
+  /// Resolves the isolated jar bucket for a cookie returned by the WebView
+  /// cookie store. Domain cookies keep their attribute domain; host-only
+  /// cookies (no domain attribute) stay on the exact queried host.
+  @visibleForTesting
+  static String cookieBucketDomain(String? cookieDomain, String queriedHost) {
+    final normalized = (cookieDomain ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^\.+'), '');
+    if (normalized.isNotEmpty) return normalized;
+    return queriedHost.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+  }
+
+  /// Maps raw cookies returned across [queriedHosts] into allowed isolated
+  /// jar buckets while:
+  /// 1. Retaining parent-domain cookies for subdomain-scoped plugins (falling
+  ///    back to the already-validated queried host instead of dropping them).
+  /// 2. Deduplicating identical null-domain cookies on older Android WebViews
+  ///    where `GET_COOKIE_INFO` is unavailable so `.example.com` cookies are
+  ///    not copied into `www.example.com` and permanently shadow later rotations.
+  @visibleForTesting
+  static Map<String, Map<String, String>> resolveSyncedCookieBuckets({
+    required List<({String host, String? domain, String name, String value})> rawCookies,
+    required List<String> allowedDomains,
+  }) {
+    final allowed = _normalizeDomains(allowedDomains);
+    final byDomain = <String, Map<String, String>>{};
+    final nullDomainByHost = <String, Map<String, String>>{};
+
+    for (final c in rawCookies) {
+      if (c.name.isEmpty || c.value.isEmpty) continue;
+      final host = c.host.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+      if (host.isEmpty || !PluginUrlGuard.matchesDomain(host, allowed)) continue;
+
+      final rawDomain = (c.domain ?? '')
+          .trim()
+          .toLowerCase()
+          .replaceFirst(RegExp(r'^\.+'), '');
+      if (rawDomain.isEmpty) {
+        (nullDomainByHost[host] ??= {})[c.name] = c.value;
+        continue;
+      }
+
+      var bucket = rawDomain;
+      if (!PluginUrlGuard.matchesDomain(bucket, allowed)) {
+        if (host == bucket || host.endsWith('.$bucket')) {
+          bucket = host;
+        } else {
+          continue;
+        }
+      }
+      (byDomain[bucket] ??= {})[c.name] = c.value;
+    }
+
+    final sortedHosts = nullDomainByHost.keys.toList()
+      ..sort((a, b) => a.length.compareTo(b.length));
+    for (final host in sortedHosts) {
+      final entries = nullDomainByHost[host]!;
+      entries.forEach((name, value) {
+        var duplicatedFromParent = false;
+        for (final candidateParent in sortedHosts) {
+          if (candidateParent.length >= host.length) break;
+          if (!host.endsWith('.$candidateParent')) continue;
+          if (nullDomainByHost[candidateParent]?[name] == value) {
+            duplicatedFromParent = true;
+            break;
+          }
+        }
+        if (!duplicatedFromParent) {
+          (byDomain[host] ??= {})[name] = value;
+        }
+      });
+    }
+
+    return byDomain;
+  }
+
   Future<WebViewEnvironment?> ensureWebViewEnvironment({String? pluginKey}) async {
     if (!Platform.isWindows) return null;
     final scope = (pluginKey != null && pluginKey.trim().isNotEmpty)
@@ -93,23 +196,38 @@ class BrowserTransport {
     required PluginHostBridge bridge,
     required List<String> domains,
     required String? userAgent,
+    String? currentHost,
   }) async {
     final env = await ensureWebViewEnvironment(pluginKey: bridge.pluginKey);
     final cm = _cookieManager(env);
-    var total = 0;
+    final allowed = _normalizeDomains(domains);
+    final rawCookies = <({String host, String? domain, String name, String value})>[];
+    final succeededHosts = <String>[];
 
-    for (final d in _normalizeDomains(domains)) {
+    for (final host in cookieQueryHosts(allowed, currentHost: currentHost)) {
       try {
-        final cookies = await cm.getCookies(url: WebUri('https://$d/'));
-        if (cookies.isEmpty) continue;
-        final header = cookies
-            .where((c) => c.name.isNotEmpty && c.value != null)
-            .map((c) => '${c.name}=${c.value}')
-            .join('; ');
-        if (header.isNotEmpty) {
-          total += await bridge.importCookieHeader(header, domain: d);
+        final cookies = await cm.getCookies(url: WebUri('https://$host/'));
+        succeededHosts.add(host);
+        for (final c in cookies) {
+          if (c.name.isEmpty || c.value == null) continue;
+          final value = c.value.toString();
+          if (value.isEmpty) continue;
+          rawCookies.add((host: host, domain: c.domain, name: c.name, value: value));
         }
       } catch (_) {}
+    }
+
+    final byDomain = resolveSyncedCookieBuckets(
+      rawCookies: rawCookies,
+      allowedDomains: allowed,
+    );
+
+    var total = 0;
+    if (byDomain.isNotEmpty || succeededHosts.isNotEmpty) {
+      total = await bridge.importCookiesByDomain(
+        byDomain,
+        replaceDomains: succeededHosts,
+      );
     }
 
     if (userAgent != null && userAgent.trim().isNotEmpty) {
@@ -122,9 +240,10 @@ class BrowserTransport {
     try {
       final env = await ensureWebViewEnvironment(pluginKey: pluginKey);
       final cm = _cookieManager(env);
-      for (final d in _normalizeDomains(domains)) {
+      final allowed = _normalizeDomains(domains);
+      for (final host in cookieQueryHosts(allowed)) {
         try {
-          await cm.deleteCookies(url: WebUri('https://$d/'));
+          await cm.deleteCookies(url: WebUri('https://$host/'));
         } catch (_) {}
       }
     } catch (_) {}
@@ -229,15 +348,21 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
           ua = rawUa.trim();
         }
       } catch (_) {}
+      String? currentHost;
+      try {
+        final currentUrl = await _controller?.getUrl();
+        final host = currentUrl?.host.toLowerCase() ?? '';
+        if (host.isNotEmpty) currentHost = host;
+      } catch (_) {}
       await BrowserTransport.instance.syncCookiesAndUaToBridge(
         bridge: widget.bridge,
         domains: widget.allowedDomains,
         userAgent: ua,
+        currentHost: currentHost,
       );
       if (widget.mode == BrowserSessionMode.login) {
         try {
-          final currentUrl = await _controller?.getUrl();
-          final host = currentUrl?.host.toLowerCase() ?? '';
+          final host = currentHost ?? '';
           if (host.isNotEmpty &&
               PluginUrlGuard.matchesDomain(host, widget.allowedDomains)) {
             final rawTokens = await _controller?.evaluateJavascript(
@@ -305,9 +430,14 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
           await _completeAndExtract();
         }
       } else if (widget.requiredCookies.isNotEmpty) {
+        final url = await ctrl.getUrl();
+        final currentHost = (url?.host.isNotEmpty == true ? url!.host : _currentHost).toLowerCase();
         final cm = BrowserTransport.instance._cookieManager(_env);
         final found = <String>{};
-        for (final d in widget.allowedDomains) {
+        for (final d in BrowserTransport.cookieQueryHosts(
+          widget.allowedDomains,
+          currentHost: currentHost.isNotEmpty ? currentHost : null,
+        )) {
           final cookies = await cm.getCookies(url: WebUri('https://$d/'));
           for (final c in cookies) {
             if (c.name.isNotEmpty && c.value != null && c.value.toString().isNotEmpty) {

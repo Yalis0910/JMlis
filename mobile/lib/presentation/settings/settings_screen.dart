@@ -1304,7 +1304,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               CupertinoListTile(
                 leading: ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Image.asset('assets/icon/app_icon.png', width: 28, height: 28),
+                  child: Image.asset('assets/icon/app_icon_ui.png', width: 28, height: 28),
                 ),
                 title: const Text('JMlis'),
                 subtitle: Text(i18n.fmt(i18n.s.aboutSubtitleTpl, {'ver': kAppVersion})),

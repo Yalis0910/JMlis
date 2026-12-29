@@ -162,9 +162,58 @@ async function run() {
     return env.data;
   }
 
+  const CONCRETE_TYPES = new Set(['comic', 'novel', 'video']);
+
+  function tryConcrete(raw) {
+    const norm = String(raw == null ? '' : raw).trim().toLowerCase();
+    return CONCRETE_TYPES.has(norm) ? norm : '';
+  }
+
+  function resolveConcreteType(detail, item, feed) {
+    return (
+      tryConcrete(detail && (detail.mediaType || detail.mediaKind)) ||
+      tryConcrete(item && (item.mediaType || item.mediaKind)) ||
+      tryConcrete(feed && (feed.mediaType || feed.mediaKind)) ||
+      tryConcrete(manifest.type) ||
+      (Array.isArray(manifest.mediaTypes) ? manifest.mediaTypes.map(tryConcrete).find(Boolean) : '') ||
+      'comic'
+    );
+  }
+
+  async function smokeTestContent(detail, item, feed, labelPrefix = '') {
+    const chapId = (detail.chapters && detail.chapters[0]?.id) || detail.singleChapterId || detail.id;
+    const chapType = tryConcrete(
+      detail.chapters && detail.chapters[0] && (detail.chapters[0].mediaType || detail.chapters[0].mediaKind)
+    );
+    const concreteType = chapType || resolveConcreteType(detail, item, feed);
+    if (concreteType === 'comic' && manifest.capabilities.chapter) {
+      const ch = await call('chapter', [detail.id, chapId]);
+      console.log(`  [${labelPrefix}chapter:comic] pages=${ch.pages.length}`);
+      if (ch.pages.length > 0 && !ch.pages[0].url && ch.pages[0].token && manifest.capabilities.resolveImage) {
+        const resolved = await call('resolveImage', [{ workId: detail.id, chapterId: chapId, index: 0, token: ch.pages[0].token }]);
+        console.log(`  [${labelPrefix}resolveImage] url=${Boolean(resolved && resolved.url)}`);
+      }
+    } else if (concreteType === 'novel' && manifest.capabilities.textChapter) {
+      const tc = await call('textChapter', [detail.id, chapId]);
+      console.log(`  [${labelPrefix}textChapter:novel] paragraphs=${tc.paragraphs.length}`);
+    } else if (concreteType === 'video' && manifest.capabilities.videos) {
+      const vs = await call('videos', [detail.id, chapId]);
+      console.log(`  [${labelPrefix}videos:video] sources=${vs.length}`);
+    } else if (concreteType === 'video' && manifest.capabilities.webVideo) {
+      const wv = await call('webVideo', [detail.id, chapId]);
+      console.log(`  [${labelPrefix}webVideo:video] url=${Boolean(wv && wv.url)}`);
+    } else {
+      console.log(`  [${labelPrefix}content:${concreteType}] skipped (capability unavailable)`);
+    }
+    return concreteType;
+  }
+
   console.log(`Testing plugin: ${manifest.name} (${manifest.key}@${manifest.version}, ${manifest.type})`);
   if (manifest.capabilities.feed) {
     try { await call('init'); } catch (_) {}
+    const defaultFeedObj = Array.isArray(manifest.feeds)
+      ? manifest.feeds.find((f) => f.key === manifest.defaultFeed)
+      : null;
     const p1 = await call('feed', [manifest.defaultFeed, { page: 1, options: {} }]);
     console.log(`  [feed p1] items=${p1.items.length}, hasNext=${p1.hasNext}`);
     if (p1.items.length === 0) throw new Error('defaultFeed returned 0 items');
@@ -177,23 +226,22 @@ async function run() {
       const sr = await call('search', [{ keyword: first.title.slice(0, 2), page: 1, filters: {} }]);
       console.log(`  [search] items=${sr.items.length}`);
     }
+    const testedTypes = new Set();
     if (manifest.capabilities.detail) {
       const detail = await call('detail', [first.id]);
       console.log(`  [detail] title="${detail.title}", chapters=${detail.chapters ? detail.chapters.length : 1}`);
-      const chapId = (detail.chapters && detail.chapters[0]?.id) || detail.singleChapterId || detail.id;
-      if (manifest.type === 'comic' && manifest.capabilities.chapter) {
-        const ch = await call('chapter', [detail.id, chapId]);
-        console.log(`  [chapter] pages=${ch.pages.length}`);
-        if (ch.pages.length > 0 && !ch.pages[0].url && ch.pages[0].token && manifest.capabilities.resolveImage) {
-          const resolved = await call('resolveImage', [{ workId: detail.id, chapterId: chapId, index: 0, token: ch.pages[0].token }]);
-          console.log(`  [resolveImage] url=${Boolean(resolved && resolved.url)}`);
+      testedTypes.add(await smokeTestContent(detail, first, defaultFeedObj));
+
+      if (manifest.type === 'mixed' && Array.isArray(manifest.feeds)) {
+        for (const f of manifest.feeds) {
+          if (!f || !f.mediaType || testedTypes.has(f.mediaType) || f.key === manifest.defaultFeed) continue;
+          const fp = await call('feed', [f.key, { page: 1, options: {} }]);
+          console.log(`  [feed:${f.key}] items=${fp.items.length}`);
+          if (fp.items.length > 0) {
+            const fd = await call('detail', [fp.items[0].id]);
+            testedTypes.add(await smokeTestContent(fd, fp.items[0], f, `${f.key}/`));
+          }
         }
-      } else if (manifest.type === 'novel' && manifest.capabilities.textChapter) {
-        const tc = await call('textChapter', [detail.id, chapId]);
-        console.log(`  [textChapter] paragraphs=${tc.paragraphs.length}`);
-      } else if (manifest.type === 'video' && manifest.capabilities.videos) {
-        const vs = await call('videos', [detail.id, chapId]);
-        console.log(`  [videos] sources=${vs.length}`);
       }
     }
   }

@@ -370,6 +370,7 @@ class PluginController extends StateNotifier<PluginState> {
     int page = 1,
     String? cursor,
     Map<String, dynamic> filters = const {},
+    String? mediaType,
     CancelToken? cancelToken,
   }) async {
     final data = await _invoke(
@@ -381,6 +382,7 @@ class PluginController extends StateNotifier<PluginState> {
           'page': page,
           if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
           'filters': filters,
+          if (mediaType != null && mediaType.isNotEmpty) 'mediaType': mediaType,
         },
       ],
       cancelToken: cancelToken,
@@ -822,11 +824,39 @@ class PluginController extends StateNotifier<PluginState> {
     }
   }
 
-  Future<File?> fetchCoverFile({
+  File? peekCachedCoverSync({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+  }) {
+    final hasAny = coverUrl.trim().isNotEmpty || fallbackUrls.any((u) => u.trim().isNotEmpty);
+    if (!hasAny) return null;
+    return imageService.peekCachedCoverSync(
+      pluginKey: pluginKey,
+      url: coverUrl,
+      fallbackUrls: fallbackUrls,
+      fallbackOrigin: repoManager.getInstalled(pluginKey)?.manifest.homepage,
+    );
+  }
+
+  Future<void> invalidateCachedCover({
     required String pluginKey,
     required String coverUrl,
   }) async {
-    if (coverUrl.trim().isEmpty) return null;
+    await imageService.invalidateCachedCover(
+      pluginKey: pluginKey,
+      url: coverUrl,
+      fallbackOrigin: repoManager.getInstalled(pluginKey)?.manifest.homepage,
+    );
+  }
+
+  Future<File?> fetchCoverFile({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+  }) async {
+    final hasAny = coverUrl.trim().isNotEmpty || fallbackUrls.any((u) => u.trim().isNotEmpty);
+    if (!hasAny) return null;
     await ensureInitialized();
     final plugin = repoManager.getInstalled(pluginKey);
     if (plugin == null) return null;
@@ -835,6 +865,8 @@ class PluginController extends StateNotifier<PluginState> {
       pluginKey: pluginKey,
       bridge: bridge,
       url: coverUrl,
+      fallbackUrls: fallbackUrls,
+      fallbackOrigin: plugin.manifest.homepage,
       headers: plugin.manifest.imageHeaders,
       decrypt: plugin.manifest.imageDecrypt,
     );

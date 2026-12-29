@@ -7,9 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
+import '../../data/sources/comic_data_source.dart';
 import '../../plugins/models/plugin_models.dart';
 import '../../plugins/providers/plugin_controller.dart';
 import '../theme/liquid_glass_theme.dart';
+import '../widgets/comic_widgets.dart';
 import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 import 'plugin_detail_screen.dart';
@@ -92,9 +94,10 @@ class _PluginAggregateSearchScreenState
     final gen = ++_searchGen;
     _submittedQuery = query;
 
+    final typeFilter = _typeFilter;
     final targets = ref.read(pluginControllerProvider).enabledPlugins.where((p) {
       if (!p.manifest.capabilities.search) return false;
-      if (_typeFilter != 'all' && p.manifest.type.name != _typeFilter) return false;
+      if (!p.manifest.matchesFilter(typeFilter)) return false;
       return true;
     }).toList(growable: false);
 
@@ -112,7 +115,7 @@ class _PluginAggregateSearchScreenState
         if (!mounted || gen != _searchGen) return;
         final idx = nextIdx++;
         if (idx >= targets.length) return;
-        await _searchOne(gen, idx, targets[idx], query);
+        await _searchOne(gen, idx, targets[idx], query, typeFilter);
       }
     }
 
@@ -127,13 +130,23 @@ class _PluginAggregateSearchScreenState
     int idx,
     InstalledPluginRecord plugin,
     String query,
+    String typeFilter,
   ) async {
     final token = CancelToken();
     _cancelTokens[plugin.key] = token;
     try {
       final page = await ref
           .read(pluginControllerProvider.notifier)
-          .search(plugin.key, keyword: query, page: 1, cancelToken: token)
+          .search(
+            plugin.key,
+            keyword: query,
+            page: 1,
+            mediaType:
+                (typeFilter != 'all' && plugin.manifest.type == PluginMediaType.mixed)
+                    ? typeFilter
+                    : null,
+            cancelToken: token,
+          )
           .timeout(_perPluginTimeout);
       if (!mounted || gen != _searchGen || token.isCancelled) return;
       setState(() {
@@ -178,7 +191,7 @@ class _PluginAggregateSearchScreenState
       copy[idx] = _SourceSearchResult(plugin: plugin, loading: true);
       _results = copy;
     });
-    unawaited(_searchOne(gen, idx, plugin, _submittedQuery));
+    unawaited(_searchOne(gen, idx, plugin, _submittedQuery, _typeFilter));
   }
 
   @override
@@ -186,6 +199,9 @@ class _PluginAggregateSearchScreenState
     final i18n = ref.watch(appI18nProvider);
     final blockedRules =
         ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final isBlurPrivacy = ref.watch(
+      hybridControllerProvider.select((s) => s.settings.coverPrivacyMode == CoverPrivacyMode.blur),
+    );
     final compiledRules = compileBlockRules(blockedRules);
     final desktop = isDesktopLayout(context);
 
@@ -268,7 +284,7 @@ class _PluginAggregateSearchScreenState
                   separatorBuilder: (_, __) => const SizedBox(height: 14),
                   itemBuilder: (ctx, idx) {
                     final r = _results[idx];
-                    final visibleItems = compiledRules.isEmpty
+                    final blockFiltered = compiledRules.isEmpty
                         ? r.items
                         : r.items
                             .where(
@@ -283,6 +299,14 @@ class _PluginAggregateSearchScreenState
                                   null,
                             )
                             .toList(growable: false);
+                    final visibleItems =
+                        (_typeFilter != 'all' && r.plugin.manifest.type == PluginMediaType.mixed)
+                            ? blockFiltered
+                                .where(
+                                  (it) => it.mediaType == null || it.mediaType!.name == _typeFilter,
+                                )
+                                .toList(growable: false)
+                            : blockFiltered;
                     return LiquidSolidCard(
                       padding: const EdgeInsets.all(14),
                       child: Column(
@@ -301,7 +325,7 @@ class _PluginAggregateSearchScreenState
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  '${r.plugin.manifest.name} · ${pluginMediaTypeLabel(r.plugin.manifest.type)}',
+                                  '${r.plugin.manifest.name} · ${pluginManifestTypeSummary(r.plugin.manifest)}',
                                   style: const TextStyle(
                                     fontSize: 14.5,
                                     fontWeight: FontWeight.w700,
@@ -345,10 +369,25 @@ class _PluginAggregateSearchScreenState
                             const SizedBox(height: 10),
                             Builder(
                               builder: (_) {
+                                PluginMediaType itemType(PluginWorkItem it) {
+                                  if (it.mediaType == null &&
+                                      _typeFilter != 'all' &&
+                                      r.plugin.manifest.type == PluginMediaType.mixed) {
+                                    final parsed = PluginMediaType.tryParseConcrete(_typeFilter);
+                                    if (parsed != null) return parsed;
+                                  }
+                                  return resolvePluginWorkMediaType(
+                                    manifest: r.plugin.manifest,
+                                    preview: it,
+                                  );
+                                }
                                 bool isLandscapeCard(PluginWorkItem it) =>
                                     (it.coverAspect != null && it.coverAspect! > 1.15) ||
                                     (it.coverAspect == null &&
-                                        r.plugin.manifest.type == PluginMediaType.video);
+                                        itemType(it) == PluginMediaType.video);
+                                final showMediaBadge =
+                                    r.plugin.manifest.type == PluginMediaType.mixed &&
+                                        _typeFilter == 'all';
                                 final allLandscape = visibleItems.every(isLandscapeCard);
                                 return SizedBox(
                                   height: allLandscape ? 148 : 174,
@@ -358,6 +397,7 @@ class _PluginAggregateSearchScreenState
                                     separatorBuilder: (_, __) => const SizedBox(width: 10),
                                     itemBuilder: (_, itemIdx) {
                                       final item = visibleItems[itemIdx];
+                                      final resolvedType = itemType(item);
                                       final isLandscapeItem = isLandscapeCard(item);
                                       return GestureDetector(
                                         onTap: () => Navigator.of(ctx, rootNavigator: true).push(
@@ -365,7 +405,9 @@ class _PluginAggregateSearchScreenState
                                             builder: (_) => PluginDetailScreen(
                                               pluginKey: r.plugin.key,
                                               workId: item.id,
-                                              preview: item,
+                                              preview: item.mediaType != null
+                                                  ? item
+                                                  : item.withMediaType(resolvedType),
                                             ),
                                           ),
                                         ),
@@ -375,7 +417,7 @@ class _PluginAggregateSearchScreenState
                                             crossAxisAlignment: CrossAxisAlignment.stretch,
                                             children: [
                                               Expanded(
-                                                child: item.duration.isNotEmpty
+                                                child: (item.duration.isNotEmpty || showMediaBadge)
                                                     ? Stack(
                                                         fit: StackFit.expand,
                                                         children: [
@@ -384,16 +426,35 @@ class _PluginAggregateSearchScreenState
                                                             url: item.cover,
                                                             borderRadius: 10,
                                                             fallbackIcon: pluginMediaTypeIcon(
-                                                              r.plugin.manifest.type,
+                                                              resolvedType,
                                                             ),
                                                           ),
-                                                          Positioned(
-                                                            right: 5,
-                                                            bottom: 5,
-                                                            child: PluginCoverDurationBadge(
-                                                              duration: item.duration,
+                                                          if (showMediaBadge)
+                                                            Positioned(
+                                                              left: 5,
+                                                              top: 5,
+                                                              child: IgnorePointer(
+                                                                child: PluginMediaTypeBadge(
+                                                                  mediaType: resolvedType,
+                                                                  compact: true,
+                                                                  overlay: true,
+                                                                ),
+                                                              ),
                                                             ),
-                                                          ),
+                                                          if (item.duration.isNotEmpty)
+                                                            Positioned(
+                                                              right: (isBlurPrivacy && item.cover.trim().isNotEmpty)
+                                                                  ? 40
+                                                                  : 5,
+                                                              bottom: (isBlurPrivacy && item.cover.trim().isNotEmpty)
+                                                                  ? 8
+                                                                  : 5,
+                                                              child: IgnorePointer(
+                                                                child: PluginCoverDurationBadge(
+                                                                  duration: item.duration,
+                                                                ),
+                                                              ),
+                                                            ),
                                                         ],
                                                       )
                                                     : PluginCoverImage(
@@ -401,18 +462,19 @@ class _PluginAggregateSearchScreenState
                                                         url: item.cover,
                                                         borderRadius: 10,
                                                         fallbackIcon: pluginMediaTypeIcon(
-                                                          r.plugin.manifest.type,
+                                                          resolvedType,
                                                         ),
                                                       ),
                                               ),
                                               const SizedBox(height: 5),
-                                              Text(
-                                                i18n.td(item.title),
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
+                                              FixedLineTextSlot(
+                                                text: i18n.td(item.title),
+                                                lines: 2,
+                                                style: TextStyle(
                                                   fontSize: 11.5,
                                                   fontWeight: FontWeight.w500,
+                                                  height: 1.22,
+                                                  color: LiquidTokens.ink(ctx),
                                                 ),
                                               ),
                                             ],

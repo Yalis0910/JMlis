@@ -21,6 +21,7 @@ Future<void> showAppUpdateSheet(
   await showAdaptiveSheet<void>(
     context: context,
     maxWidth: 520,
+    useRootNavigator: true,
     builder: (ctx) => _AppUpdateSheet(
       release: release,
       onIgnoreVersion: onIgnoreVersion,
@@ -548,15 +549,34 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
           ),
         ),
       );
-    if (isDialog) return inner;
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(
-        top: Radius.circular(LiquidTokens.radiusSheet),
-      ),
-      child: LiquidGlassSurface(
-        variant: LiquidGlassVariant.tinted,
-        borderRadius: LiquidTokens.radiusSheet,
-        child: inner,
+    if (isDialog) {
+      return PopScope(
+        canPop: !_downloading,
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          child: inner,
+        ),
+      );
+    }
+    return PopScope(
+      canPop: !_downloading,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+        ),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(LiquidTokens.radiusSheet),
+          ),
+          child: LiquidGlassSurface(
+            variant: LiquidGlassVariant.tinted,
+            borderRadius: LiquidTokens.radiusSheet,
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: inner,
+            ),
+          ),
+        ),
       ),
     );
   }

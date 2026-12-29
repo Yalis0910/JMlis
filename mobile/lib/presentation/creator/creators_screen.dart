@@ -129,6 +129,7 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
     final i18n = ref.watch(appI18nProvider);
     final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
     final gridMetrics = resolveComicGridMetrics(resolveComicGridColumns(context, gridSetting));
+    final hasAnyAuthor = _works.any((w) => w.authorName.isNotEmpty);
     final langOptions = extractCreatorFilterOptions(_filters, const ['lang', 'langs', 'language', 'languages']);
     final sourceOptions = extractCreatorFilterOptions(_filters, const ['source', 'sources', 'platform', 'platforms']);
 
@@ -641,22 +642,20 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
                                     const SizedBox(height: 7),
                                     Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 3),
-                                      child: Text(
-                                        i18n.td(w.name),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
+                                      child: FixedLineTextSlot(
+                                        text: i18n.td(w.name),
+                                        lines: 2,
                                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                                       ),
                                     ),
-                                    if (w.authorName.isNotEmpty) ...[
+                                    if (hasAnyAuthor) ...[
                                       const SizedBox(height: 2),
                                       Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 3),
-                                        child: Text(
-                                          i18n.td(w.authorName),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(ctx)),
+                                        child: FixedLineTextSlot(
+                                          text: w.authorName.isNotEmpty ? i18n.td(w.authorName) : '',
+                                          lines: 1,
+                                          style: TextStyle(fontSize: 11.5, height: 1.22, color: LiquidTokens.muted(ctx)),
                                         ),
                                       ),
                                     ],
@@ -704,19 +703,17 @@ class _CreatorsScreenState extends ConsumerState<CreatorsScreen> {
                                 ),
                               ),
                               const SizedBox(height: 7),
-                              Text(
-                                i18n.td(w.name),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              FixedLineTextSlot(
+                                text: i18n.td(w.name),
+                                lines: 2,
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
                               ),
-                              if (w.authorName.isNotEmpty) ...[
+                              if (hasAnyAuthor) ...[
                                 const SizedBox(height: 2),
-                                Text(
-                                  i18n.td(w.authorName),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11, color: LiquidTokens.muted(ctx)),
+                                FixedLineTextSlot(
+                                  text: w.authorName.isNotEmpty ? i18n.td(w.authorName) : '',
+                                  lines: 1,
+                                  style: TextStyle(fontSize: 11, height: 1.22, color: LiquidTokens.muted(ctx)),
                                 ),
                               ],
                             ],

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/i18n/app_i18n.dart';
 import '../../data/models/comic_models.dart';
 import '../../data/repositories/hybrid_controller.dart';
+import '../../data/sources/comic_data_source.dart';
 import '../../plugins/models/plugin_models.dart';
 import '../../plugins/providers/plugin_controller.dart';
 import '../../plugins/runtime/browser_transport.dart';
@@ -72,6 +73,8 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
   final Map<int, String> _pageCursors = {};
   bool _loading = false;
   Object? _error;
+  ValueNotifier<List<PluginFilterGroupData>>? _multiFilterNotifier;
+  List<PluginFilterGroupData> Function()? _multiFilterBuilder;
 
   @override
   void initState() {
@@ -156,6 +159,14 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
     return opt.options;
   }
 
+  void _notifyMultiFilterListeners() {
+    final notifier = _multiFilterNotifier;
+    final builder = _multiFilterBuilder;
+    if (notifier != null && builder != null) {
+      notifier.value = builder();
+    }
+  }
+
   void _ensureDynamicOptions(PluginManifest m) {
     if (!m.capabilities.filterOptions) return;
     if (_mode == _BrowseMode.localShelf || _mode == _BrowseMode.originFavorites) return;
@@ -175,6 +186,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
         continue;
       }
       _loadingDynamicKeys.add(cacheKey);
+      _notifyMultiFilterListeners();
       if (mounted) setState(() {});
       unawaited(() async {
         try {
@@ -188,11 +200,13 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
               );
           if (mounted && choices.isNotEmpty) {
             setState(() => _dynamicOptions[cacheKey] = choices);
+            _notifyMultiFilterListeners();
           }
         } catch (_) {
           // Keep static fallback choices when dynamic option loading fails.
         } finally {
           _loadingDynamicKeys.remove(cacheKey);
+          _notifyMultiFilterListeners();
           if (mounted) setState(() {});
         }
       }());
@@ -291,6 +305,9 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
     if (!_suggestCancel.isCancelled) _suggestCancel.cancel('disposed');
     if (!_activeCancel.isCancelled) _activeCancel.cancel('disposed');
     if (!_foldersCancel.isCancelled) _foldersCancel.cancel('disposed');
+    _multiFilterNotifier?.dispose();
+    _multiFilterNotifier = null;
+    _multiFilterBuilder = null;
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -345,13 +362,31 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
     });
   }
 
-  bool _useLandscapeGrid(PluginManifest m, List<PluginWorkItem> items) {
+  bool _useLandscapeGrid(
+    PluginManifest m,
+    List<PluginWorkItem> items,
+    PluginFeedDef? activeFeed,
+  ) {
     final withAspect = items.where((it) => it.coverAspect != null).toList(growable: false);
     if (withAspect.isNotEmpty) {
       final landscapeCount = withAspect.where((it) => it.coverAspect! > 1.15).length;
       return landscapeCount * 2 >= withAspect.length;
     }
-    return m.type == PluginMediaType.video;
+    if (items.isNotEmpty) {
+      final videoCount = items
+          .where(
+            (it) =>
+                resolvePluginWorkMediaType(
+                  manifest: m,
+                  preview: it,
+                  feed: activeFeed,
+                ) ==
+                PluginMediaType.video,
+          )
+          .length;
+      return videoCount * 2 >= items.length;
+    }
+    return (activeFeed?.mediaType ?? m.type) == PluginMediaType.video;
   }
 
   bool _isBlockedByRules(PluginWorkItem item, List<ParsedBlockRule> compiledRules) {
@@ -539,83 +574,351 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
         '${(p.positionSeconds ~/ 60).toString().padLeft(2, '0')}:${(p.positionSeconds % 60).toString().padLeft(2, '0')}',
       PluginMediaType.novel => '第 ${p.pageIndex + 1} 章',
       PluginMediaType.comic => '第 ${p.pageIndex + 1} 页',
+      PluginMediaType.mixed => '第 ${p.pageIndex + 1} 页',
     };
   }
 
-  Widget _buildFilterRow({
+  static const int _inlineFilterMaxChoices = 6;
+
+  String _defaultValueFor(PluginFilterDef opt, List<PluginOptionChoice> choices) {
+    if (choices.any((c) => c.value == opt.defaultValue)) return opt.defaultValue;
+    if (opt.defaultValue.isNotEmpty) return opt.defaultValue;
+    if (choices.isNotEmpty) return choices.first.value;
+    return '';
+  }
+
+  String _effectiveValueFor(
+    PluginFilterDef opt,
+    List<PluginOptionChoice> choices,
+    String? rawValue,
+  ) {
+    if (rawValue != null) return rawValue;
+    return _defaultValueFor(opt, choices);
+  }
+
+  String _choiceLabelFor(List<PluginOptionChoice> choices, String value) {
+    final found = choices.where((c) => c.value == value).firstOrNull;
+    if (found != null && found.label.isNotEmpty) return found.label;
+    if (value.isNotEmpty) return value;
+    return '默认';
+  }
+
+  List<PluginFilterGroupData> _buildFilterGroups({
+    required String scope,
+    required String? feed,
+    required List<PluginFilterDef> defs,
+    required String? Function(String key) readRawValue,
+  }) {
+    final groups = <PluginFilterGroupData>[];
+    for (final opt in defs) {
+      final choices = _choicesFor(scope, feed, opt);
+      final loading = _loadingDynamicKeys.contains(_dynamicKey(scope, feed, opt.key));
+      final defaultVal = _defaultValueFor(opt, choices);
+      final effectiveVal = _effectiveValueFor(opt, choices, readRawValue(opt.key));
+      groups.add(
+        PluginFilterGroupData(
+          key: opt.key,
+          label: opt.label,
+          selectedValue: effectiveVal,
+          defaultValue: defaultVal,
+          choices: choices,
+          loading: loading,
+        ),
+      );
+    }
+    return groups;
+  }
+
+  Widget _buildFilterSection({
     required BuildContext context,
     required String scope,
     required String? feed,
-    required PluginFilterDef opt,
-    required String? selectedValue,
-    required ValueChanged<String> onSelect,
-    required bool desktop,
+    required List<PluginFilterDef> defs,
+    required String? Function(String key) readRawValue,
+    required void Function(Map<String, String> updates) onApplyValues,
+    required VoidCallback onResetAll,
   }) {
-    final key = _dynamicKey(scope, feed, opt.key);
-    final loading = _loadingDynamicKeys.contains(key);
-    final choices = _choicesFor(scope, feed, opt);
-    final chips = <Widget>[
-      for (final choice in choices)
-        Padding(
-          padding: const EdgeInsets.only(right: 6, bottom: 2),
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              minimumSize: Size.zero,
-              color: selectedValue == choice.value
-                  ? LiquidTokens.accentSoft(context)
-                  : LiquidTokens.solid(context),
-              borderRadius: BorderRadius.circular(999),
-              onPressed: () => onSelect(choice.value),
-              child: Text(
-                choice.label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: selectedValue == choice.value ? FontWeight.w600 : FontWeight.w500,
-                  color: selectedValue == choice.value
-                      ? LiquidTokens.accentStrong(context)
-                      : LiquidTokens.muted(context),
-                ),
-              ),
-            ),
-          ),
-        ),
-    ];
+    if (defs.isEmpty) return const SizedBox.shrink();
 
-    final label = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '${opt.label}：',
-          style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-        ),
-        if (loading) ...[
-          const SizedBox(width: 2),
-          const CupertinoActivityIndicator(radius: 7),
-          const SizedBox(width: 6),
-        ],
-      ],
+    final groups = _buildFilterGroups(
+      scope: scope,
+      feed: feed,
+      defs: defs,
+      readRawValue: readRawValue,
     );
 
-    if (desktop && choices.length > 8) {
+    if (groups.length == 1 && groups.first.choices.length <= _inlineFilterMaxChoices) {
+      final g = groups.first;
       return Padding(
         padding: const EdgeInsets.only(top: 6),
-        child: Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          runSpacing: 6,
-          children: [label, ...chips],
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${g.label}：',
+                    style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
+                  ),
+                  if (g.loading) ...[
+                    const SizedBox(width: 2),
+                    const CupertinoActivityIndicator(radius: 7),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+              for (final choice in g.choices)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6, bottom: 2),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: Size.zero,
+                      color: g.selectedValue == choice.value
+                          ? LiquidTokens.accentSoft(context)
+                          : LiquidTokens.solid(context),
+                      borderRadius: BorderRadius.circular(999),
+                      onPressed: () {
+                        if (choice.value == g.selectedValue) return;
+                        onApplyValues({g.key: choice.value});
+                      },
+                      child: Text(
+                        choice.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              g.selectedValue == choice.value ? FontWeight.w600 : FontWeight.w500,
+                          color: g.selectedValue == choice.value
+                              ? LiquidTokens.accentStrong(context)
+                              : LiquidTokens.muted(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       );
     }
 
+    final modifiedCount = groups.where((g) => g.selectedValue != g.defaultValue).length;
+
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [label, ...chips],
-        ),
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final g in groups)
+            Builder(
+              builder: (ctx) {
+                final isModified = g.selectedValue != g.defaultValue;
+                final selectedLabel = _choiceLabelFor(g.choices, g.selectedValue);
+                final bgColor = isModified
+                    ? LiquidTokens.accentSoft(ctx)
+                    : LiquidTokens.solid(ctx);
+                final borderColor = isModified
+                    ? LiquidTokens.accentStrong(ctx).withValues(alpha: 0.28)
+                    : LiquidTokens.separator(ctx);
+                final labelColor = isModified
+                    ? LiquidTokens.accentStrong(ctx)
+                    : LiquidTokens.muted(ctx);
+                final valueColor = isModified
+                    ? LiquidTokens.accentStrong(ctx)
+                    : LiquidTokens.ink(ctx);
+                return MouseRegion(
+                  cursor: g.choices.isNotEmpty
+                      ? SystemMouseCursors.click
+                      : SystemMouseCursors.basic,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: borderColor, width: 0.8),
+                    ),
+                    child: CupertinoButton(
+                      key: ValueKey('plugin_filter_pill_${scope}_${g.key}'),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      minimumSize: Size.zero,
+                      borderRadius: BorderRadius.circular(999),
+                      onPressed: g.choices.isEmpty
+                          ? null
+                          : () async {
+                              final picked = await showPluginSingleFilterSheet(
+                                context: ctx,
+                                title: g.label,
+                                choices: g.choices,
+                                selectedValue: g.selectedValue,
+                              );
+                              if (!mounted || picked == null || picked == g.selectedValue) return;
+                              onApplyValues({g.key: picked});
+                            },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 180),
+                            child: Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(
+                                    text: '${g.label}：',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: labelColor,
+                                    ),
+                                  ),
+                                  TextSpan(
+                                    text: selectedLabel,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: valueColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          if (g.loading)
+                            const CupertinoActivityIndicator(radius: 6.5)
+                          else
+                            Icon(
+                              CupertinoIcons.chevron_down,
+                              size: 11,
+                              color: isModified
+                                  ? LiquidTokens.accentStrong(ctx)
+                                  : LiquidTokens.muted(ctx),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          if (groups.length >= 2)
+            Builder(
+              builder: (ctx) {
+                final hasModified = modifiedCount > 0;
+                return MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: hasModified
+                          ? LiquidTokens.accentSoft(ctx)
+                          : LiquidTokens.elevated(ctx),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: hasModified
+                            ? LiquidTokens.accentStrong(ctx).withValues(alpha: 0.28)
+                            : LiquidTokens.separator(ctx),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: CupertinoButton(
+                      key: ValueKey('plugin_filter_all_btn_$scope'),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      minimumSize: Size.zero,
+                      borderRadius: BorderRadius.circular(999),
+                      onPressed: () async {
+                        final notifier = ValueNotifier<List<PluginFilterGroupData>>(groups);
+                        _multiFilterNotifier?.dispose();
+                        _multiFilterNotifier = notifier;
+                        _multiFilterBuilder = () => _buildFilterGroups(
+                              scope: scope,
+                              feed: feed,
+                              defs: defs,
+                              readRawValue: readRawValue,
+                            );
+                        Map<String, String>? result;
+                        try {
+                          result = await showPluginMultiFilterSheet(
+                            context: ctx,
+                            groups: groups,
+                            groupsListenable: notifier,
+                          );
+                        } finally {
+                          if (identical(_multiFilterNotifier, notifier)) {
+                            _multiFilterNotifier = null;
+                            _multiFilterBuilder = null;
+                          }
+                          notifier.dispose();
+                        }
+                        if (!mounted || result == null) return;
+                        final changed = <String, String>{};
+                        final latestGroups = _buildFilterGroups(
+                          scope: scope,
+                          feed: feed,
+                          defs: defs,
+                          readRawValue: readRawValue,
+                        );
+                        for (final g in latestGroups) {
+                          final nextVal = result[g.key];
+                          if (nextVal != null && nextVal != g.selectedValue) {
+                            changed[g.key] = nextVal;
+                          }
+                        }
+                        if (changed.isNotEmpty) {
+                          onApplyValues(changed);
+                        }
+                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.slider_horizontal_3,
+                            size: 12.5,
+                            color: hasModified
+                                ? LiquidTokens.accentStrong(ctx)
+                                : LiquidTokens.ink(ctx),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            hasModified ? '筛选 ($modifiedCount)' : '筛选',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: hasModified
+                                  ? LiquidTokens.accentStrong(ctx)
+                                  : LiquidTokens.ink(ctx),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          if (modifiedCount > 0)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: CupertinoButton(
+                key: ValueKey('plugin_filter_reset_btn_$scope'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                minimumSize: Size.zero,
+                onPressed: onResetAll,
+                child: Text(
+                  '重置',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: LiquidTokens.muted(context),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -623,12 +926,20 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
   Widget _buildEditorialCard({
     required BuildContext context,
     required PluginManifest manifest,
+    required PluginFeedDef? activeFeed,
+    required bool showMediaBadge,
     required PluginWorkItem item,
     required AppI18n i18n,
     required Color accentColor,
     required bool fixedHeight,
+    required bool isBlurPrivacy,
     VoidCallback? onRemoveLocalFavorite,
   }) {
+    final itemType = resolvePluginWorkMediaType(
+      manifest: manifest,
+      preview: item,
+      feed: activeFeed,
+    );
     final metaParts = <String>[
       if (item.authors.isNotEmpty) item.authors.join(' / '),
       if (item.category.isNotEmpty) item.category,
@@ -639,7 +950,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
       if (item.cover.isEmpty && item.duration.isNotEmpty) item.duration,
     ];
     final landscapeCover = (item.coverAspect != null && item.coverAspect! > 1.15) ||
-        (item.coverAspect == null && manifest.type == PluginMediaType.video);
+        (item.coverAspect == null && itemType == PluginMediaType.video);
     final coverW = landscapeCover ? 124.0 : 72.0;
     final coverH = landscapeCover ? 76.0 : 104.0;
     final hasMeta = metaParts.isNotEmpty;
@@ -667,8 +978,12 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                 ),
               ),
             ),
+            if (showMediaBadge) ...[
+              const SizedBox(width: 6),
+              PluginMediaTypeBadge(mediaType: itemType, compact: true),
+            ],
             if (item.badge.isNotEmpty) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
@@ -762,7 +1077,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
             builder: (_) => PluginDetailScreen(
               pluginKey: widget.pluginKey,
               workId: item.id,
-              preview: item,
+              preview: item.mediaType != null ? item : item.withMediaType(itemType),
             ),
           ),
         ),
@@ -786,12 +1101,17 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                               width: coverW,
                               height: coverH,
                               borderRadius: 10,
-                              fallbackIcon: pluginMediaTypeIcon(manifest.type),
+                              fallbackIcon: pluginMediaTypeIcon(itemType),
                             ),
                             Positioned(
-                              right: 4,
-                              bottom: 4,
-                              child: PluginCoverDurationBadge(duration: item.duration),
+                              top: (isBlurPrivacy && !landscapeCover) ? 4 : null,
+                              right: (isBlurPrivacy && landscapeCover) ? 40 : 4,
+                              bottom: (isBlurPrivacy && !landscapeCover)
+                                  ? null
+                                  : (isBlurPrivacy ? 8 : 4),
+                              child: IgnorePointer(
+                                child: PluginCoverDurationBadge(duration: item.duration),
+                              ),
                             ),
                           ],
                         ),
@@ -802,7 +1122,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                         width: coverW,
                         height: coverH,
                         borderRadius: 10,
-                        fallbackIcon: pluginMediaTypeIcon(manifest.type),
+                        fallbackIcon: pluginMediaTypeIcon(itemType),
                       ),
                 const SizedBox(width: 12),
               ] else
@@ -862,6 +1182,10 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
     final m = plugin.manifest;
     final i18n = ref.watch(appI18nProvider);
     final blockedRules = ref.watch(hybridControllerProvider.select((s) => s.settings.blockedTags));
+    final gridSetting = ref.watch(hybridControllerProvider.select((s) => s.settings.gridColumns));
+    final isBlurPrivacy = ref.watch(
+      hybridControllerProvider.select((s) => s.settings.coverPrivacyMode == CoverPrivacyMode.blur),
+    );
     final compiledRules = compileBlockRules(blockedRules);
     final libState = ref.watch(pluginLibraryProvider);
     final localFavorites = libState.favoritesForPlugin(widget.pluginKey);
@@ -895,6 +1219,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
           authors: fav.authors,
           category: fav.category,
           badge: prog != null ? _formatProgressBadge(prog) : '',
+          mediaType: fav.mediaType.isConcrete ? fav.mediaType : null,
         );
       }).toList(growable: false);
     } else {
@@ -902,8 +1227,14 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
           _items.where((it) => !_isBlockedByRules(it, compiledRules)).toList(growable: false);
     }
 
-    final activeFeed = m.feeds.where((f) => f.key == _feedKey).firstOrNull;
-    final isList = (_layoutOverride ?? m.browseLayout) == 'list';
+    final activeFeed = _mode == _BrowseMode.feed
+        ? m.feeds.where((f) => f.key == _feedKey).firstOrNull
+        : null;
+    final defaultLayout = activeFeed?.layout ??
+        (activeFeed?.mediaType == PluginMediaType.novel ? 'list' : m.browseLayout);
+    final isList = (_layoutOverride ?? defaultLayout) == 'list';
+    final showItemMediaBadge = m.type == PluginMediaType.mixed &&
+        (_mode != _BrowseMode.feed || activeFeed?.mediaType == null);
     final accentColor = parsePluginColor(m.color, LiquidTokens.scene(context));
 
     final controls = Padding(
@@ -973,7 +1304,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
               ],
             ),
           ],
-          if (!isSearchMode) ...[
+          if (!isSearchMode && m.feeds.isNotEmpty) ...[
             const SizedBox(height: 10),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -998,6 +1329,9 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                               _mode = _BrowseMode.feed;
                               _lastNonSearchMode = _BrowseMode.feed;
                               _feedKey = feed.key;
+                              if (m.type == PluginMediaType.mixed) {
+                                _layoutOverride = null;
+                              }
                               _initFeedOptions(m);
                             });
                             _ensureDynamicOptions(m);
@@ -1012,106 +1346,6 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                                   ? CupertinoColors.white
                                   : LiquidTokens.ink(context),
                             ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                        minimumSize: Size.zero,
-                        color: isLocalShelfMode
-                            ? LiquidTokens.scene(context)
-                            : LiquidTokens.elevated(context),
-                        borderRadius: BorderRadius.circular(999),
-                        onPressed: () {
-                          if (isLocalShelfMode) return;
-                          _enterLocalShelfMode();
-                        },
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              isLocalShelfMode
-                                  ? CupertinoIcons.collections_solid
-                                  : CupertinoIcons.collections,
-                              size: 13.5,
-                              color: isLocalShelfMode
-                                  ? CupertinoColors.white
-                                  : LiquidTokens.ink(context),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '本地书架',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: isLocalShelfMode
-                                    ? CupertinoColors.white
-                                    : LiquidTokens.ink(context),
-                              ),
-                            ),
-                            if (localFavorites.isNotEmpty) ...[
-                              const SizedBox(width: 4),
-                              Text(
-                                '(${localFavorites.length})',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: isLocalShelfMode
-                                      ? CupertinoColors.white.withValues(alpha: 0.9)
-                                      : LiquidTokens.muted(context),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (m.capabilities.favorites)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: CupertinoButton(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                          minimumSize: Size.zero,
-                          color: isOriginFavMode
-                              ? LiquidTokens.scene(context)
-                              : LiquidTokens.elevated(context),
-                          borderRadius: BorderRadius.circular(999),
-                          onPressed: () {
-                            if (isOriginFavMode) return;
-                            _enterFavoritesMode(m);
-                          },
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                isOriginFavMode
-                                    ? CupertinoIcons.bookmark_fill
-                                    : CupertinoIcons.bookmark,
-                                size: 13.5,
-                                color: isOriginFavMode
-                                    ? CupertinoColors.white
-                                    : LiquidTokens.ink(context),
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                '原站收藏',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: isOriginFavMode
-                                      ? CupertinoColors.white
-                                      : LiquidTokens.ink(context),
-                                ),
-                              ),
-                            ],
                           ),
                         ),
                       ),
@@ -1175,22 +1409,33 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
           ],
           if (_mode == _BrowseMode.feed &&
               activeFeed != null &&
-              activeFeed.options.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            for (final opt in activeFeed.options)
-              _buildFilterRow(
-                context: context,
-                scope: 'feed',
-                feed: _feedKey,
-                opt: opt,
-                selectedValue: _feedOptions[opt.key],
-                desktop: desktop,
-                onSelect: (value) {
-                  setState(() => _feedOptions[opt.key] = value);
-                  _resetAndLoad();
-                },
-              ),
-          ],
+              activeFeed.options.isNotEmpty)
+            _buildFilterSection(
+              context: context,
+              scope: 'feed',
+              feed: _feedKey,
+              defs: activeFeed.options,
+              readRawValue: (key) => _feedOptions[key],
+              onApplyValues: (updates) {
+                setState(() {
+                  _feedOptions.addAll(updates);
+                });
+                _resetAndLoad();
+              },
+              onResetAll: () {
+                setState(() {
+                  for (final opt in activeFeed.options) {
+                    final defVal = _defaultValueFor(opt, _choicesFor('feed', _feedKey, opt));
+                    if (defVal.isNotEmpty) {
+                      _feedOptions[opt.key] = defVal;
+                    } else {
+                      _feedOptions.remove(opt.key);
+                    }
+                  }
+                });
+                _resetAndLoad();
+              },
+            ),
           if (isOriginFavMode &&
               m.capabilities.favoriteFolders &&
               (_favoriteFolders.isNotEmpty || _loadingFavoriteFolders)) ...[
@@ -1299,22 +1544,33 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
               ),
             ),
           ],
-          if (isSearchMode && m.searchFilters.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            for (final f in m.searchFilters)
-              _buildFilterRow(
-                context: context,
-                scope: 'search',
-                feed: null,
-                opt: f,
-                selectedValue: _searchFilters[f.key]?.toString(),
-                desktop: desktop,
-                onSelect: (value) {
-                  setState(() => _searchFilters[f.key] = value);
-                  _resetAndLoad();
-                },
-              ),
-          ],
+          if (isSearchMode && m.searchFilters.isNotEmpty)
+            _buildFilterSection(
+              context: context,
+              scope: 'search',
+              feed: null,
+              defs: m.searchFilters,
+              readRawValue: (key) => _searchFilters[key]?.toString(),
+              onApplyValues: (updates) {
+                setState(() {
+                  _searchFilters.addAll(updates);
+                });
+                _resetAndLoad();
+              },
+              onResetAll: () {
+                setState(() {
+                  for (final f in m.searchFilters) {
+                    final defVal = _defaultValueFor(f, _choicesFor('search', null, f));
+                    if (defVal.isNotEmpty) {
+                      _searchFilters[f.key] = defVal;
+                    } else {
+                      _searchFilters.remove(f.key);
+                    }
+                  }
+                });
+                _resetAndLoad();
+              },
+            ),
         ],
       ),
     );
@@ -1459,10 +1715,13 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                     (itemCtx, idx) => _buildEditorialCard(
                       context: itemCtx,
                       manifest: m,
+                      activeFeed: activeFeed,
+                      showMediaBadge: showItemMediaBadge,
                       item: visibleItems[idx],
                       i18n: i18n,
                       accentColor: accentColor,
                       fixedHeight: true,
+                      isBlurPrivacy: isBlurPrivacy,
                       onRemoveLocalFavorite: isLocalShelfMode
                           ? () => unawaited(
                                 ref
@@ -1481,10 +1740,13 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                 itemBuilder: (itemCtx, idx) => _buildEditorialCard(
                   context: itemCtx,
                   manifest: m,
+                  activeFeed: activeFeed,
+                  showMediaBadge: showItemMediaBadge,
                   item: visibleItems[idx],
                   i18n: i18n,
                   accentColor: accentColor,
                   fixedHeight: false,
+                  isBlurPrivacy: isBlurPrivacy,
                   onRemoveLocalFavorite: isLocalShelfMode
                       ? () => unawaited(
                             ref
@@ -1506,10 +1768,13 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
             itemBuilder: (itemCtx, idx) => _buildEditorialCard(
               context: itemCtx,
               manifest: m,
+              activeFeed: activeFeed,
+              showMediaBadge: showItemMediaBadge,
               item: visibleItems[idx],
               i18n: i18n,
               accentColor: accentColor,
               fixedHeight: false,
+              isBlurPrivacy: isBlurPrivacy,
               onRemoveLocalFavorite: isLocalShelfMode
                   ? () => unawaited(
                         ref
@@ -1522,185 +1787,251 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
         );
       }
     } else {
-      final landscapeGrid = _useLandscapeGrid(m, visibleItems);
+      final landscapeGrid = _useLandscapeGrid(m, visibleItems, activeFeed);
+      final viewportWidth = MediaQuery.sizeOf(context).width;
+      final subMetas = visibleItems
+          .map(
+            (item) => [
+              if (item.authors.isNotEmpty) item.authors.first,
+              if (item.pages != null) '${item.pages}P',
+              if (item.views != null && item.views! > 0) '${formatPluginCount(item.views!)}次',
+              if (item.likes.isNotEmpty) '👍 ${item.likes}',
+              if (item.category.isNotEmpty) i18n.td(item.category),
+              if (item.badge.isNotEmpty) i18n.td(item.badge),
+            ].join(' · '),
+          )
+          .toList(growable: false);
+      final hasAnySubMeta = subMetas.any((s) => s.isNotEmpty);
       contentSliver = SliverPadding(
         padding: EdgeInsets.fromLTRB(desktop ? 0 : 16, 4, desktop ? 0 : 16, 16),
-        sliver: SliverGrid(
-          gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: landscapeGrid
-                ? (desktop ? 280 : 240)
-                : (desktop ? 210 : 195),
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: landscapeGrid ? 1.08 : 0.62,
-          ),
-          delegate: SliverChildBuilderDelegate(
-            (ctx, idx) {
-              final item = visibleItems[idx];
-              final subMeta = [
-                if (item.authors.isNotEmpty) item.authors.first,
-                if (item.pages != null) '${item.pages}P',
-                if (item.views != null && item.views! > 0) '${formatPluginCount(item.views!)}次',
-                if (item.likes.isNotEmpty) '👍 ${item.likes}',
-                if (item.category.isNotEmpty) i18n.td(item.category),
-                if (item.badge.isNotEmpty) i18n.td(item.badge),
-              ].join(' · ');
-              return MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => Navigator.of(ctx, rootNavigator: true).push(
-                    CupertinoPageRoute(
-                      builder: (_) => PluginDetailScreen(
-                        pluginKey: widget.pluginKey,
-                        workId: item.id,
-                        preview: item,
+        sliver: SliverLayoutBuilder(
+          builder: (ctx, constraints) {
+            final metrics = resolvePluginGridMetrics(
+              viewportWidth: viewportWidth,
+              contentWidth: constraints.crossAxisExtent,
+              gridColumns: gridSetting,
+              desktop: desktop,
+              landscape: landscapeGrid,
+            );
+            final isCompact = !desktop && metrics.crossAxisCount >= 3;
+            final isUltraCompact = !desktop && metrics.crossAxisCount >= 4;
+            final cardRadius = isUltraCompact ? 10.0 : (isCompact ? 12.0 : 14.0);
+            final cardPad = isUltraCompact ? 4.0 : (isCompact ? 5.0 : 6.0);
+            final coverRadius = isUltraCompact ? 7.0 : (isCompact ? 8.5 : 10.0);
+            final titleSize = isUltraCompact ? 10.5 : (isCompact ? 11.5 : 12.5);
+            final metaSize = isUltraCompact ? 9.5 : (isCompact ? 10.0 : 10.5);
+            final titleGap = isUltraCompact ? 4.0 : (isCompact ? 5.0 : 7.0);
+            final titleMaxLines = (isUltraCompact && landscapeGrid) ? 1 : 2;
+            final removeSize = isCompact ? 22.0 : 26.0;
+            final removeIconSize = isCompact ? 11.0 : 13.0;
+            final removeInset = isCompact ? 4.0 : 6.0;
+
+            return SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: metrics.crossAxisCount,
+                mainAxisSpacing: metrics.mainAxisSpacing,
+                crossAxisSpacing: metrics.crossAxisSpacing,
+                childAspectRatio: metrics.childAspectRatio,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (itemCtx, idx) {
+                  final item = visibleItems[idx];
+                  final itemType = resolvePluginWorkMediaType(
+                    manifest: m,
+                    preview: item,
+                    feed: activeFeed,
+                  );
+                  final subMeta = subMetas[idx];
+                  return MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => Navigator.of(itemCtx, rootNavigator: true).push(
+                        CupertinoPageRoute(
+                          builder: (_) => PluginDetailScreen(
+                            pluginKey: widget.pluginKey,
+                            workId: item.id,
+                            preview: item.mediaType != null ? item : item.withMediaType(itemType),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  child: LiquidSolidCard(
-                    borderRadius: 14,
-                    padding: const EdgeInsets.all(6),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: (isLocalShelfMode || item.duration.isNotEmpty)
-                              ? Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    PluginCoverImage(
+                      child: LiquidSolidCard(
+                        borderRadius: cardRadius,
+                        padding: EdgeInsets.all(cardPad),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: (isLocalShelfMode || item.duration.isNotEmpty || showItemMediaBadge)
+                                  ? Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        PluginCoverImage(
+                                          pluginKey: widget.pluginKey,
+                                          url: item.cover,
+                                          borderRadius: coverRadius,
+                                          allowPreview: !isUltraCompact,
+                                          fallbackIcon: pluginMediaTypeIcon(itemType),
+                                        ),
+                                        if (showItemMediaBadge)
+                                          Positioned(
+                                            top: removeInset,
+                                            left: removeInset,
+                                            child: IgnorePointer(
+                                              child: PluginMediaTypeBadge(
+                                                mediaType: itemType,
+                                                compact: true,
+                                                overlay: true,
+                                              ),
+                                            ),
+                                          ),
+                                        if (isLocalShelfMode)
+                                          Positioned(
+                                            top: removeInset,
+                                            right: removeInset,
+                                            child: GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: () => unawaited(
+                                                ref
+                                                    .read(pluginLibraryProvider.notifier)
+                                                    .removeFavorite(widget.pluginKey, item.id),
+                                              ),
+                                              child: Container(
+                                                width: removeSize,
+                                                height: removeSize,
+                                                decoration: BoxDecoration(
+                                                  color: CupertinoColors.black.withValues(alpha: 0.56),
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                alignment: Alignment.center,
+                                                child: Icon(
+                                                  CupertinoIcons.xmark,
+                                                  size: removeIconSize,
+                                                  color: CupertinoColors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        if (item.duration.isNotEmpty)
+                                          Positioned(
+                                            right: (isBlurPrivacy && !isUltraCompact && item.cover.trim().isNotEmpty)
+                                                ? 40
+                                                : removeInset,
+                                            bottom: (isBlurPrivacy && !isUltraCompact && item.cover.trim().isNotEmpty)
+                                                ? 8
+                                                : removeInset,
+                                            child: IgnorePointer(
+                                              child: PluginCoverDurationBadge(duration: item.duration),
+                                            ),
+                                          ),
+                                      ],
+                                    )
+                                  : PluginCoverImage(
                                       pluginKey: widget.pluginKey,
                                       url: item.cover,
-                                      borderRadius: 10,
-                                      fallbackIcon: pluginMediaTypeIcon(m.type),
+                                      borderRadius: coverRadius,
+                                      allowPreview: !isUltraCompact,
+                                      fallbackIcon: pluginMediaTypeIcon(itemType),
                                     ),
-                                    if (isLocalShelfMode)
-                                      Positioned(
-                                        top: 6,
-                                        right: 6,
-                                        child: GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: () => unawaited(
-                                            ref
-                                                .read(pluginLibraryProvider.notifier)
-                                                .removeFavorite(widget.pluginKey, item.id),
-                                          ),
-                                          child: Container(
-                                            width: 26,
-                                            height: 26,
-                                            decoration: BoxDecoration(
-                                              color: CupertinoColors.black.withValues(alpha: 0.56),
-                                              shape: BoxShape.circle,
-                                            ),
-                                            alignment: Alignment.center,
-                                            child: const Icon(
-                                              CupertinoIcons.xmark,
-                                              size: 13,
-                                              color: CupertinoColors.white,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    if (item.duration.isNotEmpty)
-                                      Positioned(
-                                        right: 6,
-                                        bottom: 6,
-                                        child: PluginCoverDurationBadge(duration: item.duration),
-                                      ),
-                                  ],
-                                )
-                              : PluginCoverImage(
-                                  pluginKey: widget.pluginKey,
-                                  url: item.cover,
-                                  borderRadius: 10,
-                                  fallbackIcon: pluginMediaTypeIcon(m.type),
+                            ),
+                            SizedBox(height: titleGap),
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: isUltraCompact ? 1 : 2),
+                              child: FixedLineTextSlot(
+                                text: i18n.td(item.title),
+                                lines: titleMaxLines,
+                                style: TextStyle(
+                                  fontSize: titleSize,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.22,
+                                  color: LiquidTokens.ink(itemCtx),
                                 ),
-                        ),
-                        const SizedBox(height: 7),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 2),
-                          child: Text(
-                            i18n.td(item.title),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              height: 1.25,
-                              color: LiquidTokens.ink(ctx),
+                              ),
                             ),
-                          ),
+                            if (hasAnySubMeta) ...[
+                              const SizedBox(height: 2),
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: isUltraCompact ? 1 : 2),
+                                child: FixedLineTextSlot(
+                                  text: subMeta,
+                                  lines: 1,
+                                  style: TextStyle(
+                                    fontSize: metaSize,
+                                    height: 1.22,
+                                    color: LiquidTokens.muted(itemCtx),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        if (subMeta.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 2),
-                            child: Text(
-                              subMeta,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 10.5, color: LiquidTokens.muted(ctx)),
-                            ),
-                          ),
-                        ],
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              );
-            },
-            childCount: visibleItems.length,
-          ),
+                  );
+                },
+                childCount: visibleItems.length,
+              ),
+            );
+          },
         ),
       );
     }
 
     final actions = [
-      CupertinoButton(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        minimumSize: Size.zero,
-        onPressed: () {
-          if (isLocalShelfMode) {
-            if (m.feeds.isNotEmpty) {
-              setState(() {
-                _mode = _BrowseMode.feed;
-                _lastNonSearchMode = _BrowseMode.feed;
-              });
-              _ensureDynamicOptions(m);
-              _resetAndLoad();
-            } else if (m.capabilities.favorites) {
-              _enterFavoritesMode(m);
-            }
-          } else {
-            _enterLocalShelfMode();
-          }
-        },
-        child: Icon(
-          isLocalShelfMode ? CupertinoIcons.collections_solid : CupertinoIcons.collections,
-          size: 18,
-          color: isLocalShelfMode ? LiquidTokens.accentStrong(context) : null,
-        ),
-      ),
-      if (m.capabilities.favorites)
-        CupertinoButton(
+      Semantics(
+        button: true,
+        label: '本地书架',
+        child: CupertinoButton(
+          key: const ValueKey('plugin_top_local_shelf_btn'),
           padding: const EdgeInsets.symmetric(horizontal: 6),
           minimumSize: Size.zero,
           onPressed: () {
-            if (isOriginFavMode && m.feeds.isNotEmpty) {
-              setState(() {
-                _mode = _BrowseMode.feed;
-                _lastNonSearchMode = _BrowseMode.feed;
-              });
-              _ensureDynamicOptions(m);
-              _resetAndLoad();
+            if (isLocalShelfMode) {
+              if (m.feeds.isNotEmpty) {
+                setState(() {
+                  _mode = _BrowseMode.feed;
+                  _lastNonSearchMode = _BrowseMode.feed;
+                });
+                _ensureDynamicOptions(m);
+                _resetAndLoad();
+              } else if (m.capabilities.favorites) {
+                _enterFavoritesMode(m);
+              }
             } else {
-              _enterFavoritesMode(m);
+              _enterLocalShelfMode();
             }
           },
           child: Icon(
-            isOriginFavMode ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+            isLocalShelfMode ? CupertinoIcons.collections_solid : CupertinoIcons.collections,
             size: 18,
-            color: isOriginFavMode ? LiquidTokens.accentStrong(context) : null,
+            color: isLocalShelfMode ? LiquidTokens.accentStrong(context) : null,
+          ),
+        ),
+      ),
+      if (m.capabilities.favorites)
+        Semantics(
+          button: true,
+          label: '原站收藏',
+          child: CupertinoButton(
+            key: const ValueKey('plugin_top_origin_favorites_btn'),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: Size.zero,
+            onPressed: () {
+              if (isOriginFavMode && m.feeds.isNotEmpty) {
+                setState(() {
+                  _mode = _BrowseMode.feed;
+                  _lastNonSearchMode = _BrowseMode.feed;
+                });
+                _ensureDynamicOptions(m);
+                _resetAndLoad();
+              } else {
+                _enterFavoritesMode(m);
+              }
+            },
+            child: Icon(
+              isOriginFavMode ? CupertinoIcons.bookmark_fill : CupertinoIcons.bookmark,
+              size: 18,
+              color: isOriginFavMode ? LiquidTokens.accentStrong(context) : null,
+            ),
           ),
         ),
       CupertinoButton(
@@ -1762,7 +2093,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
           if (desktop)
             DesktopPageHeader(
               title: m.name,
-              subtitle: pluginMediaTypeLabel(m.type),
+              subtitle: pluginManifestTypeSummary(m),
               showBack: true,
               onBack: () => Navigator.of(context).maybePop(),
               actions: actions,

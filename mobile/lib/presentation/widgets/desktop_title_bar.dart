@@ -100,7 +100,7 @@ class DesktopTitleBar extends ConsumerWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(6),
                       child: Image.asset(
-                        'assets/icon/app_icon.png',
+                        'assets/icon/app_icon_ui.png',
                         width: 20,
                         height: 20,
                         fit: BoxFit.cover,

@@ -361,6 +361,7 @@ abstract class OfflinePluginDownloadDelegate {
   Future<String> cachePluginCoverToOffline({
     required String pluginKey,
     required String coverUrl,
+    List<String> fallbackUrls = const [],
     required Directory offlineRoot,
     required String storageAlbumId,
   });

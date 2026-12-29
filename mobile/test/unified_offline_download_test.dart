@@ -85,6 +85,22 @@ class _StubPluginController extends PluginController {
   }
 
   @override
+  File? peekCachedCoverSync({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+  }) =>
+      null;
+
+  @override
+  Future<File?> fetchCoverFile({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+  }) async =>
+      null;
+
+  @override
   Future<List<PluginVideoSource>> fetchVideoSources(
     String pluginKey, {
     required String workId,
@@ -811,6 +827,319 @@ void main() {
       expect(ctrl.state.offlineAlbums.length, 2);
       expect(ctrl.state.offlineAlbums.any((g) => g.albumId == videoGroup.albumId), isFalse);
     });
+
+    test('comic download materializes page 1 as cover when remote cover fetch returns empty', () async {
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_comic_cover_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      SharedPreferences.setMockInitialValues({
+        'hybrid_offline_download_dir': tempDir.path,
+      });
+
+      final ctrl = HybridController();
+      addTearDown(ctrl.dispose);
+      ctrl.attachPluginDownloadDelegate(_MockOfflinePluginDelegate());
+
+      for (var i = 0; i < 40; i++) {
+        if (ctrl.state.settings.offlineDownloadDir == tempDir.path) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+
+      await ctrl.enqueuePluginComicOffline(
+        pluginKey: 'wnacg',
+        workId: '101',
+        title: '无远程封面漫画',
+        author: 'A',
+        coverUrl: 'https://img.example.com/broken.jpg',
+        chapters: const [(id: '101', title: '单话', index: 1)],
+      );
+
+      for (var i = 0; i < 80; i++) {
+        final groups = ctrl.state.offlineAlbums;
+        if (groups.isNotEmpty &&
+            groups.first.chapters.isNotEmpty &&
+            !groups.first.hasActiveDownload &&
+            groups.first.localCoverPath.isNotEmpty) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+
+      final group = ctrl.state.offlineAlbums.single;
+      final expectedAlbumId = pluginOfflineAlbumId('wnacg', '101');
+      expect(group.albumId, expectedAlbumId);
+      expect(group.localCoverPath, isNotEmpty);
+      expect(group.localCoverPath.contains('covers${Platform.pathSeparator}$expectedAlbumId'), isTrue);
+      expect(await File(group.localCoverPath).exists(), isTrue);
+
+      final albumsJson = jsonDecode(
+        await File('${tempDir.path}${Platform.pathSeparator}albums.json').readAsString(),
+      ) as Map<String, dynamic>;
+      expect((albumsJson[expectedAlbumId] as Map)['local_cover_path'], group.localCoverPath);
+    });
+
+    test('refreshOfflineState recovers local cover from page 1 for pre-existing comic', () async {
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_recover_cover_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final albumId = pluginOfflineAlbumId('wnacg', '202');
+      final chapterDirId = pluginOfflineChapterDirId('wnacg', '202', '202');
+      final chapterDir = Directory('${tempDir.path}${Platform.pathSeparator}$chapterDirId');
+      await chapterDir.create(recursive: true);
+      await File('${chapterDir.path}${Platform.pathSeparator}1.jpg')
+          .writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+
+      await File('${tempDir.path}${Platform.pathSeparator}albums.json').writeAsString(
+        jsonEncode({
+          albumId: {
+            'album_id': albumId,
+            'title': '已下载无封面',
+            'author': '',
+            'cover_url': 'https://img.example.com/404.jpg',
+            'local_cover_path': '',
+            'folder_id': '',
+            'from_jmlis': false,
+            'updated_at': 100,
+            'plugin_key': 'wnacg',
+            'plugin_work_id': '202',
+          },
+        }),
+      );
+      await File('${tempDir.path}${Platform.pathSeparator}index.json').writeAsString(
+        jsonEncode({
+          chapterDirId: {
+            'album_id': albumId,
+            'album_title': '已下载无封面',
+            'photo_id': chapterDirId,
+            'chapter_title': '单话',
+            'chapter_index': 1,
+            'author': '',
+            'cover_url': 'https://img.example.com/404.jpg',
+            'local_cover_path': '',
+            'folder_id': '',
+            'page_count': 1,
+            'cached_at': 100,
+          },
+        }),
+      );
+
+      SharedPreferences.setMockInitialValues({
+        'hybrid_offline_download_dir': tempDir.path,
+      });
+      final ctrl = HybridController();
+      addTearDown(ctrl.dispose);
+
+      for (var i = 0; i < 40; i++) {
+        if (ctrl.state.settings.offlineDownloadDir == tempDir.path && ctrl.state.offlineReady) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+
+      await ctrl.refreshOfflineState();
+      final group = ctrl.state.offlineAlbums.singleWhere((g) => g.albumId == albumId);
+      expect(group.localCoverPath, isNotEmpty);
+      expect(await File(group.localCoverPath).exists(), isTrue);
+
+      final albumsJson = jsonDecode(
+        await File('${tempDir.path}${Platform.pathSeparator}albums.json').readAsString(),
+      ) as Map<String, dynamic>;
+      expect((albumsJson[albumId] as Map)['local_cover_path'], group.localCoverPath);
+    });
+
+    test('video and novel downloads forward fallbackUrls and retry cover on completion', () async {
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_cover_retry_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      SharedPreferences.setMockInitialValues({
+        'hybrid_offline_download_dir': tempDir.path,
+      });
+
+      final delegate = _RetryingCoverDelegate();
+      final ctrl = HybridController();
+      addTearDown(ctrl.dispose);
+      ctrl.attachPluginDownloadDelegate(delegate);
+
+      for (var i = 0; i < 40; i++) {
+        if (ctrl.state.settings.offlineDownloadDir == tempDir.path) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+
+      await ctrl.enqueuePluginVideoOffline(
+        pluginKey: 'hanime1',
+        workId: '501',
+        title: '视频重试封面',
+        author: 'V',
+        coverUrl: 'https://primary.example.com/v.jpg',
+        coverFallbackUrls: const ['https://fallback.example.com/v.jpg'],
+        episodeId: '501',
+        episodeTitle: '正片',
+        preferredQuality: '720',
+      );
+      await ctrl.enqueuePluginNovelOffline(
+        pluginKey: 'book18',
+        workId: '502',
+        title: '小说重试封面',
+        author: 'N',
+        coverUrl: 'https://primary.example.com/n.jpg',
+        coverFallbackUrls: const ['https://fallback.example.com/n.jpg'],
+        chapters: const [OfflineNovelChapterSpec(chapterId: 'c1', title: '第1章')],
+      );
+
+      for (var i = 0; i < 100; i++) {
+        final groups = ctrl.state.offlineAlbums;
+        if (groups.length == 2 &&
+            groups.every((g) => g.chapters.isNotEmpty && !g.hasActiveDownload && g.localCoverPath.isNotEmpty)) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+
+      final vAlbumId = pluginOfflineAlbumId('hanime1', '501');
+      final nAlbumId = pluginOfflineAlbumId('book18', '502');
+      expect(delegate.recordedFallbacks[vAlbumId], ['https://fallback.example.com/v.jpg']);
+      expect(delegate.recordedFallbacks[nAlbumId], ['https://fallback.example.com/n.jpg']);
+      expect(delegate.attemptsByAlbum[vAlbumId], greaterThanOrEqualTo(2));
+      expect(delegate.attemptsByAlbum[nAlbumId], greaterThanOrEqualTo(2));
+      for (final g in ctrl.state.offlineAlbums) {
+        expect(g.localCoverPath, isNotEmpty);
+        expect(await File(g.localCoverPath).exists(), isTrue);
+      }
+    });
+
+    test('attachPluginDownloadDelegate backfills cover for pre-existing video/novel albums', () async {
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_backfill_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final vAlbumId = pluginOfflineAlbumId('hanime1', '707');
+      final vDirId = pluginOfflineChapterDirId('hanime1', '707', '707');
+      final vDir = Directory('${tempDir.path}${Platform.pathSeparator}$vDirId');
+      await vDir.create(recursive: true);
+      await File('${vDir.path}${Platform.pathSeparator}video.mp4').writeAsBytes(List<int>.filled(64, 7));
+
+      await File('${tempDir.path}${Platform.pathSeparator}albums.json').writeAsString(
+        jsonEncode({
+          vAlbumId: {
+            'album_id': vAlbumId,
+            'title': '无封面旧视频',
+            'author': '',
+            'cover_url': 'https://cdn.example.com/old-video.jpg',
+            'local_cover_path': '',
+            'folder_id': '',
+            'from_jmlis': false,
+            'updated_at': 100,
+            'media_type': 'video',
+            'plugin_key': 'hanime1',
+            'plugin_work_id': '707',
+          },
+        }),
+      );
+      await File('${tempDir.path}${Platform.pathSeparator}index.json').writeAsString(
+        jsonEncode({
+          vDirId: {
+            'album_id': vAlbumId,
+            'album_title': '无封面旧视频',
+            'photo_id': vDirId,
+            'chapter_title': '正片',
+            'chapter_index': 1,
+            'author': '',
+            'cover_url': 'https://cdn.example.com/old-video.jpg',
+            'local_cover_path': '',
+            'folder_id': '',
+            'page_count': 1,
+            'cached_at': 100,
+            'media_type': 'video',
+            'content_file_name': 'video.mp4',
+            'file_size_bytes': 64,
+          },
+        }),
+      );
+
+      SharedPreferences.setMockInitialValues({
+        'hybrid_offline_download_dir': tempDir.path,
+      });
+      final ctrl = HybridController();
+      addTearDown(ctrl.dispose);
+
+      for (var i = 0; i < 40; i++) {
+        if (ctrl.state.settings.offlineDownloadDir == tempDir.path && ctrl.state.offlineReady) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      await ctrl.refreshOfflineState();
+      expect(ctrl.state.offlineAlbums.single.localCoverPath, isEmpty);
+
+      final delegate = _AlwaysSuccessCoverDelegate();
+      ctrl.attachPluginDownloadDelegate(delegate);
+
+      for (var i = 0; i < 60; i++) {
+        if (ctrl.state.offlineAlbums.single.localCoverPath.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+
+      final recovered = ctrl.state.offlineAlbums.single;
+      expect(recovered.localCoverPath, isNotEmpty);
+      expect(await File(recovered.localCoverPath).exists(), isTrue);
+      expect(delegate.attemptsByAlbum[vAlbumId], 1);
+    });
+
+    testWidgets('PluginDetailScreen forwards preview cover as coverFallbackUrls on download tap',
+        (tester) async {
+      final recorder = _DownloadRecordingHybridController();
+      final pluginCtrl = _StubPluginController(
+        plugin: _makePlugin(key: 'wnacg', type: PluginMediaType.comic),
+        onFetchDetail: (id) async => PluginWorkDetail(
+          id: id,
+          title: '测试漫画详情',
+          cover: 'https://detail.example.com/cover.jpg',
+          singleChapterId: id,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            hybridControllerProvider.overrideWith((_) => recorder),
+            pluginControllerProvider.overrideWith((_) => pluginCtrl),
+          ],
+          child: CupertinoApp(
+            localizationsDelegates: const [
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              DefaultCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: const [
+              Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans', countryCode: 'CN'),
+            ],
+            theme: CupertinoThemeData(textTheme: LiquidTokens.buildTextTheme(dark: false)),
+            home: const PluginDetailScreen(
+              pluginKey: 'wnacg',
+              workId: '888',
+              preview: PluginWorkItem(
+                id: '888',
+                title: '测试漫画预览',
+                cover: 'https://preview.example.com/cover.jpg',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('下载'));
+      await tester.pumpAndSettle();
+
+      expect(recorder.lastCoverUrl, 'https://detail.example.com/cover.jpg');
+      expect(recorder.lastCoverFallbackUrls, ['https://preview.example.com/cover.jpg']);
+      // Flush the 1.2s LAN health probe timer started by HybridController._init().
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+    });
   });
 }
 
@@ -887,10 +1216,80 @@ class _MockOfflinePluginDelegate implements OfflinePluginDownloadDelegate {
   Future<String> cachePluginCoverToOffline({
     required String pluginKey,
     required String coverUrl,
+    List<String> fallbackUrls = const [],
     required Directory offlineRoot,
     required String storageAlbumId,
   }) async =>
       '';
+}
+
+class _RetryingCoverDelegate extends _MockOfflinePluginDelegate {
+  final Map<String, int> attemptsByAlbum = {};
+  final Map<String, List<String>> recordedFallbacks = {};
+
+  @override
+  Future<String> cachePluginCoverToOffline({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+    required Directory offlineRoot,
+    required String storageAlbumId,
+  }) async {
+    final attempt = (attemptsByAlbum[storageAlbumId] ?? 0) + 1;
+    attemptsByAlbum[storageAlbumId] = attempt;
+    recordedFallbacks[storageAlbumId] = List<String>.from(fallbackUrls);
+    // Simulate first (enqueue-time) fetch failing, second (completion-time) succeeding.
+    if (attempt < 2) return '';
+    final target = File(
+      '${offlineRoot.path}${Platform.pathSeparator}covers${Platform.pathSeparator}$storageAlbumId.jpg',
+    );
+    await target.parent.create(recursive: true);
+    await target.writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    return target.path;
+  }
+}
+
+class _AlwaysSuccessCoverDelegate extends _MockOfflinePluginDelegate {
+  final Map<String, int> attemptsByAlbum = {};
+
+  @override
+  Future<String> cachePluginCoverToOffline({
+    required String pluginKey,
+    required String coverUrl,
+    List<String> fallbackUrls = const [],
+    required Directory offlineRoot,
+    required String storageAlbumId,
+  }) async {
+    attemptsByAlbum[storageAlbumId] = (attemptsByAlbum[storageAlbumId] ?? 0) + 1;
+    final target = File(
+      '${offlineRoot.path}${Platform.pathSeparator}covers${Platform.pathSeparator}$storageAlbumId.jpg',
+    );
+    await target.parent.create(recursive: true);
+    await target.writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    return target.path;
+  }
+}
+
+class _DownloadRecordingHybridController extends _StubHybridController {
+  String lastCoverUrl = '';
+  List<String> lastCoverFallbackUrls = const [];
+
+  @override
+  Future<int> enqueuePluginComicOffline({
+    required String pluginKey,
+    required String workId,
+    required String title,
+    required String author,
+    required String coverUrl,
+    List<String> coverFallbackUrls = const [],
+    double? coverAspect,
+    required List<({String id, String title, int index})> chapters,
+    String? folderId,
+  }) async {
+    lastCoverUrl = coverUrl;
+    lastCoverFallbackUrls = List<String>.from(coverFallbackUrls);
+    return 1;
+  }
 }
 
 class _HistoryRecordingHybridController extends HybridController {

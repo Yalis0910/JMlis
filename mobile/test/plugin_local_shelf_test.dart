@@ -130,6 +130,7 @@ class _StubPluginController extends PluginController {
     int page = 1,
     String? cursor,
     Map<String, dynamic> filters = const {},
+    String? mediaType,
     CancelToken? cancelToken,
   }) async {
     searchCallCount++;
@@ -463,14 +464,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('本地书架'), findsOneWidget);
-      expect(find.text('(2)'), findsOneWidget);
+      expect(find.text('本地书架'), findsNothing);
       expect(find.text('原站收藏'), findsNothing);
+      expect(find.byIcon(CupertinoIcons.collections), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.bookmark), findsNothing);
       final feedCallsBeforeShelf = controller.feedCallCount;
 
       // Switch to local shelf -> zero new network calls
-      await tester.tap(find.text('本地书架'));
+      await tester.tap(find.byIcon(CupertinoIcons.collections));
       await tester.pumpAndSettle();
+      expect(find.byIcon(CupertinoIcons.collections_solid), findsOneWidget);
       expect(tester.takeException(), isNull);
       expect(controller.feedCallCount, feedCallsBeforeShelf);
       expect(controller.favCallCount, 0);
@@ -554,22 +557,26 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('本地书架'), findsOneWidget);
-        expect(find.text('原站收藏'), findsOneWidget);
+        expect(find.text('本地书架'), findsNothing);
+        expect(find.text('原站收藏'), findsNothing);
+        expect(find.byIcon(CupertinoIcons.collections), findsOneWidget);
+        expect(find.byIcon(CupertinoIcons.bookmark), findsOneWidget);
 
-        await tester.tap(find.text('本地书架'));
+        await tester.tap(find.byIcon(CupertinoIcons.collections));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        expect(find.byIcon(CupertinoIcons.collections_solid), findsOneWidget);
         expect(find.text('本地漫画'), findsOneWidget);
         expect(find.byIcon(CupertinoIcons.xmark), findsOneWidget);
 
-        await tester.tap(find.text('原站收藏'));
+        await tester.tap(find.byIcon(CupertinoIcons.bookmark));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        expect(find.byIcon(CupertinoIcons.bookmark_fill), findsOneWidget);
         expect(find.text('原站收藏作品'), findsOneWidget);
         expect(controller.favCallCount, 1);
 
-        await tester.tap(find.text('本地书架'));
+        await tester.tap(find.byIcon(CupertinoIcons.collections));
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(CupertinoIcons.xmark));
         await tester.pumpAndSettle();
