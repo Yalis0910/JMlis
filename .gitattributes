@@ -1,0 +1,4 @@
+# Keep plugin scripts and runtime strictly LF so SHA-256 hashes match GitHub raw files on Windows
+tools/jmlis-plugin-kit/**/*.js text eol=lf
+tools/jmlis-plugin-kit/index.json text eol=lf
+mobile/assets/plugins/*.js text eol=lf

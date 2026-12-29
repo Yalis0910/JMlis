@@ -1,0 +1,712 @@
+name: CI & Build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  server-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install server dependencies & run pytest
+        run: |
+          pip install -e "./server[dev]"
+          pytest server/tests -v
+
+  flutter-android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+      - name: Read app version from pubspec.yaml
+        id: ver
+        working-directory: mobile
+        env:
+          GH_RUN_NUMBER: ${{ github.run_number }}
+          GH_REF: ${{ github.ref }}
+        run: |
+          python3 -c '
+          import os, re
+          from pathlib import Path
+          text = Path("pubspec.yaml").read_text(encoding="utf-8")
+          m = re.search(r"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?", text, re.M)
+          version = m.group(1) if m else "2.0.0"
+          pub_build = int(m.group(2)) if (m and m.group(2)) else 1
+          ref = os.environ.get("GH_REF", "")
+          tag_m = re.match(r"^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$", ref)
+          if tag_m:
+              version = tag_m.group(1)
+          run_num = int(os.environ.get("GH_RUN_NUMBER") or "1")
+          build_num = max(pub_build, run_num)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"build_number={build_num}\n")
+          '
+      - name: Bootstrap Android runner
+        working-directory: mobile
+        run: |
+          flutter create . --platforms=android --project-name jmlis --org com.jmlis.app
+          rm -f test/widget_test.dart
+      - name: Configure persistent release keystore (if secrets provided)
+        working-directory: mobile
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 -c '
+          import base64, os
+          from pathlib import Path
+
+          b64 = os.environ.get("KEYSTORE_B64", "").strip()
+          if not b64:
+              print("ANDROID_KEYSTORE_BASE64 not set; falling back to default debug signing.")
+              raise SystemExit(0)
+
+          ks_pass = os.environ.get("KEYSTORE_PASS", "")
+          alias = os.environ.get("KEY_ALIAS", "")
+          key_pass = os.environ.get("KEY_PASS", "") or ks_pass
+          if not ks_pass or not alias:
+              raise SystemExit("ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS are required when ANDROID_KEYSTORE_BASE64 is set.")
+
+          Path("android/app/release.jks").write_bytes(base64.b64decode(b64))
+          Path("android/key.properties").write_text(
+              f"storePassword={ks_pass}\nkeyPassword={key_pass}\nkeyAlias={alias}\nstoreFile=release.jks\n",
+              encoding="utf-8",
+          )
+
+          kts = Path("android/app/build.gradle.kts")
+          groovy = Path("android/app/build.gradle")
+          if kts.exists():
+              txt = kts.read_text(encoding="utf-8")
+              header = (
+                  "import java.util.Properties\n"
+                  "import java.io.FileInputStream\n\n"
+                  "val keystoreProperties = Properties()\n"
+                  "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+                  "if (keystorePropertiesFile.exists()) {\n"
+                  "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
+                  "}\n\n"
+              )
+              txt = header + txt
+              signing_block = (
+                  "    signingConfigs {\n"
+                  "        create(\"release\") {\n"
+                  "            keyAlias = keystoreProperties.getProperty(\"keyAlias\")\n"
+                  "            keyPassword = keystoreProperties.getProperty(\"keyPassword\")\n"
+                  "            storeFile = keystoreProperties.getProperty(\"storeFile\")?.let { file(it) }\n"
+                  "            storePassword = keystoreProperties.getProperty(\"storePassword\")\n"
+                  "        }\n"
+                  "    }\n"
+                  "    buildTypes {"
+              )
+              txt = txt.replace("    buildTypes {", signing_block, 1)
+              txt = txt.replace("signingConfigs.getByName(\"debug\")", "signingConfigs.getByName(\"release\")")
+              kts.write_text(txt, encoding="utf-8")
+          elif groovy.exists():
+              txt = groovy.read_text(encoding="utf-8")
+              header = (
+                  "def keystoreProperties = new Properties()\n"
+                  "def keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+                  "if (keystorePropertiesFile.exists()) {\n"
+                  "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
+                  "}\n\n"
+              )
+              txt = header + txt
+              signing_block = (
+                  "    signingConfigs {\n"
+                  "        release {\n"
+                  "            keyAlias keystoreProperties[\"keyAlias\"]\n"
+                  "            keyPassword keystoreProperties[\"keyPassword\"]\n"
+                  "            storeFile keystoreProperties[\"storeFile\"] ? file(keystoreProperties[\"storeFile\"]) : null\n"
+                  "            storePassword keystoreProperties[\"storePassword\"]\n"
+                  "        }\n"
+                  "    }\n"
+                  "    buildTypes {"
+              )
+              txt = txt.replace("    buildTypes {", signing_block, 1)
+              txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+              txt = txt.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
+              groovy.write_text(txt, encoding="utf-8")
+          print("Configured persistent release signing successfully.")
+          '
+      - name: Configure Android R8 shrinking & ProGuard rules
+        working-directory: mobile
+        run: |
+          python3 -c '
+          import re
+          from pathlib import Path
+
+          proguard_rules = """# Core Flutter wrapper
+          -keep class io.flutter.app.** { *; }
+          -keep class io.flutter.plugin.** { *; }
+          -keep class io.flutter.util.** { *; }
+          -keep class io.flutter.view.** { *; }
+          -keep class io.flutter.** { *; }
+          -keep class io.flutter.plugins.** { *; }
+          -dontwarn com.google.android.play.core.**
+          -dontwarn com.google.errorprone.annotations.**
+          -dontwarn javax.annotation.**
+          -dontwarn org.checkerframework.**
+
+          # AndroidX Lifecycle & CameraX / ML Kit (mobile_scanner)
+          -keep class androidx.lifecycle.** { *; }
+          -dontwarn androidx.lifecycle.**
+          -keep class dev.steenbakker.mobile_scanner.** { *; }
+          -dontwarn dev.steenbakker.mobile_scanner.**
+          -keep class com.google.mlkit.vision.barcode.** { *; }
+          -dontwarn com.google.mlkit.vision.barcode.**
+          -keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
+          -dontwarn com.google.android.gms.internal.mlkit_vision_barcode.**
+
+          # file_picker, open_filex, share_plus, flutter_secure_storage
+          -keep class com.miguelruivo.flutter.plugin.filepicker.** { *; }
+          -dontwarn com.miguelruivo.flutter.plugin.filepicker.**
+          -keep class com.openfile.** { *; }
+          -dontwarn com.openfile.**
+          -keep class dev.fluttercommunity.plus.share.** { *; }
+          -dontwarn dev.fluttercommunity.plus.share.**
+          -keep class com.it_nomads.fluttersecurestorage.** { *; }
+          -dontwarn com.it_nomads.fluttersecurestorage.**
+          -keep class androidx.security.crypto.** { *; }
+          -dontwarn androidx.security.crypto.**
+          -keep class com.google.crypto.tink.** { *; }
+          -dontwarn com.google.crypto.tink.**
+
+          # local_auth / AndroidX Biometric
+          -keep class androidx.biometric.** { *; }
+          -dontwarn androidx.biometric.**
+          -keep class androidx.fragment.app.** { *; }
+          -dontwarn androidx.fragment.app.**
+
+          # quickjs_engine / flutter_inappwebview / media_kit
+          -keep class io.quickjs_engine.** { *; }
+          -dontwarn io.quickjs_engine.**
+          -keep class com.pichillilorenzo.flutter_inappwebview_android.** { *; }
+          -dontwarn com.pichillilorenzo.flutter_inappwebview_android.**
+          -keep class com.alexmercerind.** { *; }
+          -dontwarn com.alexmercerind.**
+          -keep class org.mpv.** { *; }
+          -dontwarn org.mpv.**
+
+          # Preserve BroadcastReceiver / Activity callbacks
+          -keepclassmembers class * extends android.content.BroadcastReceiver {
+              public void onReceive(android.content.Context, android.content.Intent);
+          }
+          -keepclassmembers class * extends android.app.Activity {
+              public void *(android.view.View);
+          }
+          """
+          Path("android/app/proguard-rules.pro").write_text(
+              "\n".join(line.strip() for line in proguard_rules.strip().splitlines()) + "\n",
+              encoding="utf-8",
+          )
+
+          kts = Path("android/app/build.gradle.kts")
+          groovy = Path("android/app/build.gradle")
+          if kts.exists():
+              txt = kts.read_text(encoding="utf-8")
+              if "isMinifyEnabled" not in txt:
+                  pattern = re.compile(r"(buildTypes\s*\{\s*(?:release|getByName\(\"release\"\))\s*\{)")
+                  if not pattern.search(txt):
+                      raise SystemExit("Could not locate release buildType in build.gradle.kts")
+                  injection = (
+                      "\\1\n"
+                      "            isMinifyEnabled = true\n"
+                      "            isShrinkResources = true\n"
+                      "            proguardFiles(\n"
+                      "                getDefaultProguardFile(\"proguard-android-optimize.txt\"),\n"
+                      "                \"proguard-rules.pro\"\n"
+                      "            )"
+                  )
+                  txt = pattern.sub(injection, txt, count=1)
+                  kts.write_text(txt, encoding="utf-8")
+                  print("Enabled R8 shrinking in android/app/build.gradle.kts")
+          elif groovy.exists():
+              txt = groovy.read_text(encoding="utf-8")
+              if "minifyEnabled" not in txt:
+                  pattern = re.compile(r"(buildTypes\s*\{\s*release\s*\{)")
+                  if not pattern.search(txt):
+                      raise SystemExit("Could not locate release buildType in build.gradle")
+                  injection = (
+                      "\\1\n"
+                      "            minifyEnabled true\n"
+                      "            shrinkResources true\n"
+                      "            proguardFiles getDefaultProguardFile(\x27proguard-android-optimize.txt\x27), \x27proguard-rules.pro\x27"
+                  )
+                  txt = pattern.sub(injection, txt, count=1)
+                  groovy.write_text(txt, encoding="utf-8")
+                  print("Enabled R8 shrinking in android/app/build.gradle")
+          else:
+              raise SystemExit("Neither build.gradle.kts nor build.gradle found.")
+          '
+      - name: Configure AndroidManifest label & network permissions
+        working-directory: mobile
+        run: |
+          python3 -c '
+          import re
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          text = re.sub(r"android:label=\"[^\"]*\"", "android:label=\"JMlis\"", text, count=1)
+          if "android.permission.INTERNET" not in text:
+              text = text.replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\"/>\n    <application", 1)
+          if "android.permission.CAMERA" not in text:
+              text = text.replace("<application", "<uses-permission android:name=\"android.permission.CAMERA\"/>\n    <application", 1)
+          if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
+              text = text.replace("<application", "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>\n    <application", 1)
+          if "android.permission.USE_BIOMETRIC" not in text:
+              text = text.replace("<application", "<uses-permission android:name=\"android.permission.USE_BIOMETRIC\"/>\n    <application", 1)
+          if "<queries>" not in text:
+              queries_block = (
+                  "    <queries>\n"
+                  "        <intent>\n"
+                  "            <action android:name=\"android.intent.action.VIEW\" />\n"
+                  "            <data android:scheme=\"https\" />\n"
+                  "        </intent>\n"
+                  "    </queries>\n"
+                  "</manifest>"
+              )
+              text = text.replace("</manifest>", queries_block, 1)
+          if "usesCleartextTraffic" not in text:
+              text = text.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"", 1)
+          manifest.write_text(text, encoding="utf-8")
+
+          # Patch MainActivity to extend FlutterFragmentActivity (required by local_auth BiometricPrompt)
+          main_src_root = Path("android/app/src/main")
+          patched_activity = False
+          for kt in main_src_root.rglob("MainActivity.kt"):
+              src = kt.read_text(encoding="utf-8")
+              if "FlutterFragmentActivity" not in src:
+                  if "import io.flutter.embedding.android.FlutterActivity" in src:
+                      src = src.replace(
+                          "import io.flutter.embedding.android.FlutterActivity",
+                          "import io.flutter.embedding.android.FlutterFragmentActivity",
+                      )
+                  else:
+                      src = re.sub(
+                          r"(package\s+[^\n]+\n)",
+                          r"\1\nimport io.flutter.embedding.android.FlutterFragmentActivity\n",
+                          src,
+                          count=1,
+                      )
+                  src = re.sub(r"\bFlutterActivity\s*\(\s*\)", "FlutterFragmentActivity()", src)
+                  if "FlutterFragmentActivity" not in src:
+                      raise SystemExit(f"Failed to patch {kt} to FlutterFragmentActivity")
+                  kt.write_text(src, encoding="utf-8")
+              patched_activity = True
+          for jv in main_src_root.rglob("MainActivity.java"):
+              src = jv.read_text(encoding="utf-8")
+              if "FlutterFragmentActivity" not in src:
+                  if "import io.flutter.embedding.android.FlutterActivity;" in src:
+                      src = src.replace(
+                          "import io.flutter.embedding.android.FlutterActivity;",
+                          "import io.flutter.embedding.android.FlutterFragmentActivity;",
+                      )
+                  else:
+                      src = re.sub(
+                          r"(package\s+[^;]+;\n)",
+                          r"\1\nimport io.flutter.embedding.android.FlutterFragmentActivity;\n",
+                          src,
+                          count=1,
+                      )
+                  src = re.sub(r"\bextends\s+FlutterActivity\b", "extends FlutterFragmentActivity", src)
+                  if "FlutterFragmentActivity" not in src:
+                      raise SystemExit(f"Failed to patch {jv} to FlutterFragmentActivity")
+                  jv.write_text(src, encoding="utf-8")
+              patched_activity = True
+          if not patched_activity:
+              raise SystemExit("Could not locate MainActivity.kt or MainActivity.java under android/app/src/main")
+
+          # Patch styles.xml to inherit from Theme.AppCompat so BiometricPrompt/fallback never crashes
+          for style_path, fallback_theme in [
+              (Path("android/app/src/main/res/values/styles.xml"), "Theme.AppCompat.Light.NoActionBar"),
+              (Path("android/app/src/main/res/values-night/styles.xml"), "Theme.AppCompat.NoActionBar"),
+          ]:
+              if style_path.exists():
+                  stxt = style_path.read_text(encoding="utf-8")
+                  stxt = stxt.replace(
+                      "parent=\"@android:style/Theme.Light.NoTitleBar\"",
+                      f"parent=\"{fallback_theme}\"",
+                  )
+                  stxt = stxt.replace(
+                      "parent=\"@android:style/Theme.Black.NoTitleBar\"",
+                      f"parent=\"{fallback_theme}\"",
+                  )
+                  style_path.write_text(stxt, encoding="utf-8")
+          '
+      - name: Install Flutter packages
+        working-directory: mobile
+        run: flutter pub get
+      - name: Patch third-party Android plugins for AGP 9 ProGuard compatibility
+        working-directory: mobile
+        run: |
+          python3 -c '
+          import json
+          from pathlib import Path
+          from urllib.parse import unquote, urlparse
+
+          pkg_cfg = Path(".dart_tool/package_config.json")
+          if not pkg_cfg.exists():
+              raise SystemExit(".dart_tool/package_config.json not found")
+
+          data = json.loads(pkg_cfg.read_text(encoding="utf-8"))
+          patched = []
+          for pkg in data.get("packages", []):
+              root_uri = pkg.get("rootUri", "")
+              if not root_uri.startswith("file://"):
+                  continue
+              root_path = Path(unquote(urlparse(root_uri).path))
+              for rel in ("android/build.gradle", "android/build.gradle.kts"):
+                  gradle_file = root_path / rel
+                  if not gradle_file.exists():
+                      continue
+                  text = gradle_file.read_text(encoding="utf-8")
+                  if "proguard-android.txt" in text:
+                      new_text = text.replace("proguard-android.txt", "proguard-android-optimize.txt")
+                      gradle_file.write_text(new_text, encoding="utf-8")
+                      patched.append(str(gradle_file))
+
+          print(f"Patched {len(patched)} plugin Gradle file(s) for AGP 9:")
+          for p in patched:
+              print(f"  - {p}")
+          if not patched:
+              print("  (none needed)")
+          '
+      - name: Generate JMlis launcher icons
+        working-directory: mobile
+        run: dart run flutter_launcher_icons
+      - name: Analyze Dart code
+        working-directory: mobile
+        run: flutter analyze --no-fatal-infos
+      - name: Run Flutter unit tests
+        working-directory: mobile
+        run: flutter test
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('mobile/pubspec.yaml', '.github/workflows/build-app.yml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Configure Gradle Maven Central mirror (avoid 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          final String mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          final String fallbackCentralUrl = 'https://repo.maven.apache.org/maven2/'
+
+          def rewriteCentral = { repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url.toString()
+                  if (repo.name != 'MavenCentralFallback' &&
+                      (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org'))) {
+                      repo.url = mirrorUrl
+                  }
+              }
+          }
+
+          def ensureMirrorFirst = { repos ->
+              if (repos.findByName('GoogleMavenCentralMirror') == null) {
+                  def created = repos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = mirrorUrl
+                  }
+                  repos.remove(created)
+                  repos.add(0, created)
+              }
+              if (repos.findByName('MavenCentralFallback') == null) {
+                  repos.maven {
+                      name = 'MavenCentralFallback'
+                      url = fallbackCentralUrl
+                  }
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              if (pmRepos.isEmpty()) {
+                  pmRepos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = mirrorUrl
+                  }
+                  pmRepos.gradlePluginPortal()
+                  pmRepos.google()
+                  pmRepos.maven {
+                      name = 'MavenCentralFallback'
+                      url = fallbackCentralUrl
+                  }
+              } else {
+                  rewriteCentral(pmRepos)
+                  ensureMirrorFirst(pmRepos)
+              }
+              def drmRepos = settings.dependencyResolutionManagement.repositories
+              rewriteCentral(drmRepos)
+              if (!drmRepos.isEmpty()) {
+                  ensureMirrorFirst(drmRepos)
+              }
+          }
+
+          gradle.allprojects { proj ->
+              rewriteCentral(proj.buildscript.repositories)
+              if (!proj.buildscript.repositories.isEmpty()) {
+                  ensureMirrorFirst(proj.buildscript.repositories)
+              }
+              // Only rewrite existing URLs in project.repositories to respect FAIL_ON_PROJECT_REPOS
+              rewriteCentral(proj.repositories)
+          }
+          EOF
+      - name: Build Android Release APKs (Split by ABI + Universal)
+        working-directory: mobile
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          BUILD_NUM="${{ steps.ver.outputs.build_number }}"
+          OUT_DIR="build/app/outputs/release-apks"
+          SYM_DIR="build/app/outputs/symbols"
+          mkdir -p "$OUT_DIR" "$SYM_DIR"
+
+          retry_cmd() {
+            local max_attempts=3
+            local delay=15
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "Command failed after $max_attempts attempts: $*"
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in ${delay}s..."
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          retry_cmd flutter build apk --release --split-per-abi \
+            --obfuscate --split-debug-info="$SYM_DIR" \
+            --build-name="$VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define=APP_VERSION="$VER" \
+            --dart-define=APP_BUILD="$BUILD_NUM"
+
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="build/app/outputs/flutter-apk/app-${abi}-release.apk"
+            if [ -f "$src" ]; then
+              cp "$src" "$OUT_DIR/JMlis-v${VER}-${abi}.apk"
+            fi
+          done
+
+          retry_cmd flutter build apk --release \
+            --obfuscate --split-debug-info="$SYM_DIR" \
+            --build-name="$VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define=APP_VERSION="$VER" \
+            --dart-define=APP_BUILD="$BUILD_NUM"
+
+          cp "build/app/outputs/flutter-apk/app-release.apk" "$OUT_DIR/JMlis-v${VER}-universal.apk"
+          ls -lh "$OUT_DIR"
+      - name: Print R8 missing_rules.txt on build failure
+        if: failure()
+        working-directory: mobile
+        run: |
+          if [ -f build/app/outputs/mapping/release/missing_rules.txt ]; then
+            echo "=== R8 missing_rules.txt ==="
+            cat build/app/outputs/mapping/release/missing_rules.txt
+          fi
+      - name: Upload Android APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: JMlis-v${{ steps.ver.outputs.version }}
+          path: mobile/build/app/outputs/release-apks/*.apk
+      - name: Upload Dart Debug Symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: JMlis-v${{ steps.ver.outputs.version }}-symbols
+          path: mobile/build/app/outputs/symbols/
+
+  flutter-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+      - name: Read app version from pubspec.yaml
+        id: ver
+        working-directory: mobile
+        shell: pwsh
+        env:
+          GH_RUN_NUMBER: ${{ github.run_number }}
+          GH_REF: ${{ github.ref }}
+        run: |
+          $text = Get-Content -Path "pubspec.yaml" -Raw -Encoding UTF8
+          $m = [regex]::Match($text, "(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?")
+          $version = if ($m.Success) { $m.Groups[1].Value } else { "2.0.0" }
+          $pubBuild = if ($m.Success -and $m.Groups[2].Value) { [int]$m.Groups[2].Value } else { 1 }
+          $tagMatch = [regex]::Match($env:GH_REF, "^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$")
+          if ($tagMatch.Success) {
+            $version = $tagMatch.Groups[1].Value
+          }
+          $runNum = if ($env:GH_RUN_NUMBER) { [int]$env:GH_RUN_NUMBER } else { 1 }
+          $buildNum = [math]::Max($pubBuild, $runNum)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_number=$buildNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Bootstrap Windows runner
+        working-directory: mobile
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create . --platforms=windows --project-name jmlis --org com.jmlis.app
+          if (Test-Path "test/widget_test.dart") { Remove-Item -Force "test/widget_test.dart" }
+          $cmakePath = "windows/CMakeLists.txt"
+          $cmakeText = Get-Content -Path $cmakePath -Raw -Encoding UTF8
+          if ($cmakeText -notmatch "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS") {
+            $cmakeText = $cmakeText.Replace(
+              "add_definitions(-DUNICODE -D_UNICODE)",
+              "add_definitions(-DUNICODE -D_UNICODE)`nadd_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)"
+            )
+            Set-Content -Path $cmakePath -Value $cmakeText -Encoding UTF8 -NoNewline
+          }
+          if ($cmakeText -notmatch "/utf-8") {
+            $cmakeText = $cmakeText.Replace(
+              "/W4 /WX /wd4100)",
+              "/W4 /WX /wd4100 /utf-8)"
+            )
+            Set-Content -Path $cmakePath -Value $cmakeText -Encoding UTF8 -NoNewline
+          }
+          Copy-Item -Force "packaging/windows/runner/win32_window.h" "windows/runner/win32_window.h"
+          Copy-Item -Force "packaging/windows/runner/win32_window.cpp" "windows/runner/win32_window.cpp"
+      - name: Install Flutter packages
+        working-directory: mobile
+        run: flutter pub get
+      - name: Apply JMlis Windows launcher icon
+        working-directory: mobile
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "windows/runner/resources" | Out-Null
+          Copy-Item -Force "assets/icon/app_icon.ico" "windows/runner/resources/app_icon.ico"
+      - name: Analyze Dart code
+        working-directory: mobile
+        run: flutter analyze --no-fatal-infos
+      - name: Run Flutter unit tests
+        working-directory: mobile
+        run: flutter test
+      - name: Ensure NuGet is available (for flutter_inappwebview_windows)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nuget -ErrorAction SilentlyContinue)) {
+            choco install nuget.commandline -y --no-progress
+          }
+          nuget help | Select-Object -First 1
+      - name: Build Windows Release
+        working-directory: mobile
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          BUILD_NUM: ${{ steps.ver.outputs.build_number }}
+        run: |
+          flutter build windows --release `
+            --build-name="$env:VER" `
+            --build-number="$env:BUILD_NUM" `
+            --dart-define=APP_VERSION="$env:VER" `
+            --dart-define=APP_BUILD="$env:BUILD_NUM"
+      - name: Package Windows Release ZIP
+        working-directory: mobile
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $srcDir = "build/windows/x64/runner/Release"
+          $outZip = "build/windows/JMlis-v$env:VER-windows-x64.zip"
+          if (Test-Path $outZip) { Remove-Item -Force $outZip }
+          Compress-Archive -Path "$srcDir/*" -DestinationPath $outZip -CompressionLevel Optimal
+          Get-Item $outZip | Select-Object Name, Length
+      - name: Build Windows Installer (Inno Setup)
+        working-directory: mobile
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $iscc = $null
+          $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($cmd) { $iscc = $cmd.Source }
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+          $releaseDir = (Resolve-Path "build/windows/x64/runner/Release").Path
+          $outDir = (Resolve-Path "build/windows").Path
+          & $iscc "/DMyAppVersion=$env:VER" "/DMySourceDir=$releaseDir" "/DMyOutputDir=$outDir" "packaging\windows\jmlis.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+          $setupExe = Join-Path $outDir "JMlis-v$env:VER-windows-x64-setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer not produced: $setupExe"
+          }
+          Get-Item $setupExe | Select-Object Name, Length
+      - name: Upload Windows Installer & Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: JMlis-v${{ steps.ver.outputs.version }}-windows-x64
+          path: |
+            mobile/build/windows/JMlis-v*-windows-x64-setup.exe
+            mobile/build/windows/JMlis-v*-windows-x64.zip
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [flutter-android, flutter-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+          pattern: JMlis-v*
+      - name: Inspect release assets
+        run: |
+          mkdir -p release-files
+          find release-artifacts -type f \( -name "*.apk" -o -name "*.zip" -o -name "*.exe" \) -exec cp {} release-files/ \;
+          ls -lh release-files
+      - name: Attach APKs and Windows ZIP to GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-files/*

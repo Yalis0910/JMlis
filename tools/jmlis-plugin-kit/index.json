@@ -1,0 +1,93 @@
+{
+  "apiVersion": 1,
+  "repoId": "jmlis-official-plugins",
+  "name": "JMlis 扩展源仓库",
+  "description": "JMlis 漫画、小说与视频扩展插件集合",
+  "homepage": "https://github.com/owner/jmlis-plugins",
+  "updatedAt": "2026-12-28T08:14:43.351Z",
+  "plugins": [
+    {
+      "key": "book18",
+      "name": "色文网",
+      "version": "1.0.0",
+      "minAppVersion": "3.0.0",
+      "maxAppVersion": null,
+      "type": "novel",
+      "category": "novel",
+      "language": "zh",
+      "description": "中文长篇与短篇小说，支持推荐、搜索、目录和正文阅读",
+      "file": "plugins/book18/main.js",
+      "sha256": "da1efc22b7ce7f38799ad8389482894d38ba0961715b7bc08da1797d962016d7",
+      "domains": [
+        "www.book18.org"
+      ],
+      "networkMode": "native",
+      "vpnHint": true,
+      "accountType": null
+    },
+    {
+      "key": "eporner",
+      "name": "Eporner",
+      "version": "1.0.0",
+      "minAppVersion": "3.0.0",
+      "maxAppVersion": null,
+      "type": "video",
+      "category": "adult",
+      "language": "en",
+      "description": "公开目录 API 视频源，支持搜索与多清晰度 MP4 在线播放",
+      "file": "plugins/eporner/main.js",
+      "sha256": "63088b51fb7a6c872928d0302c89c55dafa8a9ca23d7ebba4e7530a2db615c11",
+      "domains": [
+        "eporner.com",
+        "www.eporner.com"
+      ],
+      "networkMode": "native",
+      "vpnHint": true,
+      "accountType": null
+    },
+    {
+      "key": "hanime1",
+      "name": "Hanime1",
+      "version": "1.3.0",
+      "minAppVersion": "3.0.0",
+      "maxAppVersion": null,
+      "type": "video",
+      "category": "anime",
+      "language": "zh",
+      "description": "里番、泡面番与 3D 动画，支持多清晰度在线播放、评论、相关推荐、订阅内容、喜欢/稍后观看与播放清单（需过盾）",
+      "file": "plugins/hanime1/main.js",
+      "sha256": "f9de9c6d4c1c2af1ecfa7317d6072703565347ad8d0aa163ea945a51c460d687",
+      "domains": [
+        "hanime1.me"
+      ],
+      "networkMode": "browser",
+      "vpnHint": true,
+      "accountType": "cookies"
+    },
+    {
+      "key": "wnacg",
+      "name": "绅士漫画",
+      "version": "1.0.0",
+      "minAppVersion": "3.0.0",
+      "maxAppVersion": null,
+      "type": "comic",
+      "category": "doujin",
+      "language": "multi",
+      "description": "汉化漫画与图集，支持多话合集和自动切换线路",
+      "file": "plugins/wnacg/main.js",
+      "sha256": "f4a2e9070e9a6c3c899f989a74624371ac6972ecb5bb9849dea1a7a2c43a7ba7",
+      "domains": [
+        "wnacg.com",
+        "wnacg.ru",
+        "wn001.cfd",
+        "wn002.cfd",
+        "wn10.cfd",
+        "wnacg01.link",
+        "wnacg02.link"
+      ],
+      "networkMode": "native",
+      "vpnHint": false,
+      "accountType": null
+    }
+  ]
+}
