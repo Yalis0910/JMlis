@@ -1085,6 +1085,76 @@ function makeHarness({ store = {}, cookies = {}, handler }) {
     expect(await file!.exists(), isTrue);
     expect(await file.readAsBytes(), pngBytes);
   });
+
+  test('PluginVideoSource.fromJson handles List, host-keyed Map, and malformed fallbackHosts', () {
+    final fromList = PluginVideoSource.fromJson({
+      'quality': '720',
+      'url': 'https://cdn1.example.com/v.m3u8',
+      'format': 'hls',
+      'fallbackHosts': ['cdn2.example.com', '  ', 'cdn3.example.com'],
+    });
+    expect(fromList.fallbackHosts, ['cdn2.example.com', 'cdn3.example.com']);
+
+    final fromMapMatch = PluginVideoSource.fromJson({
+      'quality': '720',
+      'url': 'https://MTS.HHJD.MOBI/video/1.m3u8',
+      'format': 'hls',
+      'fallbackHosts': {
+        'mts.hhjd.mobi': ['ts.zhixunkeji.xyz', 'tx.doudou520.online', ''],
+        'other.example.com': ['ignored.example.com'],
+      },
+    });
+    expect(fromMapMatch.fallbackHosts, ['ts.zhixunkeji.xyz', 'tx.doudou520.online']);
+
+    final fromMapNoMatch = PluginVideoSource.fromJson({
+      'quality': '720',
+      'url': 'https://unmatched.example.com/video/1.m3u8',
+      'format': 'hls',
+      'fallbackHosts': {
+        'mts.hhjd.mobi': ['ts.zhixunkeji.xyz'],
+      },
+    });
+    expect(fromMapNoMatch.fallbackHosts, isEmpty);
+
+    final fromMalformed = PluginVideoSource.fromJson({
+      'quality': '720',
+      'url': 'https://cdn1.example.com/v.mp4',
+      'format': 'mp4',
+      'fallbackHosts': 'not-a-list',
+    });
+    expect(fromMalformed.fallbackHosts, isEmpty);
+  });
+
+  test('PluginAccountConfig.fromJson handles string fields, object fields, and malformed values', () {
+    final strCfg = PluginAccountConfig.fromJson({
+      'type': 'password',
+      'fields': ['email', 'password'],
+      'requiredCookies': ['sid', ''],
+    });
+    expect(strCfg, isNotNull);
+    expect(strCfg!.fields, ['email', 'password']);
+    expect(strCfg.requiredCookies, ['sid']);
+
+    final objCfg = PluginAccountConfig.fromJson({
+      'type': 'password',
+      'fields': [
+        {'key': 'email', 'label': '邮箱'},
+        {'key': 'password', 'label': '密码', 'secret': true},
+        {'label': 'missing key'},
+      ],
+    });
+    expect(objCfg, isNotNull);
+    expect(objCfg!.fields, ['email', 'password']);
+
+    final malformedCfg = PluginAccountConfig.fromJson({
+      'type': 'password',
+      'fields': 'bad',
+      'requiredCookies': 123,
+    });
+    expect(malformedCfg, isNotNull);
+    expect(malformedCfg!.fields, ['username', 'password']);
+    expect(malformedCfg.requiredCookies, isEmpty);
+  });
 }
 
 class _BinaryHeaderCaptureAdapter implements HttpClientAdapter {

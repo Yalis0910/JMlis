@@ -366,20 +366,37 @@ class PluginAccountConfig {
     final map = Map<String, dynamic>.from(raw);
     final type = PluginAccountType.tryParse(map['type']?.toString());
     if (type == null) return null;
+    final rawCookies = map['requiredCookies'];
+    final requiredCookies = rawCookies is List
+        ? rawCookies
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final rawFields = map['fields'];
+    final parsedFields = <String>[];
+    if (rawFields is List) {
+      for (final entry in rawFields) {
+        if (entry is String) {
+          final s = entry.trim();
+          if (s.isNotEmpty) parsedFields.add(s);
+        } else if (entry is Map) {
+          final key = entry['key']?.toString().trim() ?? '';
+          if (key.isNotEmpty) parsedFields.add(key);
+        } else if (entry != null) {
+          final s = entry.toString().trim();
+          if (s.isNotEmpty) parsedFields.add(s);
+        }
+      }
+    }
     return PluginAccountConfig(
       type: type,
       loginUrl: map['loginUrl']?.toString() ?? '',
       cookieUrl: map['cookieUrl']?.toString() ?? '',
-      requiredCookies: (map['requiredCookies'] as List?)
-              ?.map((e) => e.toString())
-              .where((e) => e.isNotEmpty)
-              .toList(growable: false) ??
-          const [],
-      fields: (map['fields'] as List?)
-              ?.map((e) => e.toString())
-              .where((e) => e.isNotEmpty)
-              .toList(growable: false) ??
-          const ['username', 'password'],
+      requiredCookies: requiredCookies,
+      fields: parsedFields.isNotEmpty
+          ? List<String>.unmodifiable(parsedFields)
+          : const ['username', 'password'],
     );
   }
 
@@ -1681,6 +1698,33 @@ class PluginVideoSource {
   bool get isAudioOnly =>
       const {'mp3', 'm4a', 'wav', 'flac', 'ogg', 'aac'}.contains(format.toLowerCase());
 
+  static List<String> _parseFallbackHosts(dynamic raw, String sourceUrl) {
+    if (raw is List) {
+      return raw
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+    if (raw is Map) {
+      final sourceHost = Uri.tryParse(sourceUrl.trim())?.host.toLowerCase() ?? '';
+      if (sourceHost.isEmpty) return const [];
+      for (final entry in raw.entries) {
+        final key = entry.key?.toString().trim().toLowerCase() ?? '';
+        if (key != sourceHost) continue;
+        final value = entry.value;
+        if (value is List) {
+          return value
+              .map((e) => e?.toString().trim() ?? '')
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false);
+        }
+        return const [];
+      }
+      return const [];
+    }
+    return const [];
+  }
+
   factory PluginVideoSource.fromJson(Map<String, dynamic> json) {
     final headers = <String, String>{};
     if (json['headers'] is Map) {
@@ -1688,17 +1732,14 @@ class PluginVideoSource {
         if (k != null && v != null) headers[k.toString()] = v.toString();
       });
     }
+    final url = json['url']?.toString() ?? '';
     return PluginVideoSource(
       quality: json['quality']?.toString() ?? '',
       label: json['label']?.toString() ?? json['quality']?.toString() ?? '',
-      url: json['url']?.toString() ?? '',
+      url: url,
       format: (json['format']?.toString() ?? 'mp4').toLowerCase(),
       headers: headers,
-      fallbackHosts: (json['fallbackHosts'] as List?)
-              ?.map((e) => e.toString())
-              .where((e) => e.isNotEmpty)
-              .toList(growable: false) ??
-          const [],
+      fallbackHosts: _parseFallbackHosts(json['fallbackHosts'], url),
       preferred: json['preferred'] == true,
       hls: PluginHlsEnvelope.fromJson(json['hls']),
     );
