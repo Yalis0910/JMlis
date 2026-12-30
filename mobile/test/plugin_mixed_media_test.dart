@@ -582,6 +582,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('开始浏览'), findsOneWidget);
+    expect(find.text('含 图集 ×1 · 文章 ×1'), findsOneWidget);
+    expect(find.byIcon(CupertinoIcons.photo_on_rectangle), findsOneWidget);
+    expect(find.byIcon(CupertinoIcons.doc_text), findsOneWidget);
     expect(find.text('番外小说'), findsOneWidget);
     expect(find.text('小说'), findsOneWidget);
   });

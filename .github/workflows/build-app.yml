@@ -685,6 +685,7 @@ jobs:
             )
             Set-Content -Path $cmakePath -Value $cmakeText -Encoding UTF8 -NoNewline
           }
+          Copy-Item -Force "packaging/windows/runner/main.cpp" "windows/runner/main.cpp"
           Copy-Item -Force "packaging/windows/runner/win32_window.h" "windows/runner/win32_window.h"
           Copy-Item -Force "packaging/windows/runner/win32_window.cpp" "windows/runner/win32_window.cpp"
       - name: Install Flutter packages

@@ -303,6 +303,7 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
   String? _actionBanner;
   Timer? _actionBannerTimer;
   bool _downloadBusy = false;
+  bool _descriptionExpanded = false;
   bool _loading = true;
   Object? _error;
 
@@ -403,6 +404,7 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
       _relatedHasNext = false;
       _relatedLoading = false;
       _relatedLoadingMore = false;
+      _descriptionExpanded = false;
     });
     final ctrl = ref.read(pluginControllerProvider.notifier);
     final plugin = ctrl.pluginByKey(widget.pluginKey);
@@ -1501,7 +1503,163 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
           coverUrl: effectiveCover,
           initialPositionSeconds: initPos,
           episodes: scopedChapters,
+          isLive: plugin.manifest.category.trim().toLowerCase() == 'live',
         ),
+      ),
+    );
+  }
+
+  IconData _mixedChapterIcon(PluginMediaType type) => switch (type) {
+        PluginMediaType.comic => CupertinoIcons.photo_on_rectangle,
+        PluginMediaType.novel => CupertinoIcons.doc_text,
+        PluginMediaType.video => CupertinoIcons.play_rectangle_fill,
+        PluginMediaType.mixed => CupertinoIcons.square_grid_2x2,
+      };
+
+  String _formatMixedChapterSummary({
+    required PluginManifest manifest,
+    required PluginWorkDetail detail,
+    required List<PluginChapter> chapters,
+  }) {
+    final counts = <PluginMediaType, int>{};
+    for (final c in chapters) {
+      final t = resolvePluginWorkMediaType(
+        manifest: manifest,
+        detail: detail,
+        preview: widget.preview,
+        chapter: c,
+      );
+      counts[t] = (counts[t] ?? 0) + 1;
+    }
+    String labelFor(PluginMediaType t) => switch (t) {
+          PluginMediaType.comic => '图集',
+          PluginMediaType.novel => '文章',
+          PluginMediaType.video => '视频',
+          PluginMediaType.mixed => '综合',
+        };
+    final parts = [
+      for (final t in const [
+        PluginMediaType.comic,
+        PluginMediaType.video,
+        PluginMediaType.novel,
+        PluginMediaType.mixed,
+      ])
+        if ((counts[t] ?? 0) > 0) '${labelFor(t)} ×${counts[t]}',
+    ];
+    return '含 ${parts.join(' · ')}';
+  }
+
+  Widget _buildDescriptionCard(
+    BuildContext context, {
+    required AppI18n i18n,
+    required String rawDescription,
+    required bool isArticle,
+  }) {
+    final text = i18n.td(rawDescription).trim();
+    final isStructured = text.contains('\n') || text.length >= 140;
+    if (!isStructured) {
+      return LiquidSolidCard(
+        padding: const EdgeInsets.all(14),
+        child: Text(
+          text,
+          style: TextStyle(fontSize: 13.5, height: 1.55, color: LiquidTokens.ink(context)),
+        ),
+      );
+    }
+
+    const previewLimit = 600;
+    final rawParagraphs = text
+        .split(RegExp(r'\n+'))
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList(growable: false);
+    final clipped = <String>[];
+    var canCollapse = false;
+    var totalLen = 0;
+    for (final p in rawParagraphs) {
+      final remaining = previewLimit - totalLen;
+      if (remaining <= 0) {
+        canCollapse = true;
+        if (clipped.isNotEmpty) {
+          clipped[clipped.length - 1] = '${clipped.last}…';
+        }
+        break;
+      }
+      final chars = p.characters;
+      final pLen = chars.length;
+      if (pLen <= remaining) {
+        clipped.add(p);
+        totalLen += pLen;
+      } else {
+        canCollapse = true;
+        if (clipped.isEmpty) {
+          clipped.add('${chars.take(previewLimit).toString().trimRight()}…');
+        } else {
+          clipped[clipped.length - 1] = '${clipped.last}…';
+        }
+        break;
+      }
+    }
+    final displayParagraphs =
+        (canCollapse && !_descriptionExpanded) ? clipped : rawParagraphs;
+
+    return LiquidSolidCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isArticle ? '正文内容' : '简介',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: LiquidTokens.muted(context),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SelectableRegion(
+            selectionControls: cupertinoTextSelectionHandleControls,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < displayParagraphs.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 10),
+                  Text(
+                    displayParagraphs[i],
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.6,
+                      color: LiquidTokens.ink(context),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (canCollapse) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: CupertinoButton(
+                key: const ValueKey('plugin_detail_description_toggle'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                color: LiquidTokens.accentSoft(context),
+                borderRadius: BorderRadius.circular(999),
+                onPressed: () =>
+                    setState(() => _descriptionExpanded = !_descriptionExpanded),
+                child: Text(
+                  _descriptionExpanded ? '收起' : '展开全文',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.accentStrong(context),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1674,6 +1832,9 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
             ) !=
             workMediaType,
       );
+      final normalizedCategory = plugin.manifest.category.trim().toLowerCase();
+      final isLive = normalizedCategory == 'live';
+      final isAsmr = normalizedCategory == 'asmr';
       final libState = ref.watch(pluginLibraryProvider);
       final isFav = libState.isFavorite(plugin.key, d.id);
       final offlineAlbums = ref.watch(hybridControllerProvider.select((s) => s.offlineAlbums));
@@ -1725,14 +1886,22 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
         preview: widget.preview,
         chapter: primaryTarget,
       );
-      final primaryLabel = progHint != null
-          ? (primaryMediaType == PluginMediaType.video ? '继续播放' : '继续阅读')
-          : (primaryMediaType == PluginMediaType.novel
-              ? '开始阅读'
-              : (primaryMediaType == PluginMediaType.video ? '播放' : '开始浏览'));
-      final primaryIcon = primaryMediaType == PluginMediaType.video
-          ? CupertinoIcons.play_fill
-          : CupertinoIcons.book_fill;
+      final primaryLabel = isLive
+          ? '进入直播间'
+          : isAsmr
+              ? (progHint != null ? '继续收听' : '开始收听')
+              : (progHint != null
+                  ? (primaryMediaType == PluginMediaType.video ? '继续播放' : '继续阅读')
+                  : (primaryMediaType == PluginMediaType.novel
+                      ? '开始阅读'
+                      : (primaryMediaType == PluginMediaType.video ? '播放' : '开始浏览')));
+      final primaryIcon = isLive
+          ? CupertinoIcons.dot_radiowaves_left_right
+          : isAsmr
+              ? CupertinoIcons.headphones
+              : (primaryMediaType == PluginMediaType.video
+                  ? CupertinoIcons.play_fill
+                  : CupertinoIcons.book_fill);
 
       void openPrimary() {
         _openChapter(plugin, d, primaryTarget);
@@ -1766,15 +1935,16 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
                     ),
               ),
         ),
-        (
-          icon: isOfflineDone
-              ? CupertinoIcons.checkmark_alt_circle_fill
-              : CupertinoIcons.arrow_down_to_line,
-          label: downloadLabel,
-          active: isOfflineDone || isOfflineDownloading,
-          busy: _downloadBusy,
-          onTap: _downloadBusy ? null : () => unawaited(_handleDownloadTap(plugin, d)),
-        ),
+        if (!isLive)
+          (
+            icon: isOfflineDone
+                ? CupertinoIcons.checkmark_alt_circle_fill
+                : CupertinoIcons.arrow_down_to_line,
+            label: downloadLabel,
+            active: isOfflineDone || isOfflineDownloading,
+            busy: _downloadBusy,
+            onTap: _downloadBusy ? null : () => unawaited(_handleDownloadTap(plugin, d)),
+          ),
         if (plugin.manifest.capabilities.interaction)
           (
             icon: _originFavorited == true ? CupertinoIcons.star_fill : CupertinoIcons.star,
@@ -2028,12 +2198,13 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
                 ],
                 if (d.description.isNotEmpty) ...[
                   const SizedBox(height: 18),
-                  LiquidSolidCard(
-                    padding: const EdgeInsets.all(14),
-                    child: Text(
-                      i18n.td(d.description),
-                      style: TextStyle(fontSize: 13.5, height: 1.55, color: LiquidTokens.ink(context)),
-                    ),
+                  _buildDescriptionCard(
+                    context,
+                    i18n: i18n,
+                    rawDescription: d.description,
+                    isArticle: normalizedCategory == 'feed' ||
+                        workMediaType == PluginMediaType.novel ||
+                        plugin.manifest.type == PluginMediaType.mixed,
                   ),
                 ],
                 if (d.tags.isNotEmpty) ...[
@@ -2087,41 +2258,69 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
                 if (chapters.length > 1) ...[
                   const SizedBox(height: 14),
                   Text(
-                    '章节 / 目录 (${chapters.length})',
+                    isAsmr
+                        ? '音轨 / 分集 (${chapters.length})'
+                        : '章节 / 目录 (${chapters.length})',
                     style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
+                  if (hasMixedChapters) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _formatMixedChapterSummary(
+                        manifest: plugin.manifest,
+                        detail: d,
+                        chapters: chapters,
+                      ),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: LiquidTokens.muted(context),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   LiquidSolidCard(
                     padding: EdgeInsets.zero,
                     child: Column(
                       children: [
                         for (var i = 0; i < chapters.length; i++) ...[
-                          CupertinoListTile(
-                            title: Text(
-                              i18n.td(chapters[i].title),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 14),
-                            ),
-                            trailing: hasMixedChapters
-                                ? Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      PluginMediaTypeBadge(
-                                        mediaType: resolvePluginWorkMediaType(
-                                          manifest: plugin.manifest,
-                                          detail: d,
-                                          preview: widget.preview,
-                                          chapter: chapters[i],
-                                        ),
-                                        compact: true,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      const Icon(CupertinoIcons.chevron_right, size: 15),
-                                    ],
-                                  )
-                                : const Icon(CupertinoIcons.chevron_right, size: 15),
-                            onTap: () => _openChapter(plugin, d, chapters[i]),
+                          Builder(
+                            builder: (_) {
+                              final chType = resolvePluginWorkMediaType(
+                                manifest: plugin.manifest,
+                                detail: d,
+                                preview: widget.preview,
+                                chapter: chapters[i],
+                              );
+                              return CupertinoListTile(
+                                leading: hasMixedChapters
+                                    ? Icon(
+                                        _mixedChapterIcon(chType),
+                                        size: 18,
+                                        color: LiquidTokens.accentStrong(context),
+                                      )
+                                    : null,
+                                title: Text(
+                                  i18n.td(chapters[i].title),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 14),
+                                ),
+                                trailing: hasMixedChapters
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          PluginMediaTypeBadge(
+                                            mediaType: chType,
+                                            compact: true,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          const Icon(CupertinoIcons.chevron_right, size: 15),
+                                        ],
+                                      )
+                                    : const Icon(CupertinoIcons.chevron_right, size: 15),
+                                onTap: () => _openChapter(plugin, d, chapters[i]),
+                              );
+                            },
                           ),
                           if (i < chapters.length - 1)
                             Container(height: 0.7, color: LiquidTokens.separator(context)),

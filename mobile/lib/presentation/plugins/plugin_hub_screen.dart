@@ -23,6 +23,9 @@ class PluginHubScreen extends ConsumerStatefulWidget {
 
 class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
   String _filter = 'all'; // all | comic | novel | video
+  String _categoryFilter = '';
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -33,14 +36,41 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
   }
 
   @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final state = ref.watch(pluginControllerProvider);
     final desktop = isDesktopLayout(context);
 
     final visiblePlugins =
         state.plugins.where((p) => p.enabled).toList(growable: false);
-    final filtered = visiblePlugins.where((p) {
+    final showHubSearch = visiblePlugins.length > 8;
+    final typeFiltered = visiblePlugins.where((p) {
       return p.manifest.matchesFilter(_filter);
+    }).toList(growable: false);
+    final categories = <String>{
+      for (final p in typeFiltered)
+        if (p.manifest.category.trim().isNotEmpty) p.manifest.category.trim(),
+    }.toList(growable: false);
+    final effectiveCategory =
+        showHubSearch && categories.contains(_categoryFilter) ? _categoryFilter : '';
+    final normalizedQuery = showHubSearch ? _searchQuery.trim().toLowerCase() : '';
+    final filtered = typeFiltered.where((p) {
+      if (effectiveCategory.isNotEmpty && p.manifest.category.trim() != effectiveCategory) {
+        return false;
+      }
+      if (normalizedQuery.isEmpty) return true;
+      final m = p.manifest;
+      return m.name.toLowerCase().contains(normalizedQuery) ||
+          m.key.toLowerCase().contains(normalizedQuery) ||
+          m.description.toLowerCase().contains(normalizedQuery) ||
+          m.category.toLowerCase().contains(normalizedQuery) ||
+          pluginCategoryLabel(m.category.trim()).toLowerCase().contains(normalizedQuery) ||
+          m.domains.any((d) => d.toLowerCase().contains(normalizedQuery));
     }).toList(growable: false);
 
     void openManager() {
@@ -102,15 +132,105 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
 
     final filterBar = Padding(
       padding: EdgeInsets.fromLTRB(desktop ? 0 : 16, 12, desktop ? 0 : 16, 12),
-      child: LiquidSegmentedPill<String>(
-        value: _filter,
-        items: const [
-          (value: 'all', label: '全部'),
-          (value: 'comic', label: '漫画'),
-          (value: 'novel', label: '小说'),
-          (value: 'video', label: '视频'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LiquidSegmentedPill<String>(
+            value: _filter,
+            items: const [
+              (value: 'all', label: '全部'),
+              (value: 'comic', label: '漫画'),
+              (value: 'novel', label: '小说'),
+              (value: 'video', label: '视频'),
+            ],
+            onChanged: (v) => setState(() {
+              _filter = v;
+              _categoryFilter = '';
+            }),
+          ),
+          if (showHubSearch) ...[
+            const SizedBox(height: 10),
+            CupertinoSearchTextField(
+              key: const ValueKey('plugin_hub_search_field'),
+              controller: _searchCtrl,
+              placeholder: '搜索插件名称、分类或域名',
+              onChanged: (value) => setState(() => _searchQuery = value),
+              onSuffixTap: () {
+                _searchCtrl.clear();
+                setState(() => _searchQuery = '');
+              },
+            ),
+            if (categories.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: CupertinoButton(
+                          key: const ValueKey('plugin_hub_cat_all'),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          minimumSize: Size.zero,
+                          color: effectiveCategory.isEmpty
+                              ? LiquidTokens.accentSoft(context)
+                              : LiquidTokens.solid(context),
+                          borderRadius: BorderRadius.circular(999),
+                          onPressed: () => setState(() => _categoryFilter = ''),
+                          child: Text(
+                            '全部分类',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: effectiveCategory.isEmpty
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: effectiveCategory.isEmpty
+                                  ? LiquidTokens.accentStrong(context)
+                                  : LiquidTokens.muted(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    for (final cat in categories)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: CupertinoButton(
+                            key: ValueKey('plugin_hub_cat_$cat'),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            minimumSize: Size.zero,
+                            color: effectiveCategory == cat
+                                ? LiquidTokens.accentSoft(context)
+                                : LiquidTokens.solid(context),
+                            borderRadius: BorderRadius.circular(999),
+                            onPressed: () => setState(() {
+                              _categoryFilter = effectiveCategory == cat ? '' : cat;
+                            }),
+                            child: Text(
+                              pluginCategoryLabel(cat),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: effectiveCategory == cat
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: effectiveCategory == cat
+                                    ? LiquidTokens.accentStrong(context)
+                                    : LiquidTokens.muted(context),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
         ],
-        onChanged: (v) => setState(() => _filter = v),
       ),
     );
 
@@ -140,7 +260,9 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
                       ? '尚未安装任何扩展源插件'
                       : visiblePlugins.isEmpty
                           ? '当前暂无已启用的插件'
-                          : '该分类下暂无插件',
+                          : (normalizedQuery.isNotEmpty || effectiveCategory.isNotEmpty)
+                              ? '未找到匹配的插件'
+                              : '该分类下暂无插件',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
@@ -254,6 +376,9 @@ class _PluginCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = plugin.manifest;
     final tint = parsePluginColor(m.color, LiquidTokens.scene(context));
+    final typeLabel = pluginMediaTypeLabel(m.type);
+    final categoryLabel = pluginCategoryLabel(m.category.trim());
+    final showCategoryBadge = categoryLabel.isNotEmpty && categoryLabel != typeLabel;
     final pausedReason =
         plugin.compatStatus != PluginCompatStatus.compatible ? '版本不兼容' : null;
 
@@ -301,7 +426,7 @@ class _PluginCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          pluginMediaTypeLabel(m.type),
+                          typeLabel,
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w600,
@@ -309,6 +434,24 @@ class _PluginCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (showCategoryBadge) ...[
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.elevated(context),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            categoryLabel,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.muted(context),
+                            ),
+                          ),
+                        ),
+                      ],
                       if (pausedReason != null) ...[
                         const SizedBox(width: 5),
                         Container(

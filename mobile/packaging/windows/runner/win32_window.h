@@ -7,6 +7,17 @@
 #include <memory>
 #include <string>
 
+// Single-instance synchronization identifiers shared between main.cpp and Win32Window.
+constexpr const wchar_t kSingleInstanceMutexName[] =
+    L"Local\\JMlis_SingleInstance_Mutex_{D9C6A4E2-7B1F-4F2A-9D8C-6E3B2A1F8C4D}";
+constexpr const wchar_t kSingleInstanceWindowProp[] =
+    L"JMlis_SingleInstance_Window_{D9C6A4E2-7B1F-4F2A-9D8C-6E3B2A1F8C4D}";
+constexpr const wchar_t kSingleInstanceActivateMessageName[] =
+    L"JMlis_SingleInstance_Activate_{D9C6A4E2-7B1F-4F2A-9D8C-6E3B2A1F8C4D}";
+
+// Returns the registered window message used to wake and focus an existing instance.
+UINT GetSingleInstanceActivateMessage();
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling

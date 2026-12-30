@@ -47,11 +47,18 @@ class _StubFilterPluginController extends PluginController {
     String? feed,
     String filter,
   )? onFetchFilterOptions;
+  final Future<List<PluginOptionChoice>> Function(
+    String scope,
+    String? feed,
+    String filter,
+    Map<String, dynamic> values,
+  )? onFetchFilterOptionsWithValues;
 
   _StubFilterPluginController._({
     required this.plugin,
     required super.runtimePool,
     this.onFetchFilterOptions,
+    this.onFetchFilterOptionsWithValues,
   }) : super.forTesting(
           repoManager: PluginRepositoryManager(runtimePool: runtimePool),
           initialState: PluginState(initialized: true, plugins: [plugin]),
@@ -64,11 +71,18 @@ class _StubFilterPluginController extends PluginController {
       String? feed,
       String filter,
     )? onFetchFilterOptions,
+    Future<List<PluginOptionChoice>> Function(
+      String scope,
+      String? feed,
+      String filter,
+      Map<String, dynamic> values,
+    )? onFetchFilterOptionsWithValues,
   }) {
     return _StubFilterPluginController._(
       plugin: plugin,
       runtimePool: PluginRuntimePool(),
       onFetchFilterOptions: onFetchFilterOptions,
+      onFetchFilterOptionsWithValues: onFetchFilterOptionsWithValues,
     );
   }
 
@@ -116,8 +130,12 @@ class _StubFilterPluginController extends PluginController {
     required String scope,
     String? feed,
     required String filter,
+    Map<String, dynamic> values = const {},
     CancelToken? cancelToken,
   }) async {
+    if (onFetchFilterOptionsWithValues != null) {
+      return onFetchFilterOptionsWithValues!(scope, feed, filter, values);
+    }
     if (onFetchFilterOptions != null) {
       return onFetchFilterOptions!(scope, feed, filter);
     }
@@ -682,6 +700,357 @@ void main() {
 
       expect(controller.feedCalls.last.options['sort'], 'hot');
       expect(controller.feedCalls.last.options['cat'], 'x');
+    });
+
+    testWidgets(
+        'cascading dependsOn reload passes updated values, resets child/grandchild, and drops stale response',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final recordedOptionCalls = <({String filter, Map<String, dynamic> values})>[];
+      final staleCnChild = Completer<List<PluginOptionChoice>>();
+      var cnChildCount = 0;
+
+      final controller = _StubFilterPluginController(
+        plugin: _makePlugin(
+          key: 'cascade_filter',
+          filterOptions: true,
+          feeds: const [
+            PluginFeedDef(
+              key: 'all',
+              label: '全部',
+              options: [
+                PluginFilterDef(
+                  key: 'region',
+                  label: '地区',
+                  defaultValue: 'jp',
+                  options: [
+                    PluginOptionChoice(value: 'jp', label: '日本'),
+                    PluginOptionChoice(value: 'cn', label: '国漫'),
+                    PluginOptionChoice(value: 'kr', label: '韩漫'),
+                  ],
+                ),
+                PluginFilterDef(
+                  key: 'genre',
+                  label: '子类',
+                  defaultValue: '',
+                  isDynamic: true,
+                  dependsOn: ['region'],
+                  options: [
+                    PluginOptionChoice(value: '', label: '全部'),
+                  ],
+                ),
+                PluginFilterDef(
+                  key: 'subgenre',
+                  label: '细分',
+                  defaultValue: '',
+                  isDynamic: true,
+                  dependsOn: ['genre'],
+                  options: [
+                    PluginOptionChoice(value: '', label: '全部'),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+        onFetchFilterOptionsWithValues: (scope, feed, filter, values) async {
+          recordedOptionCalls.add((
+            filter: filter,
+            values: Map<String, dynamic>.from(values),
+          ));
+          if (filter == 'genre') {
+            final region = values['region'];
+            if (region == 'cn') {
+              cnChildCount++;
+              if (cnChildCount == 1) {
+                return staleCnChild.future;
+              }
+            }
+            if (region == 'kr') {
+              return const [
+                PluginOptionChoice(value: '', label: '全部'),
+                PluginOptionChoice(value: 'kr_1', label: '韩系奇幻'),
+              ];
+            }
+            return const [
+              PluginOptionChoice(value: '', label: '全部'),
+              PluginOptionChoice(value: 'jp_1', label: '日系热血'),
+              PluginOptionChoice(value: 'jp_2', label: '日系校园'),
+            ];
+          }
+          if (filter == 'subgenre') {
+            final genre = values['genre'] ?? '';
+            if (genre == 'jp_1') {
+              return const [
+                PluginOptionChoice(value: '', label: '全部'),
+                PluginOptionChoice(value: 'jp_1a', label: '机甲战斗'),
+              ];
+            }
+            return const [
+              PluginOptionChoice(value: '', label: '全部'),
+              PluginOptionChoice(value: 'default_sub', label: '综合细分'),
+            ];
+          }
+          return const [];
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          home: const PluginBrowseScreen(pluginKey: 'cascade_filter'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initial load passed region=jp to genre.
+      expect(
+        recordedOptionCalls.any((c) => c.filter == 'genre' && c.values['region'] == 'jp'),
+        isTrue,
+      );
+
+      // Select child genre = jp_1 -> resets/reloads grandchild subgenre with genre=jp_1.
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_genre')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('日系热血'));
+      await tester.pumpAndSettle();
+      expect(find.text('子类：日系热血'), findsOneWidget);
+      expect(
+        recordedOptionCalls.any((c) => c.filter == 'subgenre' && c.values['genre'] == 'jp_1'),
+        isTrue,
+      );
+
+      // Select grandchild subgenre = jp_1a.
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_subgenre')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('机甲战斗'));
+      await tester.pumpAndSettle();
+      expect(find.text('细分：机甲战斗'), findsOneWidget);
+
+      // Switch parent region -> cn (leaves genre request pending), then quickly -> kr.
+      recordedOptionCalls.clear();
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_region')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('国漫'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // Both child & grandchild must reset immediately and refetch with region=cn (no stale jp_1/jp_1a).
+      expect(find.text('子类：全部'), findsOneWidget);
+      expect(find.text('细分：全部'), findsOneWidget);
+      expect(controller.feedCalls.last.options['region'], 'cn');
+      expect(controller.feedCalls.last.options.containsKey('genre'), isFalse);
+      expect(controller.feedCalls.last.options.containsKey('subgenre'), isFalse);
+      expect(
+        recordedOptionCalls.any(
+          (c) =>
+              c.filter == 'genre' &&
+              c.values['region'] == 'cn' &&
+              !c.values.containsKey('genre') &&
+              !c.values.containsKey('subgenre'),
+        ),
+        isTrue,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_region')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('韩漫').last);
+      await tester.pumpAndSettle();
+
+      // Now resolve the stale cn response; it must NOT overwrite kr choices.
+      staleCnChild.complete(const [
+        PluginOptionChoice(value: '', label: '全部'),
+        PluginOptionChoice(value: 'stale_cn', label: '过期国漫选项'),
+      ]);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_genre')));
+      await tester.pumpAndSettle();
+      expect(find.text('韩系奇幻'), findsOneWidget);
+      expect(find.text('过期国漫选项'), findsNothing);
+    });
+
+    testWidgets('switching feeds invalidates cached dependent options on return',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final optionCalls = <({String filter, Map<String, dynamic> values})>[];
+      final controller = _StubFilterPluginController(
+        plugin: _makePlugin(
+          key: 'feed_switch_cascade',
+          feeds: const [
+            PluginFeedDef(
+              key: 'browse',
+              label: '分类',
+              options: [
+                PluginFilterDef(
+                  key: 'group',
+                  label: '分组',
+                  defaultValue: 'a',
+                  options: [
+                    PluginOptionChoice(value: 'a', label: 'A组'),
+                    PluginOptionChoice(value: 'b', label: 'B组'),
+                  ],
+                ),
+                PluginFilterDef(
+                  key: 'child',
+                  label: '子项',
+                  defaultValue: '',
+                  isDynamic: true,
+                  dependsOn: ['group'],
+                  options: [PluginOptionChoice(value: '', label: '全部')],
+                ),
+              ],
+            ),
+            PluginFeedDef(key: 'latest', label: '最新'),
+          ],
+          filterOptions: true,
+        ),
+        onFetchFilterOptionsWithValues: (scope, feed, filter, values) async {
+          optionCalls.add((filter: filter, values: Map<String, dynamic>.from(values)));
+          final group = values['group']?.toString() ?? 'a';
+          return [
+            const PluginOptionChoice(value: '', label: '全部'),
+            PluginOptionChoice(value: '${group}_1', label: group == 'a' ? 'A子项' : 'B子项'),
+          ];
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          home: const PluginBrowseScreen(pluginKey: 'feed_switch_cascade'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(optionCalls.last.values['group'], 'a');
+
+      // Change group -> b (caches B子项).
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_group')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('B组'));
+      await tester.pumpAndSettle();
+      expect(optionCalls.last.values['group'], 'b');
+
+      // Switch to '最新' and back to '分类' -> group resets to 'a', child must refetch for 'a'.
+      optionCalls.clear();
+      await tester.tap(find.text('最新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('分类'));
+      await tester.pumpAndSettle();
+
+      expect(
+        optionCalls.any((c) => c.filter == 'child' && c.values['group'] == 'a'),
+        isTrue,
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_feed_child')));
+      await tester.pumpAndSettle();
+      expect(find.text('A子项'), findsOneWidget);
+      expect(find.text('B子项'), findsNothing);
+    });
+
+    testWidgets('clearing search box invalidates cached dependent search filter options',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final optionCalls = <({String scope, String filter, Map<String, dynamic> values})>[];
+      final controller = _StubFilterPluginController(
+        plugin: _makePlugin(
+          key: 'search_clear_cascade',
+          filterOptions: true,
+          searchFilters: const [
+            PluginFilterDef(
+              key: 'region',
+              label: '地区',
+              defaultValue: 'jp',
+              options: [
+                PluginOptionChoice(value: 'jp', label: '日本'),
+                PluginOptionChoice(value: 'cn', label: '国漫'),
+              ],
+            ),
+            PluginFilterDef(
+              key: 'genre',
+              label: '子类',
+              defaultValue: '',
+              isDynamic: true,
+              dependsOn: ['region'],
+              options: [PluginOptionChoice(value: '', label: '全部')],
+            ),
+          ],
+          feeds: const [
+            PluginFeedDef(key: 'all', label: '全部'),
+          ],
+        ),
+        onFetchFilterOptionsWithValues: (scope, feed, filter, values) async {
+          optionCalls.add((
+            scope: scope,
+            filter: filter,
+            values: Map<String, dynamic>.from(values),
+          ));
+          final region = values['region']?.toString() ?? 'jp';
+          return [
+            const PluginOptionChoice(value: '', label: '全部'),
+            PluginOptionChoice(
+              value: '${region}_1',
+              label: region == 'jp' ? '日系选项' : '国漫选项',
+            ),
+          ];
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          home: const PluginBrowseScreen(pluginKey: 'search_clear_cascade'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Enter search mode.
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'test');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(
+        optionCalls.any((c) => c.scope == 'search' && c.filter == 'genre' && c.values['region'] == 'jp'),
+        isTrue,
+      );
+
+      // Change parent search filter region -> cn (caches 国漫选项).
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_search_region')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('国漫'));
+      await tester.pumpAndSettle();
+      expect(
+        optionCalls.any((c) => c.scope == 'search' && c.filter == 'genre' && c.values['region'] == 'cn'),
+        isTrue,
+      );
+
+      // Clear search box via suffix clear button.
+      optionCalls.clear();
+      await tester.tap(find.byIcon(CupertinoIcons.xmark_circle_fill));
+      await tester.pumpAndSettle();
+
+      // Re-enter search mode -> region reset to jp, child cache must be invalidated and reloaded for jp.
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'again');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+
+      expect(
+        optionCalls.any((c) => c.scope == 'search' && c.filter == 'genre' && c.values['region'] == 'jp'),
+        isTrue,
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_filter_pill_search_genre')));
+      await tester.pumpAndSettle();
+      expect(find.text('日系选项'), findsOneWidget);
+      expect(find.text('国漫选项'), findsNothing);
     });
   });
 }

@@ -262,6 +262,7 @@ class _StubVideoPluginController extends PluginController {
 }
 
 InstalledPluginRecord _makeVideoPlugin({
+  String category = '',
   bool comments = true,
   bool related = false,
   bool searchSuggestions = false,
@@ -283,6 +284,7 @@ InstalledPluginRecord _makeVideoPlugin({
       version: '1.3.0',
       minAppVersion: '3.0.0',
       type: PluginMediaType.video,
+      category: category,
       browseLayout: 'grid',
       defaultFeed: 'ranking',
       feeds: const [
@@ -1323,6 +1325,225 @@ void main() {
         final h1 = tester.getSize(find.byType(PluginCoverImage).at(1)).height;
         expect(h0, closeTo(h1, 0.01), reason: 'Cover heights differ for landscape=$isLandscape');
       }
+    });
+
+    testWidgets('PluginDetailScreen renders article body with expand/collapse, live UX, and ASMR UX',
+        (tester) async {
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // 1) Long multi-paragraph feed article
+      final longParagraph1 = '第一段内容' * 40;
+      final longParagraph2 = '第二段内容' * 60;
+      final longParagraph3 = '结尾独有标记XYZ' * 40;
+      final feedCtrl = _StubVideoPluginController(
+        plugin: _makeVideoPlugin(category: 'feed', comments: false),
+        onFetchDetail: (id) async => PluginWorkDetail(
+          id: id,
+          title: '吃瓜长图文测试',
+          description: '$longParagraph1\n\n$longParagraph2\n\n$longParagraph3',
+          chapters: const [PluginChapter(id: 'c1', title: '正文')],
+        ),
+      );
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: feedCtrl,
+          home: const PluginDetailScreen(pluginKey: 'hanime_test', workId: 'feed_1'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('正文内容'), findsOneWidget);
+      expect(find.byType(SelectableRegion), findsOneWidget);
+      expect(find.text('展开全文'), findsOneWidget);
+      expect(find.textContaining('结尾独有标记XYZ'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_detail_description_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('收起'), findsOneWidget);
+      expect(find.textContaining('结尾独有标记XYZ'), findsOneWidget);
+
+      // 1b) Mixed plugin (non-feed category) long description also uses '正文内容'
+      final mixedPlugin = InstalledPluginRecord(
+        key: 'mixed_doc_test',
+        version: '1.0.0',
+        originRepoUrl: 'https://example.com',
+        enabled: true,
+        sha256: 'abc',
+        installedAtMs: 0,
+        updatedAtMs: 0,
+        manifest: const PluginManifest(
+          apiVersion: 1,
+          key: 'mixed_doc_test',
+          name: 'Mixed Doc',
+          version: '1.0.0',
+          minAppVersion: '3.1.1',
+          type: PluginMediaType.mixed,
+          mediaTypes: [PluginMediaType.comic, PluginMediaType.video],
+          category: 'other',
+          domains: ['example.com'],
+          capabilities: PluginCapabilities(detail: true, chapter: true, videos: true),
+        ),
+      );
+      final mixedCtrl = _StubVideoPluginController(
+        plugin: mixedPlugin,
+        onFetchDetail: (id) async => const PluginWorkDetail(
+          id: 'comic:1',
+          mediaType: PluginMediaType.comic,
+          title: '混合源长文测试',
+          description: '第一段\n\n第二段',
+          chapters: [PluginChapter(id: 'c1', title: '图集')],
+        ),
+      );
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('mixed_scope'),
+          child: _wrapApp(
+            controller: mixedCtrl,
+            home: const PluginDetailScreen(
+              key: ValueKey('mixed_detail'),
+              pluginKey: 'mixed_doc_test',
+              workId: 'comic:1',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('正文内容'), findsOneWidget);
+      expect(find.byType(SelectableRegion), findsOneWidget);
+      // 2) Live category hides download button & shows live button/icon
+      final liveCtrl = _StubVideoPluginController(
+        plugin: _makeVideoPlugin(category: 'live', comments: false),
+        onFetchDetail: (id) async => const PluginWorkDetail(
+          id: 'live_1',
+          title: '直播间测试',
+          chapters: [PluginChapter(id: 'room1', title: '主线')],
+        ),
+      );
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('live_scope'),
+          child: _wrapApp(
+            controller: liveCtrl,
+            home: const PluginDetailScreen(
+              key: ValueKey('live_detail'),
+              pluginKey: 'hanime_test',
+              workId: 'live_1',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('进入直播间'), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.dot_radiowaves_left_right), findsOneWidget);
+      expect(find.text('下载'), findsNothing);
+
+      // 3) ASMR category shows listening button/icon & track heading
+      final asmrCtrl = _StubVideoPluginController(
+        plugin: _makeVideoPlugin(category: 'asmr', comments: false),
+        onFetchDetail: (id) async => const PluginWorkDetail(
+          id: 'asmr_1',
+          title: 'ASMR 音声测试',
+          chapters: [
+            PluginChapter(id: 't1', title: '音轨 1'),
+            PluginChapter(id: 't2', title: '音轨 2'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('asmr_scope'),
+          child: _wrapApp(
+            controller: asmrCtrl,
+            home: const PluginDetailScreen(
+              key: ValueKey('asmr_detail'),
+              pluginKey: 'hanime_test',
+              workId: 'asmr_1',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('开始收听'), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.headphones), findsOneWidget);
+      expect(find.text('音轨 / 分集 (2)'), findsOneWidget);
+    });
+
+    testWidgets(
+        'description card hides toggle when only blank lines exceed 600 chars and truncates emojis safely',
+        (tester) async {
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // 1) Over 600 raw chars due to blank lines/spaces, but trimmed paragraphs <= 600 chars.
+      final whitespaceHeavy = List.generate(40, (i) => '   第$i段短文本   ').join('\n\n\n\n\n');
+      expect(whitespaceHeavy.length, greaterThan(600));
+      final wsCtrl = _StubVideoPluginController(
+        plugin: _makeVideoPlugin(category: 'FEED', comments: false),
+        onFetchDetail: (id) async => PluginWorkDetail(
+          id: id,
+          title: '空白折叠边界测试',
+          description: whitespaceHeavy,
+          chapters: const [PluginChapter(id: 'c1', title: '正文')],
+        ),
+      );
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('ws_scope'),
+          child: _wrapApp(
+            controller: wsCtrl,
+            home: const PluginDetailScreen(
+              key: ValueKey('ws_detail'),
+              pluginKey: 'hanime_test',
+              workId: 'ws_1',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('正文内容'), findsOneWidget);
+      expect(find.byKey(const ValueKey('plugin_detail_description_toggle')), findsNothing);
+      expect(find.textContaining('第39段短文本'), findsOneWidget);
+
+      // 2) Single paragraph with surrogate-pair emoji right around the 600-grapheme boundary.
+      final emojiLong = '${'a' * 599}😀${'z' * 50}';
+      final emojiCtrl = _StubVideoPluginController(
+        plugin: _makeVideoPlugin(category: 'feed', comments: false),
+        onFetchDetail: (id) async => PluginWorkDetail(
+          id: id,
+          title: 'Emoji 截断边界测试',
+          description: emojiLong,
+          chapters: const [PluginChapter(id: 'c1', title: '正文')],
+        ),
+      );
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('emoji_scope'),
+          child: _wrapApp(
+            controller: emojiCtrl,
+            home: const PluginDetailScreen(
+              key: ValueKey('emoji_detail'),
+              pluginKey: 'hanime_test',
+              workId: 'emoji_1',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('plugin_detail_description_toggle')), findsOneWidget);
+      expect(find.text('${'a' * 599}😀…'), findsOneWidget);
+      expect(find.textContaining('z' * 50), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_detail_description_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text(emojiLong), findsOneWidget);
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 enum PluginMediaType {
@@ -249,6 +251,7 @@ class PluginFilterDef {
   final String label;
   final String defaultValue;
   final bool isDynamic;
+  final List<String> dependsOn;
   final List<PluginOptionChoice> options;
 
   const PluginFilterDef({
@@ -256,6 +259,7 @@ class PluginFilterDef {
     required this.label,
     this.defaultValue = '',
     this.isDynamic = false,
+    this.dependsOn = const [],
     this.options = const [],
   });
 
@@ -272,11 +276,19 @@ class PluginFilterDef {
         }
       }
     }
+    final rawDeps = json['dependsOn'];
+    final dependsOn = rawDeps is List
+        ? rawDeps
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
     return PluginFilterDef(
       key: json['key']?.toString() ?? '',
       label: json['label']?.toString() ?? json['key']?.toString() ?? '',
       defaultValue: json['default']?.toString() ?? (opts.isNotEmpty ? opts.first.value : ''),
       isDynamic: json['dynamic'] == true,
+      dependsOn: dependsOn,
       options: opts,
     );
   }
@@ -286,6 +298,7 @@ class PluginFilterDef {
         'label': label,
         'default': defaultValue,
         if (isDynamic) 'dynamic': true,
+        if (dependsOn.isNotEmpty) 'dependsOn': dependsOn,
         'options': options.map((e) => e.toJson()).toList(),
       };
 }
@@ -1595,6 +1608,55 @@ class PluginTextChapter {
   }
 }
 
+@immutable
+class PluginHlsEnvelope {
+  static const int maxManifestBytes = 4 * 1024 * 1024;
+  static const int maxKeys = 64;
+  static const int maxKeyValueBytes = 4 * 1024;
+
+  final String manifest;
+  final Map<String, String> keys;
+
+  const PluginHlsEnvelope({
+    required this.manifest,
+    this.keys = const {},
+  });
+
+  static PluginHlsEnvelope? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final manifest = raw['manifest'];
+    if (manifest is! String || manifest.isEmpty) return null;
+    if (!manifest.trimLeft().startsWith('#EXTM3U')) return null;
+    if (utf8.encode(manifest).length > maxManifestBytes) return null;
+
+    final parsedKeys = <String, String>{};
+    final rawKeys = raw['keys'];
+    if (rawKeys is Map) {
+      for (final entry in rawKeys.entries) {
+        if (parsedKeys.length >= maxKeys) break;
+        final k = entry.key;
+        final v = entry.value;
+        if (k is String &&
+            v is String &&
+            k.isNotEmpty &&
+            v.trim().isNotEmpty &&
+            utf8.encode(v.trim()).length <= maxKeyValueBytes) {
+          parsedKeys[k] = v;
+        }
+      }
+    }
+    return PluginHlsEnvelope(
+      manifest: manifest,
+      keys: Map<String, String>.unmodifiable(parsedKeys),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'manifest': manifest,
+        if (keys.isNotEmpty) 'keys': keys,
+      };
+}
+
 class PluginVideoSource {
   final String quality;
   final String label;
@@ -1603,6 +1665,7 @@ class PluginVideoSource {
   final Map<String, String> headers;
   final List<String> fallbackHosts;
   final bool preferred;
+  final PluginHlsEnvelope? hls;
 
   const PluginVideoSource({
     required this.quality,
@@ -1612,7 +1675,11 @@ class PluginVideoSource {
     this.headers = const {},
     this.fallbackHosts = const [],
     this.preferred = false,
+    this.hls,
   });
+
+  bool get isAudioOnly =>
+      const {'mp3', 'm4a', 'wav', 'flac', 'ogg', 'aac'}.contains(format.toLowerCase());
 
   factory PluginVideoSource.fromJson(Map<String, dynamic> json) {
     final headers = <String, String>{};
@@ -1633,6 +1700,7 @@ class PluginVideoSource {
               .toList(growable: false) ??
           const [],
       preferred: json['preferred'] == true,
+      hls: PluginHlsEnvelope.fromJson(json['hls']),
     );
   }
 }

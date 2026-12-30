@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
@@ -16,8 +17,11 @@ import '../../core/platform/platform_capabilities.dart';
 import '../../plugins/media/local_media_proxy_server.dart';
 import '../../plugins/models/plugin_models.dart';
 import '../../plugins/providers/plugin_controller.dart';
+import '../../plugins/runtime/browser_transport.dart';
+import '../../plugins/security/plugin_url_guard.dart';
 import '../../plugins/storage/plugin_library_store.dart';
 import '../theme/liquid_glass_theme.dart';
+import 'plugin_widgets.dart';
 
 /// Cross-platform video player backed by `media_kit` + `LocalMediaProxyServer`.
 /// Always resolves video URLs fresh (never disk-cached) and revokes the active
@@ -61,6 +65,10 @@ class VideoPlayerErrorHelper {
   const VideoPlayerErrorHelper._();
 
   static const Duration progressClearThreshold = Duration(milliseconds: 500);
+  static const Duration stallConfirmThreshold = Duration(seconds: 3);
+  static const Duration progressAdvanceThreshold = Duration(milliseconds: 250);
+  static const Duration endOfMediaMargin = Duration(seconds: 2);
+  static const Duration prematureCompletionMargin = Duration(seconds: 3);
 
   static const List<String> _nonFatalAudioPatterns = [
     'could not open/initialize audio device',
@@ -83,6 +91,14 @@ class VideoPlayerErrorHelper {
     return VideoPlayerErrorKind.fatal;
   }
 
+  static bool isFullyBuffered({
+    required Duration duration,
+    required Duration buffered,
+  }) {
+    return duration > endOfMediaMargin &&
+        buffered >= duration - endOfMediaMargin;
+  }
+
   static bool shouldClearErrorOnPlaybackProgress({
     required bool hasError,
     required bool errorFromPlayerStream,
@@ -101,10 +117,86 @@ class VideoPlayerErrorHelper {
     if (duration <= Duration.zero) return false;
     if (currentPosition <= errorAtPosition + progressClearThreshold) return false;
     if (errorAtBuffered > errorAtPosition + progressClearThreshold) {
-      return currentPosition > errorAtBuffered ||
+      return isFullyBuffered(duration: duration, buffered: currentBuffered) ||
+          currentPosition > errorAtBuffered ||
           currentBuffered > errorAtBuffered + progressClearThreshold;
     }
     return true;
+  }
+
+  static bool shouldDeferStreamError({
+    required Duration duration,
+    required bool loading,
+    required bool hasSource,
+  }) {
+    return !loading && hasSource && duration > Duration.zero;
+  }
+
+  static bool shouldDiscardPendingError({
+    required Duration duration,
+    required Duration errorAtPosition,
+    required Duration currentPosition,
+    required Duration errorAtBuffered,
+    required Duration currentBuffered,
+  }) {
+    if (duration <= Duration.zero) return false;
+    if (currentBuffered > errorAtBuffered + progressClearThreshold) {
+      return true;
+    }
+    if (currentPosition > errorAtPosition + progressClearThreshold) {
+      return errorAtBuffered <= errorAtPosition + progressClearThreshold ||
+          currentPosition > errorAtBuffered ||
+          isFullyBuffered(duration: duration, buffered: currentBuffered);
+    }
+    return false;
+  }
+
+  static bool shouldPromotePendingError({
+    required bool hasPendingError,
+    required bool playing,
+    required bool loading,
+    required bool hasSource,
+    required bool scrubbing,
+    required bool horizontalSeeking,
+    required Duration elapsedSinceProgress,
+  }) {
+    return hasPendingError &&
+        playing &&
+        !loading &&
+        hasSource &&
+        !scrubbing &&
+        !horizontalSeeking &&
+        elapsedSinceProgress >= stallConfirmThreshold;
+  }
+
+  static bool isPrematureCompletion({
+    required Duration duration,
+    required Duration position,
+  }) {
+    return duration > const Duration(seconds: 5) &&
+        position < duration - prematureCompletionMargin;
+  }
+
+  static Duration? computeRetrySeekPosition({
+    required Duration currentPosition,
+    required Duration errorAtPosition,
+    required Duration lastResumePosition,
+    required Duration duration,
+  }) {
+    Duration? candidate;
+    if (currentPosition > Duration.zero) {
+      candidate = currentPosition;
+    } else if (errorAtPosition > Duration.zero) {
+      candidate = errorAtPosition;
+    } else if (lastResumePosition > Duration.zero) {
+      candidate = lastResumePosition;
+    }
+    if (candidate == null) return null;
+    if (duration > const Duration(seconds: 4) &&
+        candidate >= duration - endOfMediaMargin) {
+      return duration - endOfMediaMargin;
+    }
+    return candidate;
   }
 }
 
@@ -657,6 +749,38 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     return sources.where((s) => s.preferred).firstOrNull ?? sources.first;
   }
 
+  /// Rewrites [rawUrl]'s host to [host] while keeping scheme, path, query,
+  /// fragment, and port. Returns `null` if [rawUrl] is not HTTPS or [host] is
+  /// empty, malformed, or not a public hostname.
+  static String? rewriteUrlWithHost(String rawUrl, String host) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty) {
+      return null;
+    }
+    final nextHost = host.trim().toLowerCase();
+    if (nextHost.isEmpty ||
+        nextHost.contains('/') ||
+        nextHost.contains('\\') ||
+        nextHost.contains('?') ||
+        nextHost.contains('#') ||
+        nextHost.contains('@') ||
+        nextHost.contains(':') ||
+        nextHost.contains(' ')) {
+      return null;
+    }
+    try {
+      final rewritten = uri.replace(host: nextHost);
+      PluginUrlGuard.validateUrl(rewritten, allowHttp: false);
+      return rewritten.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool isLiveMode({required bool isLive, String? category}) {
+    return isLive || category?.trim().toLowerCase() == 'live';
+  }
+
   final String pluginKey;
   final String workId;
   final String episodeId;
@@ -668,6 +792,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   final String? offlineQualityLabel;
   final List<({String id, String title, String filePath, String qualityLabel})> offlineEpisodes;
   final void Function(String episodeId, int positionSeconds, int durationSeconds)? onOfflineProgress;
+  final bool isLive;
 
   const VideoPlayerScreen({
     super.key,
@@ -682,6 +807,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     this.offlineQualityLabel,
     this.offlineEpisodes = const [],
     this.onOfflineProgress,
+    this.isLive = false,
   });
 
   @override
@@ -699,7 +825,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   late String _episodeId;
   List<PluginVideoSource> _sources = const [];
   PluginVideoSource? _activeSource;
+  String? _activePrimarySourceUrl;
   String? _activeProxyToken;
+  int _fallbackHostIndex = 0;
+  final Set<String> _attemptedSourceUrls = {};
+  bool _openingWebVideo = false;
+  bool _openingMedia = false;
+  late final String? _pluginCategory;
 
   bool _loading = true;
   bool _buffering = false;
@@ -707,6 +839,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   bool _errorFromPlayerStream = false;
   Duration _errorAtPosition = Duration.zero;
   Duration _errorAtBuffered = Duration.zero;
+  String? _pendingStreamError;
+  Duration _pendingErrorAtPosition = Duration.zero;
+  Duration _pendingErrorAtBuffered = Duration.zero;
+  Duration _pendingErrorLastProgressPosition = Duration.zero;
+  DateTime? _pendingErrorLastProgressAt;
+  Timer? _errorConfirmTimer;
+  Duration _lastResumePosition = Duration.zero;
   int _audioWarningShownGeneration = -1;
   bool _playing = false;
   bool _muted = false;
@@ -753,6 +892,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   int _openGeneration = 0;
 
   bool get _isFullscreen => isDesktopPlatform ? _desktopFullscreen : _mobileFullscreen;
+  bool get _isLiveMode =>
+      VideoPlayerScreen.isLiveMode(isLive: widget.isLive, category: _pluginCategory);
+  bool get _isAudioMode => _activeSource?.isAudioOnly ?? false;
 
   Duration get _displayPosition {
     if (_scrubbing) return _scrubPosition;
@@ -770,6 +912,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     super.initState();
     _episodeId = widget.episodeId;
     _libNotifier = ref.read(pluginLibraryProvider.notifier);
+    _pluginCategory = ref
+        .read(pluginControllerProvider.notifier)
+        .pluginByKey(widget.pluginKey)
+        ?.manifest
+        .category;
     _player = Player();
     _videoController = VideoController(_player);
     _brightnessController = VideoBrightnessController(
@@ -779,20 +926,48 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     );
     unawaited(_brightnessController.loadInitial());
 
-    // Safe Android hwdec fallback under proxy / weak network conditions.
-    if (Platform.isAndroid && _player.platform is NativePlayer) {
-      unawaited(
-        (_player.platform as NativePlayer).setProperty('hwdec', 'mediacodec-copy'),
-      );
+    // Network resilience and safe Android hwdec fallback under proxy / weak network conditions.
+    if (_player.platform is NativePlayer) {
+      final nativePlayer = _player.platform as NativePlayer;
+      unawaited(nativePlayer.setProperty('network-timeout', '30'));
+      if (!_isOfflineMode) {
+        unawaited(
+          nativePlayer.setProperty(
+            'stream-lavf-o',
+            'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+          ),
+        );
+      }
+      if (Platform.isAndroid) {
+        unawaited(nativePlayer.setProperty('hwdec', 'mediacodec-copy'));
+      }
     }
 
     _subs.add(_player.stream.playing.listen((v) {
       if (!v && _longPressBoosting) {
         _endLongPressBoost();
       }
+      if (v && _pendingStreamError != null) {
+        _pendingErrorLastProgressAt = DateTime.now();
+        _pendingErrorLastProgressPosition = _position;
+      }
       if (mounted) setState(() => _playing = v);
     }));
+    _subs.add(_player.stream.completed.listen((completed) {
+      if (!completed || _pendingStreamError == null) return;
+      if (VideoPlayerErrorHelper.isPrematureCompletion(
+        duration: _duration,
+        position: _position,
+      )) {
+        _promotePendingStreamError();
+      } else {
+        _clearPendingStreamError();
+      }
+    }));
     _subs.add(_player.stream.position.listen((v) {
+      if (v > Duration.zero) {
+        _lastResumePosition = v;
+      }
       final pending = _pendingSeekTarget;
       final until = _pendingSeekUntil;
       if (pending != null && until != null) {
@@ -800,6 +975,22 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         if (converged || DateTime.now().isAfter(until)) {
           _pendingSeekTarget = null;
           _pendingSeekUntil = null;
+        }
+      }
+      if (_pendingStreamError != null) {
+        if ((v - _pendingErrorLastProgressPosition).abs() >=
+            VideoPlayerErrorHelper.progressAdvanceThreshold) {
+          _pendingErrorLastProgressPosition = v;
+          _pendingErrorLastProgressAt = DateTime.now();
+        }
+        if (VideoPlayerErrorHelper.shouldDiscardPendingError(
+          duration: _duration,
+          errorAtPosition: _pendingErrorAtPosition,
+          currentPosition: v,
+          errorAtBuffered: _pendingErrorAtBuffered,
+          currentBuffered: _buffered,
+        )) {
+          _clearPendingStreamError();
         }
       }
       final shouldClearError = VideoPlayerErrorHelper.shouldClearErrorOnPlaybackProgress(
@@ -840,6 +1031,16 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       if (mounted) setState(() => _duration = v);
     }));
     _subs.add(_player.stream.buffer.listen((v) {
+      if (_pendingStreamError != null &&
+          VideoPlayerErrorHelper.shouldDiscardPendingError(
+            duration: _duration,
+            errorAtPosition: _pendingErrorAtPosition,
+            currentPosition: _position,
+            errorAtBuffered: _pendingErrorAtBuffered,
+            currentBuffered: v,
+          )) {
+        _clearPendingStreamError();
+      }
       if (mounted) setState(() => _buffered = v);
     }));
     _subs.add(_player.stream.buffering.listen((v) {
@@ -857,7 +1058,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     }));
     _subs.add(_player.stream.error.listen((err) {
       if (!mounted) return;
-      if (_loading || _activeSource == null) return;
+      if (_loading || _openingMedia || _activeSource == null) return;
       final msg = err.trim();
       if (msg.isEmpty) return;
       if (VideoPlayerErrorHelper.classify(msg) ==
@@ -872,6 +1073,18 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
             autoHideDuration: const Duration(milliseconds: 2400),
           );
         }
+        return;
+      }
+      if (VideoPlayerErrorHelper.shouldDeferStreamError(
+        duration: _duration,
+        loading: _loading,
+        hasSource: _activeSource != null,
+      )) {
+        _deferStreamError(msg);
+        return;
+      }
+      if (_hasUntriedFallbackHost()) {
+        unawaited(_tryNextFallbackHost(terminalError: msg));
         return;
       }
       _errorAtPosition = _position;
@@ -894,7 +1107,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       if (mounted) unawaited(_resolveAndPlay());
     });
     _progressSaveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (_playing && _position.inSeconds > 0) _persistProgress();
+      if (!_isLiveMode && _playing && _position.inSeconds > 0) _persistProgress();
     });
     _scheduleHideControls();
   }
@@ -950,6 +1163,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _persistProgress() {
+    if (_isLiveMode) return;
     final pos = (_scrubbing || _horizontalSeeking)
         ? _position
         : (_pendingSeekTarget ?? _position);
@@ -1047,12 +1261,79 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     }
   }
 
+  void _clearPendingStreamError() {
+    _errorConfirmTimer?.cancel();
+    _errorConfirmTimer = null;
+    _pendingStreamError = null;
+    _pendingErrorLastProgressAt = null;
+  }
+
+  void _promotePendingStreamError() {
+    final msg = _pendingStreamError;
+    if (msg == null || !mounted) return;
+    _clearPendingStreamError();
+    if (_hasUntriedFallbackHost()) {
+      unawaited(_tryNextFallbackHost(terminalError: msg));
+      return;
+    }
+    _errorAtPosition = _position;
+    _errorAtBuffered = _buffered;
+    _errorFromPlayerStream = true;
+    setState(() {
+      _error = msg;
+      _loading = false;
+    });
+  }
+
+  void _deferStreamError(String msg) {
+    _pendingStreamError = msg;
+    _pendingErrorAtPosition = _position;
+    _pendingErrorAtBuffered = _buffered;
+    _pendingErrorLastProgressPosition = _position;
+    _pendingErrorLastProgressAt = DateTime.now();
+    _errorConfirmTimer ??= Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted ||
+          _pendingStreamError == null ||
+          _loading ||
+          _activeSource == null) {
+        _clearPendingStreamError();
+        return;
+      }
+      final elapsed =
+          DateTime.now().difference(_pendingErrorLastProgressAt ?? DateTime.now());
+      if (VideoPlayerErrorHelper.shouldPromotePendingError(
+        hasPendingError: true,
+        playing: _playing,
+        loading: _loading,
+        hasSource: _activeSource != null,
+        scrubbing: _scrubbing,
+        horizontalSeeking: _horizontalSeeking,
+        elapsedSinceProgress: elapsed,
+      )) {
+        _promotePendingStreamError();
+      }
+    });
+  }
+
+  void _retryPlay() {
+    final resumePos = _isLiveMode
+        ? null
+        : VideoPlayerErrorHelper.computeRetrySeekPosition(
+            currentPosition: _displayPosition,
+            errorAtPosition: _errorAtPosition,
+            lastResumePosition: _lastResumePosition,
+            duration: _duration,
+          );
+    unawaited(_resolveAndPlay(seekTo: resumePos));
+  }
+
   @override
   void dispose() {
     _hideTimer?.cancel();
     _progressSaveTimer?.cancel();
     _centerFeedbackTimer?.cancel();
     _gestureHudTimer?.cancel();
+    _clearPendingStreamError();
     _longPressBoosting = false;
     _persistProgress();
     if (!_resolveCancel.isCancelled) _resolveCancel.cancel('disposed');
@@ -1171,6 +1452,10 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     final clamped = rawTarget.isNegative
         ? Duration.zero
         : (maxDur > Duration.zero && rawTarget > maxDur ? maxDur : rawTarget);
+    _clearPendingStreamError();
+    if (clamped > Duration.zero) {
+      _lastResumePosition = clamped;
+    }
     _pendingSeekTarget = clamped;
     _pendingSeekUntil = DateTime.now().add(const Duration(milliseconds: 700));
     if (mounted) {
@@ -1182,7 +1467,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _seekRelative(int seconds) {
-    if (_loading || _error != null || _activeSource == null || _duration <= Duration.zero) {
+    if (_isLiveMode ||
+        _loading ||
+        _error != null ||
+        _activeSource == null ||
+        _duration <= Duration.zero) {
       return;
     }
     final target = _displayPosition + Duration(seconds: seconds);
@@ -1228,6 +1517,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _stepSpeed(int direction) {
+    if (_isLiveMode) return;
     const speeds = VideoPlayerScreen.supportedSpeeds;
     var bestIdx = 0;
     var bestDiff = double.infinity;
@@ -1270,6 +1560,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _startLongPressBoost() {
+    if (_isLiveMode) return;
     final canStart = VideoLongPressBoostHelper.canStartBoost(
       loading: _loading,
       hasError: _error != null,
@@ -1311,7 +1602,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _onHorizontalDragStart() {
-    if (_loading || _error != null || _activeSource == null || _duration <= Duration.zero) {
+    if (_isLiveMode ||
+        _loading ||
+        _error != null ||
+        _activeSource == null ||
+        _duration <= Duration.zero) {
       return;
     }
     _hideTimer?.cancel();
@@ -1443,15 +1738,183 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     _scheduleHideControls();
   }
 
+  bool _hasUntriedFallbackHost([PluginVideoSource? sourceOverride]) {
+    if (_isOfflineMode) return false;
+    final source = sourceOverride ?? _activeSource;
+    if (source == null) return false;
+    return _fallbackHostIndex < source.fallbackHosts.length;
+  }
+
+  Future<bool> _tryNextFallbackHost({
+    required String terminalError,
+    PluginVideoSource? sourceOverride,
+    InstalledPluginRecord? plugin,
+    Duration? seekTo,
+  }) async {
+    final base = sourceOverride ?? _activeSource;
+    if (_isOfflineMode || base == null || !mounted) return false;
+    final effectivePlugin = plugin ??
+        ref.read(pluginControllerProvider.notifier).pluginByKey(widget.pluginKey);
+    final resumePos = _isLiveMode
+        ? null
+        : (seekTo ??
+            VideoPlayerErrorHelper.computeRetrySeekPosition(
+              currentPosition: _displayPosition,
+              errorAtPosition: _errorAtPosition,
+              lastResumePosition: _lastResumePosition,
+              duration: _duration,
+            ));
+
+    final attempted = <String>{..._attemptedSourceUrls, base.url};
+    if (_activeSource != null) attempted.add(_activeSource!.url);
+    _attemptedSourceUrls.addAll(attempted);
+
+    Object lastError = terminalError;
+    var switchedAny = false;
+    while (_fallbackHostIndex < base.fallbackHosts.length) {
+      final rawHost = base.fallbackHosts[_fallbackHostIndex++];
+      final nextUrl = VideoPlayerScreen.rewriteUrlWithHost(base.url, rawHost);
+      if (nextUrl == null || !attempted.add(nextUrl)) continue;
+      _attemptedSourceUrls.add(nextUrl);
+      switchedAny = true;
+
+      final nextSource = PluginVideoSource(
+        quality: base.quality,
+        label: base.label,
+        url: nextUrl,
+        format: base.format,
+        headers: base.headers,
+        fallbackHosts: base.fallbackHosts,
+        preferred: base.preferred,
+        hls: base.hls,
+      );
+      final gen = ++_openGeneration;
+      if (mounted) {
+        setState(() {
+          _loading = true;
+          _error = null;
+          _errorFromPlayerStream = false;
+        });
+        _showGestureHud(
+          icon: CupertinoIcons.arrow_2_circlepath,
+          title: '正在切换备用线路…',
+          autoHide: true,
+          autoHideDuration: const Duration(milliseconds: 1800),
+        );
+      }
+      try {
+        await _openSource(
+          nextSource,
+          plugin: effectivePlugin,
+          seekTo: resumePos,
+          generation: gen,
+          isFallbackAttempt: true,
+        );
+        return true;
+      } catch (e) {
+        if (!mounted || gen != _openGeneration) return false;
+        lastError = e;
+      }
+    }
+    if (!mounted) return false;
+    _errorAtPosition = _position;
+    _errorAtBuffered = _buffered;
+    _errorFromPlayerStream = !switchedAny;
+    setState(() {
+      _error = lastError;
+      _loading = false;
+    });
+    return false;
+  }
+
+  Future<bool> _tryOpenWebVideo({
+    required PluginController ctrl,
+    required int generation,
+  }) async {
+    try {
+      final web = await ctrl.fetchWebVideo(
+        widget.pluginKey,
+        workId: widget.workId,
+        episodeId: _episodeId,
+        cancelToken: _resolveCancel,
+      );
+      if (!mounted || generation != _openGeneration) return true;
+      if (web == null || web.url.trim().isEmpty) return false;
+      unawaited(
+        Navigator.of(context).pushReplacement(
+          CupertinoPageRoute(
+            builder: (_) => WebVideoFallbackScreen(
+              title: widget.title,
+              url: web.url,
+              navigationDomains: web.navigationDomains,
+              pluginKey: widget.pluginKey,
+            ),
+          ),
+        ),
+      );
+      return true;
+    } catch (_) {
+      if (!mounted || generation != _openGeneration) return true;
+      return false;
+    }
+  }
+
+  Future<void> _openWebVideoManually() async {
+    if (_openingWebVideo || !mounted) return;
+    final ctrl = ref.read(pluginControllerProvider.notifier);
+    final gen = _openGeneration;
+    setState(() => _openingWebVideo = true);
+    try {
+      final web = await ctrl.fetchWebVideo(
+        widget.pluginKey,
+        workId: widget.workId,
+        episodeId: _episodeId,
+      );
+      if (!mounted || gen != _openGeneration) return;
+      if (web == null || web.url.trim().isEmpty) {
+        setState(() {
+          _error = '未获取到可用的网页播放地址';
+          _errorFromPlayerStream = false;
+          _openingWebVideo = false;
+        });
+        return;
+      }
+      _openingWebVideo = false;
+      unawaited(
+        Navigator.of(context).pushReplacement(
+          CupertinoPageRoute(
+            builder: (_) => WebVideoFallbackScreen(
+              title: widget.title,
+              url: web.url,
+              navigationDomains: web.navigationDomains,
+              pluginKey: widget.pluginKey,
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted || gen != _openGeneration) return;
+      setState(() {
+        _error = e;
+        _errorFromPlayerStream = false;
+        _openingWebVideo = false;
+      });
+    }
+  }
+
   Future<void> _resolveAndPlay({Duration? seekTo}) async {
     if (!mounted) return;
     _abortActiveGestures();
+    _clearPendingStreamError();
     if (!_resolveCancel.isCancelled) _resolveCancel.cancel('reload');
     _resolveCancel = CancelToken();
+    _fallbackHostIndex = 0;
+    _attemptedSourceUrls.clear();
     setState(() {
       _loading = true;
       _error = null;
       _errorFromPlayerStream = false;
+      _openingWebVideo = false;
     });
     if (_isOfflineMode) {
       final gen = ++_openGeneration;
@@ -1465,13 +1928,21 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         });
         return;
       }
-      Duration? effectiveSeek = seekTo;
-      if (!_initialSeekApplied && widget.initialPositionSeconds > 3 && effectiveSeek == null) {
+      Duration? effectiveSeek = _isLiveMode ? null : seekTo;
+      if (!_isLiveMode &&
+          !_initialSeekApplied &&
+          widget.initialPositionSeconds > 3 &&
+          effectiveSeek == null) {
         effectiveSeek = Duration(seconds: widget.initialPositionSeconds);
       }
+      final startPos = (effectiveSeek != null && effectiveSeek > Duration.zero)
+          ? effectiveSeek
+          : null;
       final wasBoosting = _longPressBoosting;
       _endLongPressBoost(restoreRate: false);
       if (!mounted || gen != _openGeneration) return;
+      _activePrimarySourceUrl = null;
+      _openingMedia = false;
       final qLabel = _activeOfflineQualityLabel();
       setState(() {
         _activeSource = PluginVideoSource(
@@ -1481,17 +1952,21 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           format: 'mp4',
         );
         _sources = const [];
+        if (startPos != null) {
+          _position = startPos;
+          _pendingSeekTarget = startPos;
+          _pendingSeekUntil = DateTime.now().add(const Duration(seconds: 3));
+        } else {
+          _pendingSeekTarget = null;
+          _pendingSeekUntil = null;
+        }
         _loading = false;
         _error = null;
         _errorFromPlayerStream = false;
       });
-      await _player.open(Media(path));
+      await _player.open(Media(path, start: startPos));
       if (!mounted || gen != _openGeneration) return;
       _initialSeekApplied = true;
-      if (effectiveSeek != null && effectiveSeek > Duration.zero) {
-        await _player.seek(effectiveSeek);
-        if (!mounted || gen != _openGeneration) return;
-      }
       if (wasBoosting || _rate != 1.0) {
         await _player.setRate(_rate);
         if (!mounted || gen != _openGeneration) return;
@@ -1511,19 +1986,50 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       );
       if (!mounted || gen != _openGeneration) return;
       if (sources.isEmpty) {
+        if (plugin?.manifest.capabilities.webVideo == true) {
+          final opened = await _tryOpenWebVideo(ctrl: ctrl, generation: gen);
+          if (opened) return;
+        }
         throw const PluginException(PluginErrorCode.notFound, '未找到可用的视频播放源');
       }
       _sources = sources;
       final chosen = VideoPlayerScreen.selectInitialSource(sources);
-      Duration? effectiveSeek = seekTo;
-      if (!_initialSeekApplied && widget.initialPositionSeconds > 3 && effectiveSeek == null) {
+      Duration? effectiveSeek = _isLiveMode ? null : seekTo;
+      if (!_isLiveMode &&
+          !_initialSeekApplied &&
+          widget.initialPositionSeconds > 3 &&
+          effectiveSeek == null) {
         effectiveSeek = Duration(seconds: widget.initialPositionSeconds);
       }
-      await _openSource(chosen, plugin: plugin, seekTo: effectiveSeek, generation: gen);
+      try {
+        await _openSource(chosen, plugin: plugin, seekTo: effectiveSeek, generation: gen);
+      } catch (openError) {
+        if (!mounted || gen != _openGeneration) return;
+        if (_hasUntriedFallbackHost(chosen)) {
+          final switched = await _tryNextFallbackHost(
+            terminalError: '$openError',
+            sourceOverride: chosen,
+            plugin: plugin,
+            seekTo: effectiveSeek,
+          );
+          if (!mounted) return;
+          if (switched) {
+            _initialSeekApplied = true;
+          }
+          return;
+        }
+        rethrow;
+      }
       if (!mounted || gen != _openGeneration) return;
       _initialSeekApplied = true;
     } catch (e) {
       if (!mounted || gen != _openGeneration || _resolveCancel.isCancelled) return;
+      if (e is PluginException &&
+          e.code == PluginErrorCode.unsupported &&
+          plugin?.manifest.capabilities.webVideo == true) {
+        final opened = await _tryOpenWebVideo(ctrl: ctrl, generation: gen);
+        if (opened) return;
+      }
       setState(() {
         _error = e;
         _errorFromPlayerStream = false;
@@ -1537,8 +2043,16 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     InstalledPluginRecord? plugin,
     Duration? seekTo,
     int? generation,
+    bool isFallbackAttempt = false,
   }) async {
     final gen = generation ?? ++_openGeneration;
+    if (!isFallbackAttempt) {
+      _activePrimarySourceUrl = source.url;
+      _fallbackHostIndex = 0;
+      _attemptedSourceUrls
+        ..clear()
+        ..add(source.url);
+    }
     final oldToken = _activeProxyToken;
     final ctrl = ref.read(pluginControllerProvider.notifier);
     final bridge = await ctrl.bridgeFor(widget.pluginKey);
@@ -1549,36 +2063,48 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       headers: source.headers,
       allowedDomains: plugin?.manifest.domains ?? const [],
       bridge: bridge,
+      hlsEnvelope: source.hls,
     );
     if (!mounted || gen != _openGeneration) {
       LocalMediaProxyServer.instance.revokeSession(session.token);
       return;
     }
+    _clearPendingStreamError();
     _activeProxyToken = session.token;
+    final startPos = (seekTo != null && seekTo > Duration.zero) ? seekTo : null;
     final wasBoosting = _longPressBoosting;
     _endLongPressBoost(restoreRate: false);
-    setState(() {
-      _activeSource = source;
-      _position = seekTo ?? Duration.zero;
-      _duration = Duration.zero;
-      _buffered = Duration.zero;
-      _pendingSeekTarget = null;
-      _pendingSeekUntil = null;
-      _errorAtPosition = Duration.zero;
-      _errorAtBuffered = Duration.zero;
-      _loading = false;
-      _error = null;
-      _errorFromPlayerStream = false;
-    });
-    await _player.open(Media(session.proxyUri.toString()));
-    if (oldToken != null && oldToken != session.token) {
-      LocalMediaProxyServer.instance.revokeSession(oldToken);
+    _openingMedia = true;
+    try {
+      setState(() {
+        _activeSource = source;
+        _position = startPos ?? Duration.zero;
+        _duration = Duration.zero;
+        _buffered = Duration.zero;
+        if (startPos != null) {
+          _pendingSeekTarget = startPos;
+          _pendingSeekUntil = DateTime.now().add(const Duration(seconds: 3));
+        } else {
+          _pendingSeekTarget = null;
+          _pendingSeekUntil = null;
+        }
+        _errorAtPosition = Duration.zero;
+        _errorAtBuffered = Duration.zero;
+        _loading = true;
+        _error = null;
+        _errorFromPlayerStream = false;
+      });
+      await _player.open(Media(session.proxyUri.toString(), start: startPos));
+    } finally {
+      if (gen == _openGeneration) {
+        _openingMedia = false;
+      }
+      if (oldToken != null && oldToken != session.token) {
+        LocalMediaProxyServer.instance.revokeSession(oldToken);
+      }
     }
     if (!mounted || gen != _openGeneration) return;
-    if (seekTo != null && seekTo > Duration.zero) {
-      await _player.seek(seekTo);
-      if (!mounted || gen != _openGeneration) return;
-    }
+    setState(() => _loading = false);
     if (wasBoosting || _rate != 1.0) {
       await _player.setRate(_rate);
       if (!mounted || gen != _openGeneration) return;
@@ -1590,6 +2116,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     if (nextEpisodeId == _episodeId) return;
     _persistProgress();
     _abortActiveGestures();
+    _clearPendingStreamError();
+    _lastResumePosition = Duration.zero;
+    _fallbackHostIndex = 0;
+    _attemptedSourceUrls.clear();
+    _openingMedia = false;
+    _activePrimarySourceUrl = null;
     _openGeneration++;
     final oldToken = _activeProxyToken;
     _activeProxyToken = null;
@@ -1620,6 +2152,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   void _showQualityPicker() {
     if (_sources.length <= 1) return;
     final plugin = ref.read(pluginControllerProvider.notifier).pluginByKey(widget.pluginKey);
+    final currentSourceUrl = _activePrimarySourceUrl ?? _activeSource?.url;
     showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
@@ -1627,15 +2160,27 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         actions: [
           for (final s in _sources)
             CupertinoActionSheetAction(
-              isDefaultAction: s.url == _activeSource?.url,
+              isDefaultAction: s.url == currentSourceUrl,
               onPressed: () {
                 Navigator.of(ctx).pop();
-                if (s.url != _activeSource?.url) {
+                if (s.url != currentSourceUrl) {
+                  _fallbackHostIndex = 0;
+                  _attemptedSourceUrls.clear();
                   unawaited(() async {
+                    final seekTarget = _isLiveMode ? null : _displayPosition;
                     try {
-                      await _openSource(s, plugin: plugin, seekTo: _displayPosition);
+                      await _openSource(s, plugin: plugin, seekTo: seekTarget);
                     } catch (e) {
                       if (!mounted) return;
+                      if (_hasUntriedFallbackHost(s)) {
+                        await _tryNextFallbackHost(
+                          terminalError: '$e',
+                          sourceOverride: s,
+                          plugin: plugin,
+                          seekTo: seekTarget,
+                        );
+                        return;
+                      }
                       setState(() {
                         _error = e;
                         _errorFromPlayerStream = false;
@@ -1814,6 +2359,122 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     );
   }
 
+  Widget _buildAudioBackdrop(BoxConstraints constraints, String fullTitle) {
+    final hasCover = widget.coverUrl.trim().isNotEmpty;
+    final maxDim = math.min(constraints.maxWidth * 0.52, constraints.maxHeight * 0.42);
+    final artSize = maxDim.clamp(120.0, 240.0);
+    return IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: Color(0xFF0A0F14)),
+          if (hasCover)
+            Positioned.fill(
+              child: ClipRect(
+                child: ImageFiltered(
+                  imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                  child: PluginCoverImage(
+                    pluginKey: widget.pluginKey,
+                    url: widget.coverUrl,
+                    fit: BoxFit.cover,
+                    borderRadius: 0,
+                    fallbackIcon: CupertinoIcons.music_note_2,
+                    allowPreview: false,
+                  ),
+                ),
+              ),
+            )
+          else
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF15242B), Color(0xFF0B1014), Color(0xFF1A1E2E)],
+                ),
+              ),
+            ),
+          const ColoredBox(color: Color(0xA6000000)),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x73000000),
+                          blurRadius: 28,
+                          offset: Offset(0, 12),
+                        ),
+                      ],
+                    ),
+                    child: PluginCoverImage(
+                      pluginKey: widget.pluginKey,
+                      url: widget.coverUrl,
+                      width: artSize,
+                      height: artSize,
+                      borderRadius: 18,
+                      fit: BoxFit.cover,
+                      fallbackIcon: CupertinoIcons.music_note_2,
+                      allowPreview: false,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    fullTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: CupertinoColors.white,
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: const Color(0x33FFFFFF),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: const Color(0x28FFFFFF),
+                        width: 0.6,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _playing ? CupertinoIcons.waveform : CupertinoIcons.pause_fill,
+                          color: LiquidTokens.lightIce,
+                          size: 13,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _playing ? '音频播放中' : '已暂停',
+                          style: const TextStyle(
+                            color: CupertinoColors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final displayPos = _displayPosition;
@@ -1822,6 +2483,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         (_episodeCount > 1 && epTitle.isNotEmpty) ? '${widget.title} · $epTitle' : widget.title;
     final nextEpId = _nextEpisodeId;
     final softwareDim = _brightnessController.softwareOverlayOpacity;
+    final canUseWebVideo = ref
+            .read(pluginControllerProvider.notifier)
+            .pluginByKey(widget.pluginKey)
+            ?.manifest
+            .capabilities
+            .webVideo ==
+        true;
 
     return PopScope(
       canPop: !_locked && (isDesktopPlatform || !_mobileFullscreen),
@@ -1859,6 +2527,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                         controls: NoVideoControls,
                         fit: _videoFit,
                       ),
+                      if (_isAudioMode && _error == null)
+                        _buildAudioBackdrop(viewportConstraints, fullTitle),
                       if (softwareDim > 0.001)
                         IgnorePointer(
                           child: ColoredBox(
@@ -1870,14 +2540,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                           locked: _locked,
                           onTap: _toggleControls,
                           onDoubleTap: _handleDoubleTap,
-                          onDoubleTapLeft: () => _seekRelative(-10),
-                          onDoubleTapRight: () => _seekRelative(10),
+                          onDoubleTapLeft: _isLiveMode ? null : () => _seekRelative(-10),
+                          onDoubleTapRight: _isLiveMode ? null : () => _seekRelative(10),
                           onLongPressStart: _startLongPressBoost,
                           onLongPressEnd: _endLongPressBoost,
                           onLongPressCancel: _endLongPressBoost,
-                          onHorizontalDragStart: _onHorizontalDragStart,
-                          onHorizontalDragUpdate: _onHorizontalDragUpdate,
-                          onHorizontalDragEnd: _onHorizontalDragEnd,
+                          onHorizontalDragStart: _isLiveMode ? null : _onHorizontalDragStart,
+                          onHorizontalDragUpdate: _isLiveMode ? null : _onHorizontalDragUpdate,
+                          onHorizontalDragEnd: _isLiveMode ? null : _onHorizontalDragEnd,
                           onLeftVerticalDragStart: _onLeftVerticalDragStart,
                           onLeftVerticalDragUpdate: _onLeftVerticalDragUpdate,
                           onLeftVerticalDragEnd: _onVerticalDragEnd,
@@ -2063,9 +2733,27 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 14),
-                                CupertinoButton.filled(
-                                  onPressed: _resolveAndPlay,
-                                  child: const Text('重新解析播放'),
+                                Wrap(
+                                  alignment: WrapAlignment.center,
+                                  spacing: 12,
+                                  runSpacing: 10,
+                                  children: [
+                                    CupertinoButton.filled(
+                                      onPressed: _retryPlay,
+                                      child: const Text('重新解析播放'),
+                                    ),
+                                    if (canUseWebVideo)
+                                      CupertinoButton(
+                                        color: const Color(0x33FFFFFF),
+                                        onPressed: _openingWebVideo
+                                            ? null
+                                            : () => unawaited(_openWebVideoManually()),
+                                        child: Text(
+                                          _openingWebVideo ? '正在打开网页…' : '使用网页播放',
+                                          style: const TextStyle(color: CupertinoColors.white),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -2119,6 +2807,29 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                             ),
                                           ),
                                         ),
+                                        if (_isLiveMode) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xE0E53935),
+                                              borderRadius: BorderRadius.circular(5),
+                                            ),
+                                            child: const Text(
+                                              '● LIVE',
+                                              style: TextStyle(
+                                                color: CupertinoColors.white,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: 0.4,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                        ],
                                         CupertinoButton(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 8,
@@ -2168,10 +2879,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                                 '画质',
                                             onPressed: _showQualityPicker,
                                           ),
-                                        _buildHudPillButton(
-                                          label: '${_rate}x',
-                                          onPressed: _showSpeedPicker,
-                                        ),
+                                        if (!_isLiveMode)
+                                          _buildHudPillButton(
+                                            label: '${_rate}x',
+                                            onPressed: _showSpeedPicker,
+                                          ),
                                       ],
                                     ),
                                   ),
@@ -2204,34 +2916,38 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                     child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        VideoProgressBar(
-                                          position: displayPos,
-                                          duration: _duration,
-                                          buffered: _buffered,
-                                          enabled: !_loading && _error == null && _duration > Duration.zero,
-                                          onScrubStart: () {
-                                            _hideTimer?.cancel();
-                                            setState(() {
-                                              _scrubbing = true;
-                                              _scrubPosition = _displayPosition;
-                                            });
-                                          },
-                                          onScrubUpdate: (pos) {
-                                            setState(() => _scrubPosition = pos);
-                                          },
-                                          onScrubCancel: () {
-                                            if (mounted && _scrubbing) {
+                                        if (!_isLiveMode) ...[
+                                          VideoProgressBar(
+                                            position: displayPos,
+                                            duration: _duration,
+                                            buffered: _buffered,
+                                            enabled: !_loading &&
+                                                _error == null &&
+                                                _duration > Duration.zero,
+                                            onScrubStart: () {
+                                              _hideTimer?.cancel();
+                                              setState(() {
+                                                _scrubbing = true;
+                                                _scrubPosition = _displayPosition;
+                                              });
+                                            },
+                                            onScrubUpdate: (pos) {
+                                              setState(() => _scrubPosition = pos);
+                                            },
+                                            onScrubCancel: () {
+                                              if (mounted && _scrubbing) {
+                                                setState(() => _scrubbing = false);
+                                                _scheduleHideControls();
+                                              }
+                                            },
+                                            onSeek: (target) {
                                               setState(() => _scrubbing = false);
+                                              _commitSeek(target);
                                               _scheduleHideControls();
-                                            }
-                                          },
-                                          onSeek: (target) {
-                                            setState(() => _scrubbing = false);
-                                            _commitSeek(target);
-                                            _scheduleHideControls();
-                                          },
-                                        ),
-                                        const SizedBox(height: 4),
+                                            },
+                                          ),
+                                          const SizedBox(height: 4),
+                                        ],
                                         Row(
                                           children: [
                                             CupertinoButton(
@@ -2249,7 +2965,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                                 size: 23,
                                               ),
                                             ),
-                                            if (!compactBottom) ...[
+                                            if (!_isLiveMode && !compactBottom) ...[
                                               CupertinoButton(
                                                 padding: const EdgeInsets.all(6),
                                                 minimumSize: Size.zero,
@@ -2271,7 +2987,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                                 ),
                                               ),
                                             ],
-                                            if (nextEpId != null)
+                                            if (!_isLiveMode && nextEpId != null)
                                               CupertinoButton(
                                                 padding: const EdgeInsets.all(6),
                                                 minimumSize: Size.zero,
@@ -2283,19 +2999,67 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                                 ),
                                               ),
                                             const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                '${_formatVideoDuration(displayPos)} / ${_formatVideoDuration(_duration)}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: CupertinoColors.white,
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w500,
-                                                  fontFeatures: [FontFeature.tabularFigures()],
+                                            if (_isLiveMode)
+                                              Expanded(
+                                                child: Row(
+                                                  children: [
+                                                    const Text(
+                                                      '直播中',
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: CupertinoColors.white,
+                                                        fontSize: 12.5,
+                                                        fontWeight: FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    CupertinoButton(
+                                                      padding: const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 4,
+                                                      ),
+                                                      minimumSize: Size.zero,
+                                                      color: const Color(0x33FFFFFF),
+                                                      borderRadius: BorderRadius.circular(999),
+                                                      onPressed: _retryPlay,
+                                                      child: const Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            CupertinoIcons.refresh,
+                                                            color: CupertinoColors.white,
+                                                            size: 13,
+                                                          ),
+                                                          SizedBox(width: 4),
+                                                          Text(
+                                                            '刷新流',
+                                                            style: TextStyle(
+                                                              color: CupertinoColors.white,
+                                                              fontSize: 12,
+                                                              fontWeight: FontWeight.w600,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              )
+                                            else
+                                              Expanded(
+                                                child: Text(
+                                                  '${_formatVideoDuration(displayPos)} / ${_formatVideoDuration(_duration)}',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    color: CupertinoColors.white,
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w500,
+                                                    fontFeatures: [FontFeature.tabularFigures()],
+                                                  ),
                                                 ),
                                               ),
-                                            ),
                                             CupertinoButton(
                                               padding: const EdgeInsets.all(6),
                                               minimumSize: Size.zero,

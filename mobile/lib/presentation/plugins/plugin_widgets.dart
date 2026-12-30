@@ -25,6 +25,24 @@ String pluginMediaTypeLabel(PluginMediaType type) => switch (type) {
       PluginMediaType.mixed => '综合',
     };
 
+String pluginCategoryLabel(String category) => switch (category) {
+      'doujin' => '同人',
+      'gallery' => '图集',
+      'illustration' => '插画',
+      'novel' => '小说',
+      'anime' => '动漫',
+      'jav' => 'JAV',
+      'adult' => '综合',
+      'shortvideo' => '短视频',
+      'aiDrama' => 'AI短剧',
+      'recording' => '录播',
+      'live' => '直播',
+      'asmr' => 'ASMR',
+      'feed' => '吃瓜图文',
+      'other' => '其他',
+      _ => category,
+    };
+
 IconData pluginMediaTypeIcon(PluginMediaType type) => switch (type) {
       PluginMediaType.comic => CupertinoIcons.book_circle,
       PluginMediaType.novel => CupertinoIcons.doc_text,

@@ -476,6 +476,7 @@ class PluginController extends StateNotifier<PluginState> {
     required String scope,
     String? feed,
     required String filter,
+    Map<String, dynamic> values = const {},
     CancelToken? cancelToken,
   }) async {
     final data = await _invoke(
@@ -486,6 +487,7 @@ class PluginController extends StateNotifier<PluginState> {
           'scope': scope,
           if (feed != null && feed.isNotEmpty) 'feed': feed,
           'filter': filter,
+          if (values.isNotEmpty) 'values': values,
         },
       ],
       cancelToken: cancelToken,

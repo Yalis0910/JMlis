@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show exit;
 import 'dart:ui' show Brightness, Color, Offset, PlatformDispatcher, Rect;
 
 import 'package:flutter/foundation.dart' show ValueNotifier, VoidCallback;
@@ -668,6 +669,11 @@ class DesktopWindowService {
       try {
         w.close();
       } catch (_) {}
+      if (isWindowsPlatform) {
+        Timer(const Duration(milliseconds: 1200), () => exit(0));
+      }
+    } else if (isWindowsPlatform) {
+      exit(0);
     }
   }
 

@@ -55,6 +55,12 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
 
 }  // namespace
 
+UINT GetSingleInstanceActivateMessage() {
+  static const UINT kActivateMsg =
+      ::RegisterWindowMessageW(kSingleInstanceActivateMessageName);
+  return kActivateMsg;
+}
+
 // Manages the Win32Window's window class registration.
 class WindowClassRegistrar {
  public:
@@ -144,6 +150,12 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  ::SetPropW(window, kSingleInstanceWindowProp, reinterpret_cast<HANDLE>(1));
+  const UINT activate_msg = GetSingleInstanceActivateMessage();
+  if (activate_msg != 0) {
+    ::ChangeWindowMessageFilterEx(window, activate_msg, MSGFLT_ALLOW, nullptr);
+  }
+
   UpdateTheme(window);
 
   return OnCreate();
@@ -178,8 +190,31 @@ Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
+  const UINT activate_msg = GetSingleInstanceActivateMessage();
+  if (activate_msg != 0 && message == activate_msg) {
+    if (!::IsWindowVisible(hwnd)) {
+      ::ShowWindow(hwnd, SW_SHOW);
+    }
+    if (::IsIconic(hwnd)) {
+      ::ShowWindow(hwnd, SW_RESTORE);
+    }
+    ::SetForegroundWindow(hwnd);
+    ::BringWindowToTop(hwnd);
+    if (child_content_ != nullptr) {
+      ::SetFocus(child_content_);
+    }
+    return 1;
+  }
+
   switch (message) {
+    case WM_ENDSESSION:
+      if (wparam != FALSE) {
+        ::DestroyWindow(hwnd);
+      }
+      return 0;
+
     case WM_DESTROY:
+      ::RemovePropW(hwnd, kSingleInstanceWindowProp);
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -238,6 +273,7 @@ void Win32Window::Destroy() {
     background_brush_ = nullptr;
   }
   if (window_handle_) {
+    ::RemovePropW(window_handle_, kSingleInstanceWindowProp);
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
   }

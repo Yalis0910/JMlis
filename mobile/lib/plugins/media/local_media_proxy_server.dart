@@ -18,6 +18,7 @@ class _ProxySession {
   final Map<String, String> headers;
   final List<String> allowedDomains;
   final PluginHostBridge? bridge;
+  final PluginHlsEnvelope? hlsEnvelope;
   final DateTime createdAt;
   final HttpClient client;
   bool revoked = false;
@@ -31,6 +32,7 @@ class _ProxySession {
     required this.allowedDomains,
     required this.client,
     this.bridge,
+    this.hlsEnvelope,
   }) : createdAt = DateTime.now();
 
   void revoke() {
@@ -118,7 +120,10 @@ class LocalMediaProxyServer {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.autoCompress = false;
       _server = server;
-      unawaited(server.forEach(_handleRequest).catchError((_) {}));
+      server.listen(
+        (req) => unawaited(_handleRequest(req)),
+        onError: (_) {},
+      );
     }();
     _startFuture = future;
     try {
@@ -170,6 +175,7 @@ class LocalMediaProxyServer {
     Map<String, String> headers = const {},
     List<String> allowedDomains = const [],
     PluginHostBridge? bridge,
+    PluginHlsEnvelope? hlsEnvelope,
   }) async {
     final uri = Uri.tryParse(targetUrl.trim());
     if (uri == null) {
@@ -181,8 +187,8 @@ class LocalMediaProxyServer {
     _pruneSessions();
     final client = HttpClient();
     client.autoUncompress = false;
-    client.connectionTimeout = const Duration(seconds: 12);
-    client.idleTimeout = const Duration(seconds: 25);
+    client.connectionTimeout = const Duration(seconds: 20);
+    client.idleTimeout = const Duration(seconds: 45);
     client.maxConnectionsPerHost = 6;
     if (!_allowLocalUpstreamForTesting) {
       AppProxyManager.instance.attachClient(client, bypassLanHost: false);
@@ -198,9 +204,10 @@ class LocalMediaProxyServer {
       allowedDomains: allowedDomains.map((d) => d.trim().toLowerCase()).toList(growable: false),
       client: client,
       bridge: bridge,
+      hlsEnvelope: hlsEnvelope,
     );
 
-    final isHls = uri.path.toLowerCase().contains('.m3u8');
+    final isHls = hlsEnvelope != null || uri.path.toLowerCase().contains('.m3u8');
     final suffix = isHls ? 'stream.m3u8' : 'stream';
     final proxyUri = Uri.parse('http://127.0.0.1:${server.port}/s/$token/$suffix');
     return (token: token, proxyUri: proxyUri);
@@ -246,8 +253,17 @@ class LocalMediaProxyServer {
     return '$proxyOrigin/s/$token/seg?u=$encoded';
   }
 
+  static String _buildKeyProxyUrl(String proxyOrigin, String token, String keyUri) {
+    final encoded = base64UrlEncode(utf8.encode(keyUri));
+    return '$proxyOrigin/s/$token/key?k=$encoded';
+  }
+
   static final RegExp _uriAttrRegex = RegExp(
     r'URI="([^"]+)"',
+    caseSensitive: false,
+  );
+  static final RegExp _keyTagRegex = RegExp(
+    r'^#EXT-X-(?:SESSION-)?KEY\b',
     caseSensitive: false,
   );
   static final RegExp _tagWithUriRegex = RegExp(
@@ -261,8 +277,9 @@ class LocalMediaProxyServer {
     String content,
     Uri baseUri,
     String proxyOrigin,
-    String token,
-  ) {
+    String token, {
+    Set<String> inlineKeyUris = const {},
+  }) {
     final lines = content.split(RegExp(r'\r?\n'));
     final out = StringBuffer();
     for (var i = 0; i < lines.length; i++) {
@@ -274,11 +291,19 @@ class LocalMediaProxyServer {
       }
       if (trimmed.startsWith('#')) {
         if (_tagWithUriRegex.hasMatch(trimmed)) {
+          final isKeyTag = _keyTagRegex.hasMatch(trimmed);
           final rewritten = line.replaceAllMapped(_uriAttrRegex, (match) {
             final rawUri = match.group(1) ?? '';
             if (rawUri.isEmpty) return match.group(0)!;
+            if (isKeyTag && inlineKeyUris.contains(rawUri)) {
+              return 'URI="${_buildKeyProxyUrl(proxyOrigin, token, rawUri)}"';
+            }
             try {
               final resolved = baseUri.resolve(rawUri);
+              final resolvedStr = resolved.toString();
+              if (isKeyTag && inlineKeyUris.contains(resolvedStr)) {
+                return 'URI="${_buildKeyProxyUrl(proxyOrigin, token, resolvedStr)}"';
+              }
               final proxied = _buildSegProxyUrl(proxyOrigin, token, resolved);
               return 'URI="$proxied"';
             } catch (_) {
@@ -320,6 +345,16 @@ class LocalMediaProxyServer {
   }
 
   Future<void> _handleRequest(HttpRequest req) async {
+    try {
+      await _handleRequestInner(req);
+    } catch (_) {
+      try {
+        await req.response.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _handleRequestInner(HttpRequest req) async {
     final remote = req.connectionInfo?.remoteAddress;
     if (remote != null && !remote.isLoopback) {
       await _sendForbidden(req.response);
@@ -340,8 +375,76 @@ class LocalMediaProxyServer {
     }
 
     final action = segs[2];
+    if (action == 'key') {
+      final encoded = req.uri.queryParameters['k'] ?? '';
+      if (encoded.isEmpty) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      final String keyUri;
+      try {
+        keyUri = utf8.decode(base64Url.decode(base64Url.normalize(encoded)));
+      } catch (_) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      final keyB64 = session.hlsEnvelope?.keys[keyUri];
+      if (keyB64 == null || keyB64.trim().isEmpty) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      final Uint8List keyBytes;
+      try {
+        keyBytes = base64Decode(base64.normalize(keyB64.trim()));
+      } catch (_) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      if (keyBytes.isEmpty) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
+      req.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      req.response.headers.set(HttpHeaders.contentLengthHeader, keyBytes.length);
+      if (req.method != 'HEAD') {
+        req.response.add(keyBytes);
+      }
+      await req.response.close();
+      return;
+    }
+
     String targetUrl;
     if (action == 'stream' || action == 'stream.m3u8') {
+      final envelope = session.hlsEnvelope;
+      if (envelope != null) {
+        final rewritten = rewriteHlsPlaylist(
+          envelope.manifest,
+          session.targetUri,
+          _proxyOrigin,
+          token,
+          inlineKeyUris: envelope.keys.keys.toSet(),
+        );
+        final outBytes = utf8.encode(rewritten);
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/vnd.apple.mpegurl; charset=utf-8',
+        );
+        req.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        req.response.headers.set(HttpHeaders.contentLengthHeader, outBytes.length);
+        if (req.method != 'HEAD') {
+          req.response.add(outBytes);
+        }
+        await req.response.close();
+        return;
+      }
       targetUrl = session.targetUrl;
     } else if (action == 'seg') {
       final encoded = req.uri.queryParameters['u'] ?? '';
@@ -370,90 +473,111 @@ class LocalMediaProxyServer {
     }
 
     final client = session.client;
+    var responseHeadersSent = false;
     try {
       var currentUri = initialUri;
       // Never forward session Authorization/Cookie to a third-party origin on /seg?u=.
-      var currentHeaders = action == 'seg' && !PluginUrlGuard.isSameOrigin(session.targetUri, initialUri)
-          ? _stripSensitiveHeaders(session.headers)
-          : Map<String, String>.from(session.headers);
+      Map<String, String> initialHeaders() =>
+          action == 'seg' && !PluginUrlGuard.isSameOrigin(session.targetUri, initialUri)
+              ? _stripSensitiveHeaders(session.headers)
+              : Map<String, String>.from(session.headers);
 
       HttpClientResponse? upstreamResp;
-      for (var hop = 0; hop <= 5; hop++) {
-        if (session.revoked) {
-          await _sendForbidden(req.response);
-          return;
-        }
-        await _validateTargetUrl(currentUri);
-
-        final upReq = await client.openUrl(req.method == 'HEAD' ? 'HEAD' : 'GET', currentUri);
-        upReq.followRedirects = false;
-
-        currentHeaders.forEach((k, v) {
-          final lk = k.toLowerCase();
-          if (lk == 'host' || lk == 'content-length' || lk == 'accept-encoding') return;
-          upReq.headers.set(k, v);
-        });
-        // Disable upstream gzip so Content-Length / Content-Range match raw passthrough bytes.
-        upReq.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-
-        final requestLooksHls = action == 'stream.m3u8' ||
-            currentUri.path.toLowerCase().contains('.m3u8');
-        if (!requestLooksHls) {
-          // Forward Range / If-Range headers from media_kit for smooth seeking on media files.
-          final range = req.headers.value(HttpHeaders.rangeHeader);
-          if (range != null && range.isNotEmpty) {
-            upReq.headers.set(HttpHeaders.rangeHeader, range);
-          }
-          final ifRange = req.headers.value(HttpHeaders.ifRangeHeader);
-          if (ifRange != null && ifRange.isNotEmpty) {
-            upReq.headers.set(HttpHeaders.ifRangeHeader, ifRange);
-          }
-        }
-
-        // Inject plugin cookies & WebView UA override strictly when matching declared domains.
-        final bridge = session.bridge;
-        if (bridge != null &&
-            session.allowedDomains.isNotEmpty &&
-            PluginUrlGuard.matchesDomain(currentUri.host, session.allowedDomains)) {
-          final hasUa = currentHeaders.keys.any((k) => k.toLowerCase() == 'user-agent');
-          if (!hasUa) {
-            final ua = await bridge.getUserAgentOverride();
-            if (ua != null && ua.isNotEmpty) {
-              upReq.headers.set(HttpHeaders.userAgentHeader, ua);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        currentUri = initialUri;
+        var currentHeaders = initialHeaders();
+        try {
+          var redirectFailed = false;
+          for (var hop = 0; hop <= 5; hop++) {
+            if (session.revoked) {
+              responseHeadersSent = true;
+              await _sendForbidden(req.response);
+              return;
             }
-          }
-          final hasCookie = currentHeaders.keys.any((k) => k.toLowerCase() == 'cookie');
-          if (!hasCookie) {
-            final cookieHeader = await bridge.handleCookieOp('get', {'url': currentUri.toString()});
-            if (cookieHeader is String && cookieHeader.isNotEmpty) {
-              upReq.headers.set(HttpHeaders.cookieHeader, cookieHeader);
-            }
-          }
-        }
+            await _validateTargetUrl(currentUri);
 
-        final resp = await upReq.close();
-        final status = resp.statusCode;
-        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-          final loc = resp.headers.value(HttpHeaders.locationHeader);
-          await resp.drain<void>();
-          if (loc == null || loc.isEmpty || hop == 5) {
-            req.response.statusCode = HttpStatus.badGateway;
-            await req.response.close();
-            return;
+            final upReq = await client.openUrl(req.method == 'HEAD' ? 'HEAD' : 'GET', currentUri);
+            upReq.followRedirects = false;
+
+            currentHeaders.forEach((k, v) {
+              final lk = k.toLowerCase();
+              if (lk == 'host' || lk == 'content-length' || lk == 'accept-encoding') return;
+              upReq.headers.set(k, v);
+            });
+            // Disable upstream gzip so Content-Length / Content-Range match raw passthrough bytes.
+            upReq.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+
+            final requestLooksHls = action == 'stream.m3u8' ||
+                currentUri.path.toLowerCase().contains('.m3u8');
+            if (!requestLooksHls) {
+              // Forward Range / If-Range headers from media_kit for smooth seeking on media files.
+              final range = req.headers.value(HttpHeaders.rangeHeader);
+              if (range != null && range.isNotEmpty) {
+                upReq.headers.set(HttpHeaders.rangeHeader, range);
+              }
+              final ifRange = req.headers.value(HttpHeaders.ifRangeHeader);
+              if (ifRange != null && ifRange.isNotEmpty) {
+                upReq.headers.set(HttpHeaders.ifRangeHeader, ifRange);
+              }
+            }
+
+            // Inject plugin cookies & WebView UA override strictly when matching declared domains.
+            final bridge = session.bridge;
+            if (bridge != null &&
+                session.allowedDomains.isNotEmpty &&
+                PluginUrlGuard.matchesDomain(currentUri.host, session.allowedDomains)) {
+              final hasUa = currentHeaders.keys.any((k) => k.toLowerCase() == 'user-agent');
+              if (!hasUa) {
+                final ua = await bridge.getUserAgentOverride();
+                if (ua != null && ua.isNotEmpty) {
+                  upReq.headers.set(HttpHeaders.userAgentHeader, ua);
+                }
+              }
+              final hasCookie = currentHeaders.keys.any((k) => k.toLowerCase() == 'cookie');
+              if (!hasCookie) {
+                final cookieHeader = await bridge.handleCookieOp('get', {'url': currentUri.toString()});
+                if (cookieHeader is String && cookieHeader.isNotEmpty) {
+                  upReq.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+                }
+              }
+            }
+
+            final resp = await upReq.close();
+            final status = resp.statusCode;
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+              final loc = resp.headers.value(HttpHeaders.locationHeader);
+              await resp.drain<void>();
+              if (loc == null || loc.isEmpty || hop == 5) {
+                responseHeadersSent = true;
+                req.response.statusCode = HttpStatus.badGateway;
+                await req.response.close();
+                redirectFailed = true;
+                break;
+              }
+              final nextUri = currentUri.resolve(loc);
+              if (!PluginUrlGuard.isSameOrigin(currentUri, nextUri)) {
+                currentHeaders = _stripSensitiveHeaders(currentHeaders);
+              }
+              currentUri = nextUri;
+              continue;
+            }
+            upstreamResp = resp;
+            break;
           }
-          final nextUri = currentUri.resolve(loc);
-          if (!PluginUrlGuard.isSameOrigin(currentUri, nextUri)) {
-            currentHeaders = _stripSensitiveHeaders(currentHeaders);
+          if (redirectFailed) return;
+          break;
+        } catch (e) {
+          final isTransient = e is IOException || e is TimeoutException;
+          if (attempt == 0 && !session.revoked && isTransient) {
+            continue;
           }
-          currentUri = nextUri;
-          continue;
+          rethrow;
         }
-        upstreamResp = resp;
-        break;
       }
 
       if (upstreamResp == null || session.revoked) {
         if (upstreamResp != null) await upstreamResp.drain<void>();
+        responseHeadersSent = true;
         await _sendForbidden(req.response);
         return;
       }
@@ -480,6 +604,7 @@ class LocalMediaProxyServer {
           builder.add(chunk);
         }
         if (tooLarge) {
+          responseHeadersSent = true;
           req.response.statusCode = HttpStatus.badGateway;
           await req.response.close();
           return;
@@ -487,8 +612,15 @@ class LocalMediaProxyServer {
         final bytes = builder.takeBytes();
         final rawText = utf8.decode(bytes, allowMalformed: true);
         if (_isHlsPlaylist(uri: currentUri, contentType: ct, bodyPreview: rawText)) {
-          final rewritten = rewriteHlsPlaylist(rawText, currentUri, _proxyOrigin, token);
+          final rewritten = rewriteHlsPlaylist(
+            rawText,
+            currentUri,
+            _proxyOrigin,
+            token,
+            inlineKeyUris: session.hlsEnvelope?.keys.keys.toSet() ?? const {},
+          );
           final outBytes = utf8.encode(rewritten);
+          responseHeadersSent = true;
           req.response.statusCode = HttpStatus.ok;
           req.response.headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl; charset=utf-8');
           req.response.headers.set(HttpHeaders.contentLengthHeader, outBytes.length);
@@ -498,6 +630,7 @@ class LocalMediaProxyServer {
           return;
         }
         // Not actually an HLS playlist; return the buffered bytes as-is.
+        responseHeadersSent = true;
         req.response.statusCode = upstreamResp.statusCode;
         final origCt = upstreamResp.headers.value(HttpHeaders.contentTypeHeader);
         if (origCt != null && origCt.isNotEmpty) {
@@ -511,6 +644,7 @@ class LocalMediaProxyServer {
       }
 
       // Direct stream passthrough for MP4, .ts, .m4s, and encryption keys.
+      responseHeadersSent = true;
       req.response.statusCode = upstreamResp.statusCode;
       for (final h in const [
         HttpHeaders.contentTypeHeader,
@@ -531,8 +665,12 @@ class LocalMediaProxyServer {
         await req.response.close();
       }
     } catch (_) {
+      if (!responseHeadersSent) {
+        try {
+          req.response.statusCode = session.revoked ? HttpStatus.forbidden : HttpStatus.badGateway;
+        } catch (_) {}
+      }
       try {
-        req.response.statusCode = session.revoked ? HttpStatus.forbidden : HttpStatus.badGateway;
         await req.response.close();
       } catch (_) {}
     }

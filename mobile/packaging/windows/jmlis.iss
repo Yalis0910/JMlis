@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "3.1.1"
+  #define MyAppVersion "3.1.2"
 #endif
 #ifndef MySourceDir
   #define MySourceDir "..\..\build\windows\x64\runner\Release"
@@ -30,7 +30,7 @@ UninstallDisplayIcon={app}\jmlis.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=force
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 ShowLanguageDialog=auto
@@ -77,6 +77,23 @@ begin
   Result := ExpandConstant('{param:LAUNCHAFTER|0}') = '1';
 end;
 
+procedure ForceCloseRemainingJmlisProcesses();
+var
+  ResultCode: Integer;
+begin
+  // Ensure no lingering or multi-opened JMlis instances (including older versions
+  // hidden in the system tray) hold file locks on jmlis.exe or bundled DLLs.
+  // IMPORTANT: Do NOT pass /T (tree kill), as setup.exe may be a child of jmlis.exe.
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM jmlis.exe', '',
+          SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 0 then
+    begin
+      Sleep(400);
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   WaitPid: LongWord;
@@ -96,5 +113,14 @@ begin
         CloseHandle(ProcHandle);
       end;
     end;
+  end;
+  ForceCloseRemainingJmlisProcesses();
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    ForceCloseRemainingJmlisProcesses();
   end;
 end;

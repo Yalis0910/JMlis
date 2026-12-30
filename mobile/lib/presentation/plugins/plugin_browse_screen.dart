@@ -55,6 +55,7 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
   Map<String, String> _feedOptions = {};
   final Map<String, dynamic> _searchFilters = {};
   final Map<String, List<PluginOptionChoice>> _dynamicOptions = {};
+  final Map<String, int> _dynamicGen = {};
   final Set<String> _loadingDynamicKeys = {};
   String? _layoutOverride;
   String _activeQuery = '';
@@ -167,6 +168,47 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
     }
   }
 
+  void _invalidateDependentFilters({
+    required PluginManifest manifest,
+    required String scope,
+    required String? feed,
+    required List<PluginFilterDef> defs,
+    required Set<String> changedKeys,
+    required Map<String, dynamic> targetMap,
+  }) {
+    if (changedKeys.isEmpty) return;
+    final affected = Set<String>.from(changedKeys);
+    var added = true;
+    while (added) {
+      added = false;
+      for (final opt in defs) {
+        if (affected.contains(opt.key)) continue;
+        if (opt.dependsOn.any(affected.contains)) {
+          affected.add(opt.key);
+          added = true;
+        }
+      }
+    }
+    var invalidatedAny = false;
+    for (final opt in defs) {
+      if (!opt.dependsOn.any(affected.contains)) continue;
+      invalidatedAny = true;
+      final cacheKey = _dynamicKey(scope, feed, opt.key);
+      _dynamicGen[cacheKey] = (_dynamicGen[cacheKey] ?? 0) + 1;
+      _dynamicOptions.remove(cacheKey);
+      _loadingDynamicKeys.remove(cacheKey);
+      if (opt.defaultValue.isNotEmpty) {
+        targetMap[opt.key] = opt.defaultValue;
+      } else {
+        targetMap.remove(opt.key);
+      }
+    }
+    if (!invalidatedAny) return;
+    _notifyMultiFilterListeners();
+    if (mounted) setState(() {});
+    _ensureDynamicOptions(manifest);
+  }
+
   void _ensureDynamicOptions(PluginManifest m) {
     if (!m.capabilities.filterOptions) return;
     if (_mode == _BrowseMode.localShelf || _mode == _BrowseMode.originFavorites) return;
@@ -179,12 +221,17 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
     final defs = isSearch
         ? m.searchFilters
         : (activeFeed?.options ?? const <PluginFilterDef>[]);
+    final currentValues = isSearch
+        ? Map<String, dynamic>.from(_searchFilters)
+        : Map<String, dynamic>.from(_feedOptions);
     for (final opt in defs) {
-      if (!opt.isDynamic && opt.options.length > 1) continue;
+      if (!opt.isDynamic && opt.dependsOn.isEmpty && opt.options.length > 1) continue;
       final cacheKey = _dynamicKey(scope, feed, opt.key);
       if (_dynamicOptions.containsKey(cacheKey) || _loadingDynamicKeys.contains(cacheKey)) {
         continue;
       }
+      final gen = (_dynamicGen[cacheKey] ?? 0) + 1;
+      _dynamicGen[cacheKey] = gen;
       _loadingDynamicKeys.add(cacheKey);
       _notifyMultiFilterListeners();
       if (mounted) setState(() {});
@@ -197,17 +244,21 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                 scope: scope,
                 feed: feed,
                 filter: opt.key,
+                values: currentValues,
               );
-          if (mounted && choices.isNotEmpty) {
+          if (!mounted || _dynamicGen[cacheKey] != gen) return;
+          if (choices.isNotEmpty) {
             setState(() => _dynamicOptions[cacheKey] = choices);
             _notifyMultiFilterListeners();
           }
         } catch (_) {
           // Keep static fallback choices when dynamic option loading fails.
         } finally {
-          _loadingDynamicKeys.remove(cacheKey);
-          _notifyMultiFilterListeners();
-          if (mounted) setState(() {});
+          if (_dynamicGen[cacheKey] == gen) {
+            _loadingDynamicKeys.remove(cacheKey);
+            _notifyMultiFilterListeners();
+            if (mounted) setState(() {});
+          }
         }
       }());
     }
@@ -1256,6 +1307,13 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                     _searchFilters[f.key] = f.defaultValue;
                   }
                 }
+                for (final f in m.searchFilters) {
+                  if (f.dependsOn.isEmpty) continue;
+                  final ck = _dynamicKey('search', null, f.key);
+                  _dynamicGen[ck] = (_dynamicGen[ck] ?? 0) + 1;
+                  _dynamicOptions.remove(ck);
+                  _loadingDynamicKeys.remove(ck);
+                }
               });
               _clearSuggestions();
               _submitSearch('');
@@ -1333,6 +1391,13 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                                 _layoutOverride = null;
                               }
                               _initFeedOptions(m);
+                              for (final opt in feed.options) {
+                                if (opt.dependsOn.isEmpty) continue;
+                                final ck = _dynamicKey('feed', _feedKey, opt.key);
+                                _dynamicGen[ck] = (_dynamicGen[ck] ?? 0) + 1;
+                                _dynamicOptions.remove(ck);
+                                _loadingDynamicKeys.remove(ck);
+                              }
                             });
                             _ensureDynamicOptions(m);
                             _resetAndLoad();
@@ -1420,19 +1485,41 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                 setState(() {
                   _feedOptions.addAll(updates);
                 });
+                _invalidateDependentFilters(
+                  manifest: m,
+                  scope: 'feed',
+                  feed: _feedKey,
+                  defs: activeFeed.options,
+                  changedKeys: updates.keys.toSet(),
+                  targetMap: _feedOptions,
+                );
                 _resetAndLoad();
               },
               onResetAll: () {
+                final changed = <String>{};
                 setState(() {
                   for (final opt in activeFeed.options) {
                     final defVal = _defaultValueFor(opt, _choicesFor('feed', _feedKey, opt));
+                    final prev = _feedOptions[opt.key];
                     if (defVal.isNotEmpty) {
+                      if (prev != defVal) changed.add(opt.key);
                       _feedOptions[opt.key] = defVal;
                     } else {
+                      if (prev != null) changed.add(opt.key);
                       _feedOptions.remove(opt.key);
                     }
                   }
                 });
+                if (changed.isNotEmpty) {
+                  _invalidateDependentFilters(
+                    manifest: m,
+                    scope: 'feed',
+                    feed: _feedKey,
+                    defs: activeFeed.options,
+                    changedKeys: changed,
+                    targetMap: _feedOptions,
+                  );
+                }
                 _resetAndLoad();
               },
             ),
@@ -1555,19 +1642,41 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                 setState(() {
                   _searchFilters.addAll(updates);
                 });
+                _invalidateDependentFilters(
+                  manifest: m,
+                  scope: 'search',
+                  feed: null,
+                  defs: m.searchFilters,
+                  changedKeys: updates.keys.toSet(),
+                  targetMap: _searchFilters,
+                );
                 _resetAndLoad();
               },
               onResetAll: () {
+                final changed = <String>{};
                 setState(() {
                   for (final f in m.searchFilters) {
                     final defVal = _defaultValueFor(f, _choicesFor('search', null, f));
+                    final prev = _searchFilters[f.key]?.toString();
                     if (defVal.isNotEmpty) {
+                      if (prev != defVal) changed.add(f.key);
                       _searchFilters[f.key] = defVal;
                     } else {
+                      if (prev != null) changed.add(f.key);
                       _searchFilters.remove(f.key);
                     }
                   }
                 });
+                if (changed.isNotEmpty) {
+                  _invalidateDependentFilters(
+                    manifest: m,
+                    scope: 'search',
+                    feed: null,
+                    defs: m.searchFilters,
+                    changedKeys: changed,
+                    targetMap: _searchFilters,
+                  );
+                }
                 _resetAndLoad();
               },
             ),

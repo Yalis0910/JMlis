@@ -635,6 +635,266 @@ void main() {
         isTrue,
       );
     });
+
+    test('clears mid-playback error when video is fully buffered and playback advances', () {
+      expect(
+        VideoPlayerErrorHelper.shouldClearErrorOnPlaybackProgress(
+          hasError: true,
+          errorFromPlayerStream: true,
+          playing: true,
+          loading: false,
+          hasSource: true,
+          duration: const Duration(seconds: 120),
+          errorAtPosition: const Duration(seconds: 10),
+          currentPosition: const Duration(seconds: 11),
+          errorAtBuffered: const Duration(seconds: 119),
+          currentBuffered: const Duration(seconds: 119),
+        ),
+        isTrue,
+      );
+      expect(
+        VideoPlayerErrorHelper.isFullyBuffered(
+          duration: const Duration(seconds: 120),
+          buffered: const Duration(seconds: 118),
+        ),
+        isTrue,
+      );
+      expect(
+        VideoPlayerErrorHelper.isFullyBuffered(
+          duration: const Duration(seconds: 120),
+          buffered: const Duration(seconds: 117),
+        ),
+        isFalse,
+      );
+    });
+
+    test('defers stream errors only after media metadata is loaded', () {
+      expect(
+        VideoPlayerErrorHelper.shouldDeferStreamError(
+          duration: const Duration(seconds: 60),
+          loading: false,
+          hasSource: true,
+        ),
+        isTrue,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldDeferStreamError(
+          duration: Duration.zero,
+          loading: false,
+          hasSource: true,
+        ),
+        isFalse,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldDeferStreamError(
+          duration: const Duration(seconds: 60),
+          loading: true,
+          hasSource: true,
+        ),
+        isFalse,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldDeferStreamError(
+          duration: const Duration(seconds: 60),
+          loading: false,
+          hasSource: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('discards pending error on buffer growth, catching up past buffer, or fully buffered advance', () {
+      // Fresh buffer fetched after error -> discard even if position hasn't moved yet.
+      expect(
+        VideoPlayerErrorHelper.shouldDiscardPendingError(
+          duration: const Duration(seconds: 120),
+          errorAtPosition: const Duration(seconds: 10),
+          currentPosition: const Duration(seconds: 10),
+          errorAtBuffered: const Duration(seconds: 20),
+          currentBuffered: const Duration(seconds: 21),
+        ),
+        isTrue,
+      );
+      // Draining partial buffer without new buffer data -> keep pending.
+      expect(
+        VideoPlayerErrorHelper.shouldDiscardPendingError(
+          duration: const Duration(seconds: 120),
+          errorAtPosition: const Duration(seconds: 10),
+          currentPosition: const Duration(seconds: 12),
+          errorAtBuffered: const Duration(seconds: 20),
+          currentBuffered: const Duration(seconds: 20),
+        ),
+        isFalse,
+      );
+      // Playback passed the buffered mark -> discard.
+      expect(
+        VideoPlayerErrorHelper.shouldDiscardPendingError(
+          duration: const Duration(seconds: 120),
+          errorAtPosition: const Duration(seconds: 10),
+          currentPosition: const Duration(seconds: 21),
+          errorAtBuffered: const Duration(seconds: 20),
+          currentBuffered: const Duration(seconds: 20),
+        ),
+        isTrue,
+      );
+      // Fully buffered and playback advanced > 500ms -> discard.
+      expect(
+        VideoPlayerErrorHelper.shouldDiscardPendingError(
+          duration: const Duration(seconds: 120),
+          errorAtPosition: const Duration(seconds: 10),
+          currentPosition: const Duration(seconds: 11),
+          errorAtBuffered: const Duration(seconds: 119),
+          currentBuffered: const Duration(seconds: 119),
+        ),
+        isTrue,
+      );
+      // Zero duration -> do not discard.
+      expect(
+        VideoPlayerErrorHelper.shouldDiscardPendingError(
+          duration: Duration.zero,
+          errorAtPosition: Duration.zero,
+          currentPosition: const Duration(seconds: 5),
+          errorAtBuffered: Duration.zero,
+          currentBuffered: const Duration(seconds: 10),
+        ),
+        isFalse,
+      );
+    });
+
+    test('promotes pending error only after stall threshold while actively playing', () {
+      expect(
+        VideoPlayerErrorHelper.shouldPromotePendingError(
+          hasPendingError: true,
+          playing: true,
+          loading: false,
+          hasSource: true,
+          scrubbing: false,
+          horizontalSeeking: false,
+          elapsedSinceProgress: const Duration(seconds: 3),
+        ),
+        isTrue,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldPromotePendingError(
+          hasPendingError: true,
+          playing: true,
+          loading: false,
+          hasSource: true,
+          scrubbing: false,
+          horizontalSeeking: false,
+          elapsedSinceProgress: const Duration(milliseconds: 2999),
+        ),
+        isFalse,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldPromotePendingError(
+          hasPendingError: true,
+          playing: false,
+          loading: false,
+          hasSource: true,
+          scrubbing: false,
+          horizontalSeeking: false,
+          elapsedSinceProgress: const Duration(seconds: 10),
+        ),
+        isFalse,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldPromotePendingError(
+          hasPendingError: true,
+          playing: true,
+          loading: false,
+          hasSource: true,
+          scrubbing: true,
+          horizontalSeeking: false,
+          elapsedSinceProgress: const Duration(seconds: 10),
+        ),
+        isFalse,
+      );
+      expect(
+        VideoPlayerErrorHelper.shouldPromotePendingError(
+          hasPendingError: true,
+          playing: true,
+          loading: false,
+          hasSource: true,
+          scrubbing: false,
+          horizontalSeeking: true,
+          elapsedSinceProgress: const Duration(seconds: 10),
+        ),
+        isFalse,
+      );
+    });
+
+    test('isPrematureCompletion distinguishes early EOF from normal completion', () {
+      expect(
+        VideoPlayerErrorHelper.isPrematureCompletion(
+          duration: const Duration(seconds: 120),
+          position: const Duration(seconds: 45),
+        ),
+        isTrue,
+      );
+      expect(
+        VideoPlayerErrorHelper.isPrematureCompletion(
+          duration: const Duration(seconds: 120),
+          position: const Duration(seconds: 118),
+        ),
+        isFalse,
+      );
+      expect(
+        VideoPlayerErrorHelper.isPrematureCompletion(
+          duration: const Duration(seconds: 4),
+          position: const Duration(seconds: 1),
+        ),
+        isFalse,
+      );
+    });
+
+    test('computeRetrySeekPosition chooses best resume position and clamps near EOF', () {
+      expect(
+        VideoPlayerErrorHelper.computeRetrySeekPosition(
+          currentPosition: const Duration(seconds: 30),
+          errorAtPosition: const Duration(seconds: 25),
+          lastResumePosition: const Duration(seconds: 20),
+          duration: const Duration(seconds: 120),
+        ),
+        const Duration(seconds: 30),
+      );
+      expect(
+        VideoPlayerErrorHelper.computeRetrySeekPosition(
+          currentPosition: Duration.zero,
+          errorAtPosition: const Duration(seconds: 25),
+          lastResumePosition: const Duration(seconds: 20),
+          duration: const Duration(seconds: 120),
+        ),
+        const Duration(seconds: 25),
+      );
+      expect(
+        VideoPlayerErrorHelper.computeRetrySeekPosition(
+          currentPosition: Duration.zero,
+          errorAtPosition: Duration.zero,
+          lastResumePosition: const Duration(seconds: 20),
+          duration: const Duration(seconds: 120),
+        ),
+        const Duration(seconds: 20),
+      );
+      expect(
+        VideoPlayerErrorHelper.computeRetrySeekPosition(
+          currentPosition: Duration.zero,
+          errorAtPosition: Duration.zero,
+          lastResumePosition: Duration.zero,
+          duration: const Duration(seconds: 120),
+        ),
+        isNull,
+      );
+      expect(
+        VideoPlayerErrorHelper.computeRetrySeekPosition(
+          currentPosition: const Duration(seconds: 119),
+          errorAtPosition: Duration.zero,
+          lastResumePosition: Duration.zero,
+          duration: const Duration(seconds: 120),
+        ),
+        const Duration(seconds: 118),
+      );
+    });
   });
 
   testWidgets('VideoProgressBar invokes onScrubCancel when disabled mid-drag', (tester) async {
@@ -725,5 +985,127 @@ void main() {
     await ctrl.setBrightness(0.9);
     // Once disposed via reset(), further writes are ignored.
     expect(ctrl.value, closeTo(0.42, 0.001));
+  });
+
+  group('VideoPlayerScreen.rewriteUrlWithHost', () {
+    test('replaces host while preserving scheme, path, query, fragment, and standard port', () {
+      expect(
+        VideoPlayerScreen.rewriteUrlWithHost(
+          'https://cdn1.example.com:443/live/stream.m3u8?token=abc&q=1080#seg1',
+          '  CDN2.Example.Com ',
+        ),
+        'https://cdn2.example.com/live/stream.m3u8?token=abc&q=1080#seg1',
+      );
+      expect(
+        VideoPlayerScreen.rewriteUrlWithHost(
+          'https://origin.example.org/video/1.mp4',
+          'backup.example.org',
+        ),
+        'https://backup.example.org/video/1.mp4',
+      );
+    });
+
+    test('rejects non-HTTPS URLs, userinfo, and invalid/private hosts', () {
+      expect(
+        VideoPlayerScreen.rewriteUrlWithHost(
+          'http://cdn1.example.com/video.mp4',
+          'cdn2.example.com',
+        ),
+        isNull,
+      );
+      expect(
+        VideoPlayerScreen.rewriteUrlWithHost(
+          'https://user:pass@cdn1.example.com/video.mp4',
+          'cdn2.example.com',
+        ),
+        isNull,
+      );
+      expect(
+        VideoPlayerScreen.rewriteUrlWithHost('not-a-url', 'cdn2.example.com'),
+        isNull,
+      );
+      expect(
+        VideoPlayerScreen.rewriteUrlWithHost(
+          'https://cdn1.example.com:8443/live/stream.m3u8',
+          'cdn2.example.com',
+        ),
+        isNull,
+      );
+      for (final badHost in [
+        '',
+        '   ',
+        'localhost',
+        'app.local',
+        'svc.internal',
+        '127.0.0.1',
+        '192.168.1.10',
+        '10.0.0.5',
+        '[::1]',
+        'cdn2.example.com/path',
+        'cdn2.example.com:8443',
+        'cdn2.example.com?x=1',
+        'user@cdn2.example.com',
+        'intranet',
+        'bad host.example.com',
+      ]) {
+        expect(
+          VideoPlayerScreen.rewriteUrlWithHost(
+            'https://cdn1.example.com/a.m3u8',
+            badHost,
+          ),
+          isNull,
+          reason: 'Expected rejection for host: "$badHost"',
+        );
+      }
+    });
+  });
+
+  group('VideoPlayerScreen live mode and audio mode helpers', () {
+    test('isLive defaults to false and honors explicit override', () {
+      const defaultScreen = VideoPlayerScreen(
+        pluginKey: 'demo',
+        workId: 'w1',
+        episodeId: 'e1',
+        title: 'Test',
+      );
+      const liveScreen = VideoPlayerScreen(
+        pluginKey: 'demo',
+        workId: 'w1',
+        episodeId: 'e1',
+        title: 'Live',
+        isLive: true,
+      );
+      expect(defaultScreen.isLive, isFalse);
+      expect(liveScreen.isLive, isTrue);
+    });
+
+    test('isLiveMode combines explicit flag with live plugin category', () {
+      expect(VideoPlayerScreen.isLiveMode(isLive: false, category: null), isFalse);
+      expect(VideoPlayerScreen.isLiveMode(isLive: false, category: 'anime'), isFalse);
+      expect(VideoPlayerScreen.isLiveMode(isLive: false, category: 'live'), isTrue);
+      expect(VideoPlayerScreen.isLiveMode(isLive: false, category: ' LIVE '), isTrue);
+      expect(VideoPlayerScreen.isLiveMode(isLive: true, category: 'anime'), isTrue);
+    });
+
+    test('PluginVideoSource.isAudioOnly recognizes audio formats only', () {
+      for (final fmt in ['mp3', 'm4a', 'wav', 'flac', 'ogg', 'aac', 'MP3', 'FLAC']) {
+        final src = PluginVideoSource.fromJson({
+          'quality': 'HQ',
+          'label': 'HQ',
+          'url': 'https://cdn.example.com/track.$fmt',
+          'format': fmt,
+        });
+        expect(src.isAudioOnly, isTrue, reason: 'Expected audio-only for $fmt');
+      }
+      for (final fmt in ['mp4', 'hls', 'm3u8', 'webm', 'mkv', '']) {
+        final src = PluginVideoSource(
+          quality: '1080',
+          label: '1080P',
+          url: 'https://cdn.example.com/video.mp4',
+          format: fmt,
+        );
+        expect(src.isAudioOnly, isFalse, reason: 'Expected non-audio for "$fmt"');
+      }
+    });
   });
 }

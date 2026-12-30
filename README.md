@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/Yalis0910/JMlis/releases"><img src="https://img.shields.io/github/v/release/Yalis0910/JMlis?style=flat-square&color=25414A&label=Release" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Version-3.1.1-25414A?style=flat-square" alt="Version 3.1.1" />
+  <img src="https://img.shields.io/badge/Version-3.1.2-25414A?style=flat-square" alt="Version 3.1.2" />
   <a href="https://github.com/Yalis0910/JMlis-Plugin"><img src="https://img.shields.io/badge/Plugins-JMlis--Plugin-25414A?style=flat-square" alt="Official Plugin Repository: JMlis-Plugin" /></a>
   <img src="https://img.shields.io/badge/Desktop-Flutter%20Windows-0f172a?style=flat-square" alt="Desktop: Flutter Windows" />
   <img src="https://img.shields.io/badge/Mobile-Flutter%20Android-1e293b?style=flat-square" alt="Mobile: Flutter Android" />
@@ -136,6 +136,7 @@ cd mobile
 # 注意：Windows 构建因依赖 flutter_inappwebview_windows 需要本机 PATH 可用 nuget，且 CMake 需开启 /utf-8（详见 .github/workflows/build-app.yml）
 flutter config --enable-windows-desktop
 flutter create . --platforms=windows --project-name jmlis --org com.jmlis.app
+Copy-Item -Force packaging/windows/runner/main.cpp windows/runner/main.cpp
 Copy-Item -Force packaging/windows/runner/win32_window.h windows/runner/win32_window.h
 Copy-Item -Force packaging/windows/runner/win32_window.cpp windows/runner/win32_window.cpp
 Copy-Item -Force assets/icon/app_icon.ico windows/runner/resources/app_icon.ico
