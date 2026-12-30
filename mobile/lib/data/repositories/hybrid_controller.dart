@@ -436,6 +436,10 @@ class HybridController extends StateNotifier<HybridState>
 
   @override
   void dispose() {
+    for (final token in _offlineCancelTokens.values) {
+      if (!token.isCancelled) token.cancel('disposed');
+    }
+    _offlineCancelTokens.clear();
     unawaited(_desktopLanServer.stop());
     super.dispose();
   }
@@ -680,6 +684,7 @@ class HybridController extends StateNotifier<HybridState>
       TrackedComicRecord.fromJson,
     ).where((t) => !t.deleted).toList();
     final savedFavType = prefs.getString(_kFavContentType) == 'novel' ? 'novel' : 'comic';
+    if (!mounted) return;
     state = state.copyWith(
       settings: loaded,
       history: histList,
@@ -1182,7 +1187,7 @@ class HybridController extends StateNotifier<HybridState>
         }
       }
     } finally {
-      state = state.copyWith(probing: false);
+      if (mounted) state = state.copyWith(probing: false);
     }
     return pinError ??
         lastResult ??
@@ -1211,6 +1216,9 @@ class HybridController extends StateNotifier<HybridState>
   }
 
   Future<LanProbeResult> probeAndSwitch() async {
+    if (!mounted) {
+      return const LanProbeResult(lanReachable: false, message: '');
+    }
     final pref = state.settings.preference;
     if (pref == ConnectionPreference.directOnly) {
       state = state.copyWith(
@@ -1250,6 +1258,7 @@ class HybridController extends StateNotifier<HybridState>
         HybridSettings.defaultDesktopServerUrl,
         state.settings.panelToken,
       );
+      if (!mounted) return probe;
       if (localProbe.lanReachable || localProbe.pinAuthFailed) {
         probe = localProbe;
         _lanSource = null;
@@ -1260,6 +1269,7 @@ class HybridController extends StateNotifier<HybridState>
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(_kServerUrl, HybridSettings.defaultDesktopServerUrl);
         } catch (_) {}
+        if (!mounted) return probe;
       }
     }
     if (probe.lanReachable) {
@@ -1317,8 +1327,10 @@ class HybridController extends StateNotifier<HybridState>
   }
 
   Future<void> refreshAccount() async {
+    if (!mounted) return;
     try {
       final acc = await activeSource.getUserStatus();
+      if (!mounted) return;
       state = state.copyWith(
         account: acc,
         cloudFavoriteTags: acc.isLoggedIn ? state.cloudFavoriteTags : const [],
@@ -1327,6 +1339,7 @@ class HybridController extends StateNotifier<HybridState>
         unawaited(refreshCloudFavoriteTags(silent: true));
       }
     } catch (_) {
+      if (!mounted) return;
       state = state.copyWith(account: UserAccountStatus.empty, cloudFavoriteTags: const []);
     }
   }
@@ -2856,9 +2869,12 @@ class HybridController extends StateNotifier<HybridState>
   }
 
   Future<void> _rebuildGroupsFromCurrentTasks() async {
+    if (!mounted) return;
     final folders = state.offlineFolders;
     final albumMetas = await _readOfflineAlbums();
+    if (!mounted) return;
     final chapters = await listOfflineChapters(tasks: state.offlineTasks);
+    if (!mounted) return;
     final groups = buildOfflineAlbumGroups(
       chapters: chapters,
       albumMetas: albumMetas,
@@ -3789,42 +3805,46 @@ class HybridController extends StateNotifier<HybridState>
         fallbackUrls.any((u) => u.trim().isNotEmpty);
     if (delegate == null || !hasAny) return;
     final task = () async {
-      final root = await _offlineRootDir();
-      final localPath = await delegate.cachePluginCoverToOffline(
-        pluginKey: pluginKey,
-        coverUrl: coverUrl,
-        fallbackUrls: fallbackUrls,
-        offlineRoot: root,
-        storageAlbumId: storageAlbumId,
-      );
-      if (localPath.isEmpty) return;
-      final updated = await _runOfflineIo(() async {
-        final latestAlbums = await _readOfflineAlbums();
-        var changed = false;
-        final cur = latestAlbums[storageAlbumId];
-        if (cur != null && cur.localCoverPath != localPath) {
-          latestAlbums[storageAlbumId] = cur.copyWith(localCoverPath: localPath);
-          await _writeOfflineAlbums(latestAlbums);
-          changed = true;
-        }
-        final idxMap = await _readOfflineIndex();
-        var idxChanged = false;
-        idxMap.updateAll((photoId, meta) {
-          if (meta.albumId == storageAlbumId && meta.localCoverPath != localPath) {
-            idxChanged = true;
-            return meta.copyWith(localCoverPath: localPath);
+      try {
+        if (!mounted) return;
+        final root = await _offlineRootDir();
+        final localPath = await delegate.cachePluginCoverToOffline(
+          pluginKey: pluginKey,
+          coverUrl: coverUrl,
+          fallbackUrls: fallbackUrls,
+          offlineRoot: root,
+          storageAlbumId: storageAlbumId,
+        );
+        if (localPath.isEmpty || !mounted) return;
+        final updated = await _runOfflineIo(() async {
+          if (!mounted) return false;
+          final latestAlbums = await _readOfflineAlbums();
+          var changed = false;
+          final cur = latestAlbums[storageAlbumId];
+          if (cur != null && cur.localCoverPath != localPath) {
+            latestAlbums[storageAlbumId] = cur.copyWith(localCoverPath: localPath);
+            await _writeOfflineAlbums(latestAlbums);
+            changed = true;
           }
-          return meta;
+          final idxMap = await _readOfflineIndex();
+          var idxChanged = false;
+          idxMap.updateAll((photoId, meta) {
+            if (meta.albumId == storageAlbumId && meta.localCoverPath != localPath) {
+              idxChanged = true;
+              return meta.copyWith(localCoverPath: localPath);
+            }
+            return meta;
+          });
+          if (idxChanged) {
+            await _writeOfflineIndex(idxMap);
+            changed = true;
+          }
+          return changed;
         });
-        if (idxChanged) {
-          await _writeOfflineIndex(idxMap);
-          changed = true;
+        if (updated && mounted) {
+          await _rebuildGroupsFromCurrentTasks();
         }
-        return changed;
-      });
-      if (updated && mounted) {
-        await _rebuildGroupsFromCurrentTasks();
-      }
+      } catch (_) {}
     }();
     _inFlightPluginCoverCaches[storageAlbumId] = task;
     try {
@@ -4337,13 +4357,19 @@ class HybridController extends StateNotifier<HybridState>
     bool persist = false,
     bool forcePersist = false,
   }) {
+    if (!mounted) return;
     final list = List<OfflineDownloadTask>.from(state.offlineTasks);
     final idx = list.indexWhere((t) => t.taskId == taskId);
     if (idx < 0) return;
     list[idx] = transform(list[idx]);
     state = state.copyWith(offlineTasks: list);
     if (persist) {
-      unawaited(_writeOfflineTasks(list, force: forcePersist));
+      unawaited(
+        _runOfflineIo(() async {
+          if (!mounted) return;
+          await _writeOfflineTasks(list, force: forcePersist);
+        }).catchError((_) {}),
+      );
     }
   }
 
@@ -4356,6 +4382,7 @@ class HybridController extends StateNotifier<HybridState>
   Future<void> _processOfflineQueue() async {
     try {
       while (true) {
+        if (!mounted) break;
         OfflineDownloadTask? next;
         for (final t in state.offlineTasks) {
           if (t.status == OfflineTaskStatus.queued) {
@@ -4381,6 +4408,7 @@ class HybridController extends StateNotifier<HybridState>
           forcePersist: true,
         );
         await _rebuildGroupsFromCurrentTasks();
+        if (!mounted) break;
 
         final stillAlive = state.offlineTasks.any((t) => t.taskId == taskId && t.status == OfflineTaskStatus.running);
         if (!stillAlive || cancelToken.isCancelled) {
@@ -4399,6 +4427,7 @@ class HybridController extends StateNotifier<HybridState>
 
         _offlineCancelTokens.remove(taskId);
         _offlineCancelIntent.remove(taskId);
+        if (!mounted) break;
         await _rebuildGroupsFromCurrentTasks();
       }
     } finally {
@@ -4583,6 +4612,7 @@ class HybridController extends StateNotifier<HybridState>
   }
 
   Future<void> _runSingleOfflineTask(OfflineDownloadTask task, CancelToken cancelToken) async {
+    if (!mounted) return;
     final root = await _offlineRootDir();
     final chapterDir = Directory('${root.path}/${task.photoId}');
     try {

@@ -23,6 +23,20 @@ import 'package:jmlis/presentation/plugins/plugin_detail_screen.dart';
 import 'package:jmlis/presentation/theme/liquid_glass_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+Future<void> _deleteTempDirSafely(Directory dir) async {
+  for (var attempt = 0; attempt < 5; attempt++) {
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      if (attempt == 4) return;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}
+
 class _StubHybridController extends HybridController {
   final List<OfflineAlbumGroup> initialOfflineAlbums;
 
@@ -754,11 +768,10 @@ void main() {
   group('HybridController unified offline queue', () {
     test('downloads comic, novel, and video through one queue, moves folder, and deletes cleanly', () async {
       final tempDir = await Directory.systemTemp.createTemp('jmlis_queue_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
+      addTearDown(() => _deleteTempDirSafely(tempDir));
       SharedPreferences.setMockInitialValues({
         'hybrid_offline_download_dir': tempDir.path,
+        'hybrid_pref': ConnectionPreference.directOnly.index,
       });
 
       final ctrl = HybridController();
@@ -804,7 +817,9 @@ void main() {
 
       for (var i = 0; i < 80; i++) {
         final groups = ctrl.state.offlineAlbums;
-        if (groups.length == 3 && groups.every((g) => g.chapters.isNotEmpty && !g.hasActiveDownload)) {
+        if (groups.length == 3 &&
+            groups.every((g) => g.chapters.isNotEmpty && !g.hasActiveDownload) &&
+            !ctrl.hasActiveOfflineDownloads) {
           break;
         }
         await Future<void>.delayed(const Duration(milliseconds: 30));
@@ -830,11 +845,10 @@ void main() {
 
     test('comic download materializes page 1 as cover when remote cover fetch returns empty', () async {
       final tempDir = await Directory.systemTemp.createTemp('jmlis_comic_cover_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
+      addTearDown(() => _deleteTempDirSafely(tempDir));
       SharedPreferences.setMockInitialValues({
         'hybrid_offline_download_dir': tempDir.path,
+        'hybrid_pref': ConnectionPreference.directOnly.index,
       });
 
       final ctrl = HybridController();
@@ -860,7 +874,8 @@ void main() {
         if (groups.isNotEmpty &&
             groups.first.chapters.isNotEmpty &&
             !groups.first.hasActiveDownload &&
-            groups.first.localCoverPath.isNotEmpty) {
+            groups.first.localCoverPath.isNotEmpty &&
+            !ctrl.hasActiveOfflineDownloads) {
           break;
         }
         await Future<void>.delayed(const Duration(milliseconds: 30));
@@ -881,9 +896,7 @@ void main() {
 
     test('refreshOfflineState recovers local cover from page 1 for pre-existing comic', () async {
       final tempDir = await Directory.systemTemp.createTemp('jmlis_recover_cover_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
+      addTearDown(() => _deleteTempDirSafely(tempDir));
       final albumId = pluginOfflineAlbumId('wnacg', '202');
       final chapterDirId = pluginOfflineChapterDirId('wnacg', '202', '202');
       final chapterDir = Directory('${tempDir.path}${Platform.pathSeparator}$chapterDirId');
@@ -927,6 +940,7 @@ void main() {
 
       SharedPreferences.setMockInitialValues({
         'hybrid_offline_download_dir': tempDir.path,
+        'hybrid_pref': ConnectionPreference.directOnly.index,
       });
       final ctrl = HybridController();
       addTearDown(ctrl.dispose);
@@ -951,11 +965,10 @@ void main() {
 
     test('video and novel downloads forward fallbackUrls and retry cover on completion', () async {
       final tempDir = await Directory.systemTemp.createTemp('jmlis_cover_retry_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
+      addTearDown(() => _deleteTempDirSafely(tempDir));
       SharedPreferences.setMockInitialValues({
         'hybrid_offline_download_dir': tempDir.path,
+        'hybrid_pref': ConnectionPreference.directOnly.index,
       });
 
       final delegate = _RetryingCoverDelegate();
@@ -992,7 +1005,8 @@ void main() {
       for (var i = 0; i < 100; i++) {
         final groups = ctrl.state.offlineAlbums;
         if (groups.length == 2 &&
-            groups.every((g) => g.chapters.isNotEmpty && !g.hasActiveDownload && g.localCoverPath.isNotEmpty)) {
+            groups.every((g) => g.chapters.isNotEmpty && !g.hasActiveDownload && g.localCoverPath.isNotEmpty) &&
+            !ctrl.hasActiveOfflineDownloads) {
           break;
         }
         await Future<void>.delayed(const Duration(milliseconds: 30));
@@ -1012,9 +1026,7 @@ void main() {
 
     test('attachPluginDownloadDelegate backfills cover for pre-existing video/novel albums', () async {
       final tempDir = await Directory.systemTemp.createTemp('jmlis_backfill_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
+      addTearDown(() => _deleteTempDirSafely(tempDir));
       final vAlbumId = pluginOfflineAlbumId('hanime1', '707');
       final vDirId = pluginOfflineChapterDirId('hanime1', '707', '707');
       final vDir = Directory('${tempDir.path}${Platform.pathSeparator}$vDirId');
@@ -1061,6 +1073,7 @@ void main() {
 
       SharedPreferences.setMockInitialValues({
         'hybrid_offline_download_dir': tempDir.path,
+        'hybrid_pref': ConnectionPreference.directOnly.index,
       });
       final ctrl = HybridController();
       addTearDown(ctrl.dispose);
@@ -1139,6 +1152,32 @@ void main() {
       // Flush the 1.2s LAN health probe timer started by HybridController._init().
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
+    });
+
+    test('dispose during in-flight init probe and offline enqueue produces no async errors', () async {
+      final tempDir = await Directory.systemTemp.createTemp('jmlis_dispose_race_');
+      addTearDown(() => _deleteTempDirSafely(tempDir));
+      SharedPreferences.setMockInitialValues({
+        'hybrid_offline_download_dir': tempDir.path,
+      });
+
+      final ctrl = HybridController();
+      ctrl.attachPluginDownloadDelegate(_MockOfflinePluginDelegate());
+      for (var i = 0; i < 40; i++) {
+        if (ctrl.state.settings.offlineDownloadDir == tempDir.path) break;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await ctrl.enqueuePluginComicOffline(
+        pluginKey: 'wnacg',
+        workId: '909',
+        title: '中断测试漫画',
+        author: 'A',
+        coverUrl: 'https://img.example.com/broken.jpg',
+        chapters: const [(id: '909', title: '单话', index: 1)],
+      );
+      ctrl.dispose();
+      // Allow background probe / IO callbacks to settle without unhandled exceptions.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     });
   });
 }
