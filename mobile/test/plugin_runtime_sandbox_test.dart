@@ -1155,6 +1155,405 @@ function makeHarness({ store = {}, cookies = {}, handler }) {
     expect(malformedCfg!.fields, ['username', 'password']);
     expect(malformedCfg.requiredCookies, isEmpty);
   });
+
+  test('PluginHostBridge injects default browser User-Agent while respecting overrides', () async {
+    String? seenUa;
+    final dio = Dio();
+    dio.httpClientAdapter = _BinaryHeaderCaptureAdapter((headers) {
+      final entry = headers.entries.where((e) => e.key.toLowerCase() == 'user-agent');
+      seenUa = entry.isNotEmpty ? entry.first.value?.toString() : null;
+    });
+    final storage = InMemoryPluginSecureStorage();
+    final bridge = PluginHostBridge(
+      pluginKey: 'ua_demo',
+      allowedDomains: const ['example.com'],
+      storeDir: Directory('${tempDir.path}/ua_demo'),
+      secureStorage: storage,
+      dio: dio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+    );
+
+    await bridge.performRequest(url: 'https://example.com/page');
+    expect(seenUa, isNotNull);
+    expect(seenUa, contains('Mozilla/5.0'));
+
+    await bridge.setUserAgentOverride('SyncedUA/1.0');
+    await bridge.performRequest(url: 'https://example.com/page');
+    expect(seenUa, 'SyncedUA/1.0');
+
+    await bridge.performRequest(
+      url: 'https://example.com/page',
+      headers: const {'user-agent': 'ExplicitUA/2.0'},
+    );
+    expect(seenUa, 'ExplicitUA/2.0');
+
+    final withDefault = PluginHostBridge(
+      pluginKey: 'ua_default',
+      allowedDomains: const ['example.com'],
+      defaultNetworkHeaders: const {'User-Agent': 'ManifestUA/3.0'},
+      storeDir: Directory('${tempDir.path}/ua_default'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: dio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+    );
+    await withDefault.performRequest(url: 'https://example.com/page');
+    expect(seenUa, 'ManifestUA/3.0');
+  });
+
+  test('PluginHostBridge.canUseHeadlessBrowserFallback enforces safety matrix', () {
+    final allowedUri = Uri.parse('https://www.ixxx.com/rating');
+    final unlistedUri = Uri.parse('https://other.example.com/');
+
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isTrue,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'POST',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'HEAD',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: 'payload',
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: false,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: true,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: true,
+        explicitHeaders: const {},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {'Authorization': 'Bearer x'},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {'cookie': 'sid=1'},
+        uri: allowedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+    expect(
+      PluginHostBridge.canUseHeadlessBrowserFallback(
+        method: 'GET',
+        body: null,
+        followRedirects: true,
+        allowUnlistedDomains: false,
+        isExplicitProxyActive: false,
+        explicitHeaders: const {},
+        uri: unlistedUri,
+        allowedDomains: const ['ixxx.com'],
+      ),
+      isFalse,
+    );
+  });
+
+  test('PluginHostBridge Cloudflare headless fallback handles success, failures, and guards', () async {
+    const cfHtml =
+        '<html><title>Just a moment...</title><script src="https://challenges.cloudflare.com/x.js"></script></html>';
+    final cfDio = Dio();
+    cfDio.httpClientAdapter = _StaticResponseAdapter(403, cfHtml);
+
+    // 1. 403 CF -> headless returns 200 HTML -> success
+    final okBridge = PluginHostBridge(
+      pluginKey: 'cf_ok',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_ok'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => false,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async =>
+          {
+            'status': 200,
+            'headers': {'content-type': 'text/html; charset=utf-8'},
+            'body': '<html><body>Real page</body></html>',
+            'url': url.toString(),
+          },
+    );
+    final okRes = await okBridge.performRequest(url: 'https://www.ixxx.com/rating');
+    expect(okRes['status'], 200);
+    expect(okRes['body'], contains('Real page'));
+
+    // 2. 403 CF -> headless returns null -> throws cloudflare with extra.url
+    final nullBridge = PluginHostBridge(
+      pluginKey: 'cf_null',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_null'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => false,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async =>
+          null,
+    );
+    await expectLater(
+      () => nullBridge.performRequest(url: 'https://www.ixxx.com/rating'),
+      throwsA(
+        isA<PluginException>()
+            .having((e) => e.code, 'code', PluginErrorCode.cloudflare)
+            .having((e) => (e.extra as Map)['url'], 'extra.url', 'https://www.ixxx.com/rating'),
+      ),
+    );
+
+    // 3. 403 CF -> headless returns another CF challenge -> throws cloudflare
+    final stillCfBridge = PluginHostBridge(
+      pluginKey: 'cf_still',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_still'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => false,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async =>
+          {
+            'status': 403,
+            'headers': {'content-type': 'text/html'},
+            'body': cfHtml,
+            'url': url.toString(),
+          },
+    );
+    await expectLater(
+      () => stillCfBridge.performRequest(url: 'https://www.ixxx.com/rating'),
+      throwsA(isA<PluginException>().having((e) => e.code, 'code', PluginErrorCode.cloudflare)),
+    );
+
+    // 4. Disallowed URL or oversized body -> throws blocked
+    final badUrlBridge = PluginHostBridge(
+      pluginKey: 'cf_bad_url',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_bad_url'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => false,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async =>
+          {
+            'status': 200,
+            'headers': {'content-type': 'text/html'},
+            'body': '<html>ok</html>',
+            'url': 'https://evil.example.org/phish',
+          },
+    );
+    await expectLater(
+      () => badUrlBridge.performRequest(url: 'https://www.ixxx.com/rating'),
+      throwsA(isA<PluginException>().having((e) => e.code, 'code', PluginErrorCode.blocked)),
+    );
+
+    final oversizedBridge = PluginHostBridge(
+      pluginKey: 'cf_big',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_big'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => false,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async =>
+          {
+            'status': 200,
+            'headers': {'content-type': 'text/html'},
+            'body': 'x' * (PluginHostBridge.maxTextResponseBytes + 1),
+            'url': url.toString(),
+          },
+    );
+    await expectLater(
+      () => oversizedBridge.performRequest(url: 'https://www.ixxx.com/rating'),
+      throwsA(isA<PluginException>().having((e) => e.code, 'code', PluginErrorCode.blocked)),
+    );
+
+    // 5. Explicit proxy active -> skips browserHtmlFetcher
+    var fetcherCalls = 0;
+    final proxyBridge = PluginHostBridge(
+      pluginKey: 'cf_proxy',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_proxy'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => true,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async {
+        fetcherCalls++;
+        return null;
+      },
+    );
+    await expectLater(
+      () => proxyBridge.performRequest(url: 'https://www.ixxx.com/rating'),
+      throwsA(isA<PluginException>().having((e) => e.code, 'code', PluginErrorCode.cloudflare)),
+    );
+    expect(fetcherCalls, 0);
+
+    // 6. POST request -> skips browserHtmlFetcher
+    final postBridge = PluginHostBridge(
+      pluginKey: 'cf_post',
+      allowedDomains: const ['ixxx.com'],
+      storeDir: Directory('${tempDir.path}/cf_post'),
+      secureStorage: InMemoryPluginSecureStorage(),
+      dio: cfDio,
+      dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      isExplicitProxyActive: () => false,
+      browserHtmlFetcher: ({
+        required bridge,
+        required url,
+        required allowedDomains,
+        required timeout,
+        cancelToken,
+      }) async {
+        fetcherCalls++;
+        return null;
+      },
+    );
+    await expectLater(
+      () => postBridge.performRequest(
+        url: 'https://www.ixxx.com/search',
+        method: 'POST',
+        body: 'q=test',
+      ),
+      throwsA(isA<PluginException>().having((e) => e.code, 'code', PluginErrorCode.cloudflare)),
+    );
+    expect(fetcherCalls, 0);
+  });
+}
+
+class _StaticResponseAdapter implements HttpClientAdapter {
+  final int status;
+  final String body;
+  _StaticResponseAdapter(this.status, this.body);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    return ResponseBody.fromString(body, status);
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _BinaryHeaderCaptureAdapter implements HttpClientAdapter {

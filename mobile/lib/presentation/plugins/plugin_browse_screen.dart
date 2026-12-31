@@ -2318,25 +2318,26 @@ class _PluginBrowseScreenState extends ConsumerState<PluginBrowseScreen> {
                   onRetry: () => _loadPage(_page),
                   onOpenAccount: () => unawaited(_openAccountAndRefresh(plugin)),
                   onSolveChallenge: () async {
-                    final challengeUrl = plugin.manifest.homepage.isNotEmpty
-                        ? plugin.manifest.homepage
-                        : (plugin.manifest.domains.isNotEmpty
-                            ? 'https://${plugin.manifest.domains.first}'
-                            : '');
-                    if (challengeUrl.isEmpty) return;
+                    final challengeUrl = BrowserTransport.resolveChallengeUrl(
+                      error: _error,
+                      manifest: plugin.manifest,
+                    );
+                    if (challengeUrl == null || challengeUrl.isEmpty) return;
                     final bridge =
                         await ref.read(pluginControllerProvider.notifier).bridgeFor(plugin.key);
                     if (!context.mounted) return;
-                    final ok = await BrowserTransport.instance.openInteractiveBrowser(
-                      context: context,
-                      plugin: plugin,
-                      bridge: bridge,
-                      initialUrl: challengeUrl,
-                      mode: BrowserSessionMode.challenge,
-                    );
-                    if (ok && mounted) {
-                      unawaited(_loadPage(_page));
-                    }
+                    try {
+                      final ok = await BrowserTransport.instance.openInteractiveBrowser(
+                        context: context,
+                        plugin: plugin,
+                        bridge: bridge,
+                        initialUrl: challengeUrl,
+                        mode: BrowserTransport.sessionModeForError(_error),
+                      );
+                      if (ok && mounted) {
+                        unawaited(_loadPage(_page));
+                      }
+                    } catch (_) {}
                   },
                 ),
                 if (_page > 1)

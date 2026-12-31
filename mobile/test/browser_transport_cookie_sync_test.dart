@@ -345,4 +345,223 @@ void main() {
       );
     });
   });
+
+  group('BrowserSessionMode.confirm and challenge helpers', () {
+    test('confirm mode matches challenge mode navigation and popup restrictions', () {
+      final nav = BrowserTransport.navigationDomainsForMode(
+        pluginDomains: const ['ixxx.com'],
+        loginDomains: const ['oauth.example.com'],
+        mode: BrowserSessionMode.confirm,
+      );
+      expect(nav, ['ixxx.com']);
+      expect(
+        BrowserTransport.isNavigationAllowed(
+          uri: Uri.parse('https://accounts.google.com/o/oauth2/auth'),
+          isMainFrame: true,
+          allowedNavigationDomains: nav,
+          mode: BrowserSessionMode.confirm,
+        ),
+        isFalse,
+      );
+      expect(
+        BrowserTransport.isPopupWindowAllowed(
+          uri: Uri.parse('https://ixxx.com/popup'),
+          allowedNavigationDomains: nav,
+          mode: BrowserSessionMode.confirm,
+        ),
+        isFalse,
+      );
+    });
+
+    test('sessionModeForError maps confirmRequired to confirm and others to challenge', () {
+      expect(
+        BrowserTransport.sessionModeForError(
+          const PluginException(PluginErrorCode.confirmRequired, 'age gate'),
+        ),
+        BrowserSessionMode.confirm,
+      );
+      expect(
+        BrowserTransport.sessionModeForError(
+          const PluginException(PluginErrorCode.cloudflare, 'cf'),
+        ),
+        BrowserSessionMode.challenge,
+      );
+      expect(
+        BrowserTransport.sessionModeForError(Exception('other')),
+        BrowserSessionMode.challenge,
+      );
+    });
+
+    test('resolveChallengeUrl prefers valid extra url and rejects unsafe or unlisted urls', () {
+      final manifest = PluginManifest.fromJson({
+        'apiVersion': 1,
+        'key': 'ixxx',
+        'name': 'iXXX',
+        'version': '1.0.0',
+        'type': 'video',
+        'homepage': 'https://www.ixxx.com/',
+        'domains': ['ixxx.com'],
+      });
+      expect(
+        BrowserTransport.resolveChallengeUrl(
+          error: const PluginException(
+            PluginErrorCode.cloudflare,
+            'cf',
+            extra: {'url': 'https://www.ixxx.com/rating'},
+          ),
+          manifest: manifest,
+        ),
+        'https://www.ixxx.com/rating',
+      );
+      for (final bad in const [
+        'http://www.ixxx.com/rating',
+        'https://127.0.0.1/rating',
+        'https://evil.example.com/rating',
+        'not a url',
+      ]) {
+        expect(
+          BrowserTransport.resolveChallengeUrl(
+            error: PluginException(
+              PluginErrorCode.cloudflare,
+              'cf',
+              extra: {'url': bad},
+            ),
+            manifest: manifest,
+          ),
+          'https://www.ixxx.com/',
+          reason: '$bad should fall back to homepage',
+        );
+      }
+
+      final noHomepage = PluginManifest.fromJson({
+        'apiVersion': 1,
+        'key': 'ixxx',
+        'name': 'iXXX',
+        'version': '1.0.0',
+        'type': 'video',
+        'domains': ['ixxx.com'],
+      });
+      expect(
+        BrowserTransport.resolveChallengeUrl(error: null, manifest: noHomepage),
+        'https://ixxx.com',
+      );
+    });
+
+    test('shouldAutoCompleteChallenge prevents instant close on direct load and age gates', () {
+      // confirm mode without requiredCookies must NEVER auto-close
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.confirm,
+          isStillChallenge: false,
+          hasConfirmationGate: false,
+          sawChallengePage: true,
+          clearanceCookieChanged: true,
+          hasRequiredCookies: false,
+          allRequiredCookiesPresent: false,
+        ),
+        isFalse,
+      );
+      // confirm mode with requiredCookies closes only when gate and challenge are gone
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.confirm,
+          isStillChallenge: false,
+          hasConfirmationGate: false,
+          sawChallengePage: false,
+          clearanceCookieChanged: false,
+          hasRequiredCookies: true,
+          allRequiredCookiesPresent: true,
+        ),
+        isTrue,
+      );
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.confirm,
+          isStillChallenge: false,
+          hasConfirmationGate: true,
+          sawChallengePage: false,
+          clearanceCookieChanged: false,
+          hasRequiredCookies: true,
+          allRequiredCookiesPresent: true,
+        ),
+        isFalse,
+      );
+      // challenge mode regression: plain direct page load must NOT auto-close
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.challenge,
+          isStillChallenge: false,
+          hasConfirmationGate: false,
+          sawChallengePage: false,
+          clearanceCookieChanged: false,
+          hasRequiredCookies: false,
+          allRequiredCookiesPresent: false,
+        ),
+        isFalse,
+      );
+      // challenge mode with confirmation gate visible must NOT auto-close even after CF
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.challenge,
+          isStillChallenge: false,
+          hasConfirmationGate: true,
+          sawChallengePage: true,
+          clearanceCookieChanged: true,
+          hasRequiredCookies: false,
+          allRequiredCookiesPresent: false,
+        ),
+        isFalse,
+      );
+      // challenge mode closes once challenge was seen and is now cleared
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.challenge,
+          isStillChallenge: false,
+          hasConfirmationGate: false,
+          sawChallengePage: true,
+          clearanceCookieChanged: false,
+          hasRequiredCookies: false,
+          allRequiredCookiesPresent: false,
+        ),
+        isTrue,
+      );
+      // challenge mode closes when cf_clearance changed and page is no longer challenged
+      expect(
+        BrowserTransport.shouldAutoCompleteChallenge(
+          mode: BrowserSessionMode.challenge,
+          isStillChallenge: false,
+          hasConfirmationGate: false,
+          sawChallengePage: false,
+          clearanceCookieChanged: true,
+          hasRequiredCookies: false,
+          allRequiredCookiesPresent: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('parsePageInspectionResult handles JSON, Map, and malformed values safely', () {
+      final fromJson = BrowserTransport.parsePageInspectionResult(
+        '{"isChallenge":true,"hasGate":false,"contentType":"text/html; charset=utf-8"}',
+      );
+      expect(fromJson.ok, isTrue);
+      expect(fromJson.isChallenge, isTrue);
+      expect(fromJson.hasGate, isFalse);
+      expect(fromJson.contentType, 'text/html; charset=utf-8');
+
+      final fromMap = BrowserTransport.parsePageInspectionResult({
+        'isChallenge': false,
+        'hasGate': true,
+        'contentType': 'Application/JSON',
+      });
+      expect(fromMap.ok, isTrue);
+      expect(fromMap.isChallenge, isFalse);
+      expect(fromMap.hasGate, isTrue);
+      expect(fromMap.contentType, 'application/json');
+
+      expect(BrowserTransport.parsePageInspectionResult('').ok, isFalse);
+      expect(BrowserTransport.parsePageInspectionResult('not-json').ok, isFalse);
+      expect(BrowserTransport.parsePageInspectionResult(null).ok, isFalse);
+    });
+  });
 }

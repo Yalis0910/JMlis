@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/plugin_models.dart';
 import '../security/plugin_secure_storage.dart';
 import '../security/plugin_url_guard.dart';
+import 'browser_transport.dart';
 import 'js_engine.dart';
 import 'plugin_host_bridge.dart';
 import 'quickjs_engine_impl.dart';
@@ -48,6 +49,7 @@ class PluginRuntimePool {
   final Dio? _customDio;
   final DnsLookupFn? _customDnsLookup;
   final bool Function()? _isExplicitProxyActive;
+  final BrowserHtmlFetchFn? _browserHtmlFetcher;
 
   final LinkedHashMap<String, _LivePluginRuntime> _pool =
       LinkedHashMap<String, _LivePluginRuntime>();
@@ -65,6 +67,7 @@ class PluginRuntimePool {
     Dio? dio,
     DnsLookupFn? dnsLookup,
     bool Function()? isExplicitProxyActive,
+    this._browserHtmlFetcher,
   })  : _engineFactory = engineFactory ?? (() => QuickJsEngineImpl()),
         _secureStorage = secureStorage ?? const FlutterPluginSecureStorage(),
         _resolveDataRoot = resolveDataRoot ?? _defaultDataRoot,
@@ -81,6 +84,7 @@ class PluginRuntimePool {
   }
 
   static bool _bridgeMatchesManifest(PluginHostBridge bridge, PluginManifest manifest) {
+    if (bridge.networkMode != manifest.networkMode) return false;
     if (bridge.allowedDomains.length != manifest.domains.length) return false;
     for (var i = 0; i < bridge.allowedDomains.length; i++) {
       if (bridge.allowedDomains[i] != manifest.domains[i]) return false;
@@ -98,12 +102,17 @@ class PluginRuntimePool {
     return PluginHostBridge(
       pluginKey: plugin.key,
       allowedDomains: plugin.manifest.domains,
+      networkMode: plugin.manifest.networkMode,
       defaultNetworkHeaders: plugin.manifest.networkHeaders,
       storeDir: storeDir,
       secureStorage: _secureStorage,
       dio: _customDio,
       dnsLookup: _customDnsLookup,
       isExplicitProxyActive: _isExplicitProxyActive,
+      browserHtmlFetcher: _browserHtmlFetcher ??
+          (_customDio == null
+              ? BrowserTransport.instance.fetchDocumentInHeadlessWebView
+              : null),
     );
   }
 

@@ -1769,24 +1769,25 @@ class _PluginDetailScreenState extends ConsumerState<PluginDetailScreen> {
           if (mounted) unawaited(_load());
         },
         onSolveChallenge: () async {
-          final challengeUrl = plugin.manifest.homepage.isNotEmpty
-              ? plugin.manifest.homepage
-              : (plugin.manifest.domains.isNotEmpty
-                  ? 'https://${plugin.manifest.domains.first}'
-                  : '');
-          if (challengeUrl.isEmpty) return;
+          final challengeUrl = BrowserTransport.resolveChallengeUrl(
+            error: _error,
+            manifest: plugin.manifest,
+          );
+          if (challengeUrl == null || challengeUrl.isEmpty) return;
           final bridge = await ref.read(pluginControllerProvider.notifier).bridgeFor(plugin.key);
           if (!context.mounted) return;
-          final ok = await BrowserTransport.instance.openInteractiveBrowser(
-            context: context,
-            plugin: plugin,
-            bridge: bridge,
-            initialUrl: challengeUrl,
-            mode: BrowserSessionMode.challenge,
-          );
-          if (ok && mounted) {
-            unawaited(_load());
-          }
+          try {
+            final ok = await BrowserTransport.instance.openInteractiveBrowser(
+              context: context,
+              plugin: plugin,
+              bridge: bridge,
+              initialUrl: challengeUrl,
+              mode: BrowserTransport.sessionModeForError(_error),
+            );
+            if (ok && mounted) {
+              unawaited(_load());
+            }
+          } catch (_) {}
         },
       );
     } else {

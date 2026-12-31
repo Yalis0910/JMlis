@@ -725,7 +725,8 @@ class PluginErrorView extends StatelessWidget {
                       ),
                     if (onOpenAccount != null &&
                         (code == PluginErrorCode.loginRequired ||
-                            code == PluginErrorCode.cloudflare))
+                            code == PluginErrorCode.cloudflare ||
+                            code == PluginErrorCode.confirmRequired))
                       CupertinoButton(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                         minimumSize: Size.zero,

@@ -19,6 +19,14 @@ import '../security/plugin_url_guard.dart';
 
 typedef DnsLookupFn = Future<List<InternetAddress>> Function(String host);
 
+typedef BrowserHtmlFetchFn = Future<Map<String, dynamic>?> Function({
+  required PluginHostBridge bridge,
+  required Uri url,
+  required List<String> allowedDomains,
+  required Duration timeout,
+  CancelToken? cancelToken,
+});
+
 /// Per-plugin isolated host bridge implementing the 6 `Jmlis.__native` primitives:
 /// `request`, `html`, `crypto`, `cookies`, `store`, `log`.
 class PluginHostBridge {
@@ -47,6 +55,7 @@ class PluginHostBridge {
 
   final String pluginKey;
   final List<String> allowedDomains;
+  final PluginNetworkMode networkMode;
   final Map<String, String> defaultNetworkHeaders;
   final Directory storeDir;
   final PluginSecureStorage secureStorage;
@@ -54,6 +63,7 @@ class PluginHostBridge {
   final bool _ownsDio;
   final DnsLookupFn _dnsLookup;
   final bool Function() _isExplicitProxyActive;
+  final BrowserHtmlFetchFn? _browserHtmlFetcher;
 
   final Map<String, Set<CancelToken>> _activeTokensByInvocation = {};
   final LinkedHashSet<String> _cancelledInvocations = LinkedHashSet<String>();
@@ -74,10 +84,12 @@ class PluginHostBridge {
     required this.allowedDomains,
     required this.storeDir,
     required this.secureStorage,
+    this.networkMode = PluginNetworkMode.native,
     this.defaultNetworkHeaders = const {},
     Dio? dio,
     DnsLookupFn? dnsLookup,
     bool Function()? isExplicitProxyActive,
+    this._browserHtmlFetcher,
   })  : _dio = dio ?? Dio(),
         _ownsDio = dio == null,
         _dnsLookup = dnsLookup ?? InternetAddress.lookup,
@@ -900,6 +912,76 @@ class PluginHostBridge {
         });
 
         if (_looksLikeCloudflareChallenge(status, respHeaders, respBody)) {
+          final fetcher = _browserHtmlFetcher;
+          if (fetcher != null &&
+              canUseHeadlessBrowserFallback(
+                method: currentMethod,
+                body: currentBody,
+                followRedirects: followRedirects,
+                allowUnlistedDomains: allowUnlistedDomains,
+                isExplicitProxyActive: _isExplicitProxyActive(),
+                explicitHeaders: currentHeaders,
+                uri: currentUri,
+                allowedDomains: allowedDomains,
+              )) {
+            Map<String, dynamic>? browserRes;
+            try {
+              browserRes = await fetcher(
+                bridge: this,
+                url: currentUri,
+                allowedDomains: allowedDomains,
+                timeout: timeout,
+                cancelToken: cancelToken,
+              );
+            } on PluginException catch (e) {
+              if (e.code == PluginErrorCode.blocked ||
+                  e.code == PluginErrorCode.timeout) {
+                rethrow;
+              }
+            } catch (_) {}
+            if (cancelToken.isCancelled) {
+              throw const PluginException(PluginErrorCode.timeout, '请求已取消');
+            }
+            if (browserRes != null) {
+              final bStatus = (browserRes['status'] as num?)?.toInt() ?? 200;
+              final bBody = browserRes['body']?.toString() ?? '';
+              final bUrl = browserRes['url']?.toString() ?? currentUri.toString();
+              final bHeaders = _stringMap(browserRes['headers']);
+              if (bBody.length > maxTextResponseBytes) {
+                throw PluginException(
+                  PluginErrorCode.blocked,
+                  '响应体超出大小上限 (${maxTextResponseBytes ~/ (1024 * 1024)} MiB)',
+                );
+              }
+              final bUri = Uri.tryParse(bUrl);
+              if (bUri == null) {
+                throw const PluginException(
+                  PluginErrorCode.blocked,
+                  '浏览器返回了无效地址',
+                );
+              }
+              try {
+                PluginUrlGuard.validateUrl(
+                  bUri,
+                  allowHttp: false,
+                  allowedDomains: allowedDomains,
+                );
+              } on PluginException catch (e) {
+                throw PluginException(
+                  PluginErrorCode.blocked,
+                  e.message,
+                );
+              }
+              if (!_looksLikeCloudflareChallenge(bStatus, bHeaders, bBody)) {
+                return {
+                  'status': bStatus,
+                  'headers': bHeaders,
+                  'body': bBody,
+                  'url': bUri.toString(),
+                };
+              }
+            }
+          }
           throw PluginException(
             PluginErrorCode.cloudflare,
             '站点触发 Cloudflare 安全验证，请完成验证后重试',
@@ -946,6 +1028,39 @@ class PluginHostBridge {
     return out;
   }
 
+  /// Returns whether a Cloudflare-challenged request may safely fall back
+  /// to a headless WebView fetch without leaking credentials or bypassing proxy.
+  @visibleForTesting
+  static bool canUseHeadlessBrowserFallback({
+    required String method,
+    required dynamic body,
+    required bool followRedirects,
+    required bool allowUnlistedDomains,
+    required bool isExplicitProxyActive,
+    required Map<String, String> explicitHeaders,
+    required Uri uri,
+    required List<String> allowedDomains,
+  }) {
+    if (method.toUpperCase() != 'GET') return false;
+    if (body != null) return false;
+    if (!followRedirects) return false;
+    if (allowUnlistedDomains) return false;
+    if (isExplicitProxyActive) return false;
+    if (allowedDomains.isEmpty ||
+        !PluginUrlGuard.matchesDomain(uri.host, allowedDomains)) {
+      return false;
+    }
+    for (final key in explicitHeaders.keys) {
+      final lk = key.toLowerCase();
+      if (lk == 'authorization' ||
+          lk == 'proxy-authorization' ||
+          lk == 'cookie') {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static bool _looksLikeCloudflareChallenge(
     int status,
     Map<String, String> headers,
@@ -979,6 +1094,9 @@ class PluginHostBridge {
       out.removeWhere((ek, _) => ek.toLowerCase() == k.toLowerCase());
       out[k] = v;
     });
+    if (includeDefaultNetworkHeaders && !_hasHeaderIgnoreCase(out, 'user-agent')) {
+      out['User-Agent'] = _defaultBrowserUserAgent;
+    }
 
     // Inject plugin cookies strictly when target host matches declared domains.
     if (allowedDomains.isNotEmpty && PluginUrlGuard.matchesDomain(uri.host, allowedDomains)) {
@@ -1204,9 +1322,9 @@ class PluginHostBridge {
     }
   }
 
-  Future<String> _buildCookieHeaderForHost(String host) async {
+  Future<Map<String, String>> cookiesForHost(String host) async {
     final jar = await _ensureCookiesLoaded();
-    final h = host.toLowerCase();
+    final h = host.trim().toLowerCase();
     final matchedDomains = jar.keys
         .where((domain) => h == domain || h.endsWith('.$domain'))
         .toList(growable: false)
@@ -1215,6 +1333,11 @@ class PluginHostBridge {
     for (final domain in matchedDomains) {
       merged.addAll(jar[domain]!);
     }
+    return merged;
+  }
+
+  Future<String> _buildCookieHeaderForHost(String host) async {
+    final merged = await cookiesForHost(host);
     if (merged.isEmpty) return '';
     return merged.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }

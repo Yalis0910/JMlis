@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -13,6 +15,7 @@ import 'plugin_host_bridge.dart';
 
 enum BrowserSessionMode {
   challenge,
+  confirm,
   login,
 }
 
@@ -69,8 +72,156 @@ class BrowserTransport {
     'CAMERA_AND_MICROPHONE',
   };
 
+  static const String _inspectPageStateJs = r'''
+(function(){
+  try {
+    var t = (document.title || '').toLowerCase();
+    var challengeTitles = [
+      'just a moment',
+      'attention required',
+      'checking your browser',
+      'please wait',
+      'one moment, please',
+      'ddos-guard',
+      '请稍候',
+      '正在验证',
+      '安全检查'
+    ];
+    var isChallenge = challengeTitles.some(function(s){ return t.indexOf(s) >= 0; });
+    if (!isChallenge) {
+      isChallenge = Boolean(document.querySelector(
+        '#challenge-running, #cf-challenge-running, .cf-browser-verification, ' +
+        '#challenge-stage, #challenge-form, #turnstile-wrapper, #cf-please-wait, ' +
+        'input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"], ' +
+        'script[src*="/cdn-cgi/challenge-platform"]'
+      ));
+    }
+    var gateEl = document.querySelector(
+      '#splash-page[open], #age-verification[open], #age-verification:not(dialog), #av-wrapper, [data-age-gate]'
+    );
+    var hasGate = false;
+    if (gateEl) {
+      var style = window.getComputedStyle ? window.getComputedStyle(gateEl) : null;
+      hasGate = !style || (style.display !== 'none' && style.visibility !== 'hidden');
+    }
+    return JSON.stringify({
+      isChallenge: isChallenge,
+      hasGate: hasGate,
+      contentType: String(document.contentType || '')
+    });
+  } catch (_) {
+    return '';
+  }
+})();
+''';
+
   final Map<String, WebViewEnvironment> _webViewEnvs = {};
   final Map<String, Future<WebViewEnvironment?>> _envFutures = {};
+  final Map<String, Future<void>> _headlessLocks = {};
+
+  /// Maps a plugin error to the appropriate interactive browser mode.
+  static BrowserSessionMode sessionModeForError(Object? error) {
+    if (error is PluginException && error.code == PluginErrorCode.confirmRequired) {
+      return BrowserSessionMode.confirm;
+    }
+    return BrowserSessionMode.challenge;
+  }
+
+  /// Resolves the initial HTTPS URL to open for a challenge/confirmation error,
+  /// preferring a validated `error.extra['url']`, then `manifest.homepage`,
+  /// then `https://${domains.first}`.
+  static String? resolveChallengeUrl({
+    required Object? error,
+    required PluginManifest manifest,
+  }) {
+    final allowed = _normalizeDomains(manifest.domains);
+    String? tryValid(String? raw) {
+      final trimmed = raw?.trim() ?? '';
+      if (trimmed.isEmpty) return null;
+      final uri = Uri.tryParse(trimmed);
+      if (uri == null) return null;
+      try {
+        PluginUrlGuard.validateUrl(
+          uri,
+          allowedDomains: allowed.isNotEmpty ? allowed : null,
+        );
+        return uri.toString();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    if (error is PluginException && error.extra is Map) {
+      final fromExtra = tryValid((error.extra as Map)['url']?.toString());
+      if (fromExtra != null) return fromExtra;
+    }
+    final fromHomepage = tryValid(manifest.homepage);
+    if (fromHomepage != null) return fromHomepage;
+    if (allowed.isNotEmpty) {
+      return tryValid('https://${allowed.first}');
+    }
+    return null;
+  }
+
+  /// Decides whether the interactive browser should auto-sync and close.
+  ///
+  /// Key safety guarantees:
+  /// - In `confirm` mode, never auto-closes unless explicit `requiredCookies`
+  ///   are all present and neither a challenge nor confirmation gate is shown.
+  /// - In `challenge` mode, never auto-closes on a plain direct page load where
+  ///   no challenge was observed and `cf_clearance` did not change (prevents
+  ///   instant close on age gates, silent CF passes, or unrecognized pages).
+  @visibleForTesting
+  static bool shouldAutoCompleteChallenge({
+    required BrowserSessionMode mode,
+    required bool isStillChallenge,
+    required bool hasConfirmationGate,
+    required bool sawChallengePage,
+    required bool clearanceCookieChanged,
+    required bool hasRequiredCookies,
+    required bool allRequiredCookiesPresent,
+  }) {
+    if (mode == BrowserSessionMode.confirm) {
+      if (isStillChallenge || hasConfirmationGate) return false;
+      return hasRequiredCookies && allRequiredCookiesPresent;
+    }
+    if (mode == BrowserSessionMode.challenge) {
+      if (isStillChallenge || hasConfirmationGate) return false;
+      return sawChallengePage || clearanceCookieChanged;
+    }
+    return hasRequiredCookies && allRequiredCookiesPresent;
+  }
+
+  /// Parses the JSON/Map payload returned by `_inspectPageStateJs`.
+  /// Callers must treat `ok == false` as inconclusive and avoid auto-closing.
+  @visibleForTesting
+  static ({bool ok, bool isChallenge, bool hasGate, String contentType})
+      parsePageInspectionResult(dynamic raw) {
+    Map<dynamic, dynamic>? map;
+    if (raw is Map) {
+      map = raw;
+    } else if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        return (ok: false, isChallenge: false, hasGate: false, contentType: '');
+      }
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) map = decoded;
+      } catch (_) {
+        return (ok: false, isChallenge: false, hasGate: false, contentType: '');
+      }
+    }
+    if (map == null) {
+      return (ok: false, isChallenge: false, hasGate: false, contentType: '');
+    }
+    return (
+      ok: true,
+      isChallenge: map['isChallenge'] == true,
+      hasGate: map['hasGate'] == true,
+      contentType: map['contentType']?.toString().trim().toLowerCase() ?? '',
+    );
+  }
 
   static List<String> _normalizeDomains(List<String> domains) {
     return domains
@@ -403,6 +554,283 @@ class BrowserTransport {
     } catch (_) {}
   }
 
+  Future<Map<String, dynamic>?> fetchDocumentInHeadlessWebView({
+    required PluginHostBridge bridge,
+    required Uri url,
+    required List<String> allowedDomains,
+    required Duration timeout,
+    CancelToken? cancelToken,
+  }) async {
+    if (!(Platform.isAndroid || Platform.isWindows || Platform.isIOS || Platform.isMacOS)) {
+      return null;
+    }
+    if (cancelToken?.isCancelled == true) return null;
+
+    final allowed = _normalizeDomains(allowedDomains);
+    PluginUrlGuard.validateUrl(url, allowedDomains: allowed);
+
+    final lockKey = bridge.pluginKey;
+    final previous = _headlessLocks[lockKey];
+    final gate = Completer<void>();
+    _headlessLocks[lockKey] = gate.future;
+    if (previous != null) {
+      await previous.catchError((_) {});
+    }
+
+    HeadlessInAppWebView? headless;
+    Timer? hardTimer;
+    Timer? challengeGraceTimer;
+    Timer? challengeRecheckTimer;
+    try {
+      if (cancelToken?.isCancelled == true) return null;
+
+      final env = await ensureWebViewEnvironment(pluginKey: bridge.pluginKey);
+      final cm = _cookieManager(env);
+
+      // Seed missing bridge cookies into the WebView cookie store without
+      // overwriting existing WebView HttpOnly cookies (e.g. cf_clearance).
+      try {
+        final bridgeCookies = await bridge.cookiesForHost(url.host);
+        if (bridgeCookies.isNotEmpty) {
+          final targetUri = WebUri('https://${url.host}/');
+          final existingNames = <String>{};
+          try {
+            final existing = await cm.getCookies(url: targetUri);
+            for (final c in existing) {
+              if (c.name.isNotEmpty) existingNames.add(c.name);
+            }
+          } catch (_) {}
+          for (final entry in bridgeCookies.entries) {
+            if (entry.key.isEmpty || entry.value.isEmpty) continue;
+            if (existingNames.contains(entry.key)) continue;
+            try {
+              await cm.setCookie(
+                url: targetUri,
+                name: entry.key,
+                value: entry.value,
+                isSecure: true,
+              );
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+
+      if (cancelToken?.isCancelled == true) return null;
+
+      final effectiveTimeout = Duration(milliseconds: timeout.inMilliseconds.clamp(5000, 12000));
+      const challengeGrace = Duration(milliseconds: 4500);
+      final completer = Completer<Map<String, dynamic>?>();
+      int? mainFrameHttpStatus;
+      var inspectSeq = 0;
+
+      void finish(Map<String, dynamic>? result) {
+        hardTimer?.cancel();
+        challengeGraceTimer?.cancel();
+        challengeRecheckTimer?.cancel();
+        if (!completer.isCompleted) {
+          completer.complete(result);
+        }
+      }
+
+      Future<void> inspectAndMaybeComplete(InAppWebViewController ctrl) async {
+        final seq = ++inspectSeq;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (completer.isCompleted || seq != inspectSeq || cancelToken?.isCancelled == true) {
+          return;
+        }
+        try {
+          final currentWebUri = await ctrl.getUrl();
+          final finalUri = Uri.tryParse(currentWebUri?.toString() ?? '') ?? url;
+          try {
+            PluginUrlGuard.validateUrl(finalUri, allowedDomains: allowed);
+          } catch (_) {
+            finish(null);
+            return;
+          }
+
+          final rawInspection = await ctrl.evaluateJavascript(source: _inspectPageStateJs);
+          if (completer.isCompleted || seq != inspectSeq || cancelToken?.isCancelled == true) {
+            return;
+          }
+          final inspection = parsePageInspectionResult(rawInspection);
+          if (!inspection.ok) {
+            finish(null);
+            return;
+          }
+
+          final isChallengeStatus =
+              mainFrameHttpStatus == 403 || mainFrameHttpStatus == 503 || mainFrameHttpStatus == 429;
+          if (inspection.isChallenge) {
+            challengeGraceTimer ??= Timer(challengeGrace, () => finish(null));
+            challengeRecheckTimer?.cancel();
+            challengeRecheckTimer = Timer(const Duration(milliseconds: 1200), () {
+              if (!completer.isCompleted) {
+                unawaited(inspectAndMaybeComplete(ctrl));
+              }
+            });
+            return;
+          }
+
+          final isPlainOrJson = inspection.contentType.contains('json') ||
+              inspection.contentType.startsWith('text/plain');
+          String? body;
+          if (isPlainOrJson) {
+            final rawText = await ctrl.evaluateJavascript(
+              source: '(function(){ return document.body ? document.body.innerText : ""; })();',
+            );
+            body = rawText?.toString();
+          } else {
+            body = await ctrl.getHtml();
+            if (body == null || body.isEmpty) {
+              final rawHtml = await ctrl.evaluateJavascript(
+                source:
+                    '(function(){ return document.documentElement ? document.documentElement.outerHTML : ""; })();',
+              );
+              body = rawHtml?.toString();
+            }
+          }
+
+          if (completer.isCompleted || seq != inspectSeq || cancelToken?.isCancelled == true) {
+            return;
+          }
+
+          if (body == null || body.isEmpty) {
+            if (isChallengeStatus) {
+              challengeGraceTimer ??= Timer(challengeGrace, () => finish(null));
+              challengeRecheckTimer?.cancel();
+              challengeRecheckTimer = Timer(const Duration(milliseconds: 1200), () {
+                if (!completer.isCompleted) {
+                  unawaited(inspectAndMaybeComplete(ctrl));
+                }
+              });
+            } else {
+              finish(null);
+            }
+            return;
+          }
+
+          if (body.length > PluginHostBridge.maxTextResponseBytes) {
+            finish(null);
+            return;
+          }
+
+          String? ua;
+          try {
+            final rawUa = await ctrl.evaluateJavascript(source: 'navigator.userAgent');
+            if (rawUa is String && rawUa.trim().isNotEmpty) {
+              ua = rawUa.trim();
+            }
+          } catch (_) {}
+
+          final finalHost = finalUri.host.toLowerCase();
+          final matchingDomains = allowed
+              .where((d) => finalHost == d || finalHost.endsWith('.$d'))
+              .toList(growable: false);
+          await syncCookiesAndUaToBridge(
+            bridge: bridge,
+            domains: matchingDomains.isNotEmpty ? matchingDomains : allowed,
+            userAgent: ua,
+            currentHost: finalUri.host,
+          );
+
+          final status = mainFrameHttpStatus ?? 200;
+          finish({
+            'status': status,
+            'headers': <String, String>{
+              'content-type': inspection.contentType.isNotEmpty
+                  ? inspection.contentType
+                  : 'text/html; charset=utf-8',
+            },
+            'body': body,
+            'url': finalUri.toString(),
+          });
+        } catch (_) {
+          finish(null);
+        }
+      }
+
+      headless = HeadlessInAppWebView(
+        initialSize: const Size(1280, 720),
+        webViewEnvironment: env,
+        initialUrlRequest: URLRequest(url: WebUri(url.toString())),
+        initialSettings: InAppWebViewSettings(
+          javaScriptEnabled: true,
+          javaScriptCanOpenWindowsAutomatically: false,
+          supportMultipleWindows: false,
+          useShouldOverrideUrlLoading: true,
+          allowFileAccess: false,
+          allowContentAccess: false,
+          transparentBackground: false,
+        ),
+        shouldOverrideUrlLoading: (_, navAction) async {
+          final reqUrl = navAction.request.url;
+          final parsed = reqUrl != null ? Uri.tryParse(reqUrl.toString()) : null;
+          final ok = BrowserTransport.isNavigationAllowed(
+            uri: parsed,
+            isMainFrame: navAction.isForMainFrame,
+            allowedNavigationDomains: allowed,
+            mode: BrowserSessionMode.challenge,
+          );
+          return ok ? NavigationActionPolicy.ALLOW : NavigationActionPolicy.CANCEL;
+        },
+        onPermissionRequest: (_, permissionRequest) async => PermissionResponse(
+          resources: permissionRequest.resources,
+          action: PermissionResponseAction.DENY,
+        ),
+        onLoadStart: (_, __) {
+          mainFrameHttpStatus = null;
+          challengeRecheckTimer?.cancel();
+        },
+        onReceivedError: (_, request, __) {
+          if (request.isForMainFrame != false) {
+            finish(null);
+          }
+        },
+        onReceivedHttpError: (ctrl, request, errorResponse) {
+          if (request.isForMainFrame != false) {
+            mainFrameHttpStatus = errorResponse.statusCode;
+            unawaited(inspectAndMaybeComplete(ctrl));
+          }
+        },
+        onLoadStop: (ctrl, _) {
+          unawaited(inspectAndMaybeComplete(ctrl));
+        },
+      );
+
+      hardTimer = Timer(effectiveTimeout, () => finish(null));
+      if (cancelToken != null) {
+        unawaited(cancelToken.whenCancel.then((_) => finish(null)));
+      }
+
+      try {
+        await headless.run();
+      } on MissingPluginException {
+        finish(null);
+      } on UnsupportedError {
+        finish(null);
+      } catch (_) {
+        finish(null);
+      }
+
+      return await completer.future;
+    } finally {
+      hardTimer?.cancel();
+      challengeGraceTimer?.cancel();
+      challengeRecheckTimer?.cancel();
+      if (headless != null) {
+        try {
+          await headless.dispose();
+        } catch (_) {}
+      }
+      if (identical(_headlessLocks[lockKey], gate.future)) {
+        _headlessLocks.remove(lockKey);
+      }
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    }
+  }
+
   Future<bool> openInteractiveBrowser({
     required BuildContext context,
     required InstalledPluginRecord plugin,
@@ -424,15 +852,18 @@ class BrowserTransport {
     );
     PluginUrlGuard.validateUrl(uri, allowedDomains: navigationDomains);
 
+    final defaultTitle = switch (mode) {
+      BrowserSessionMode.login => '${plugin.manifest.name} · 网页登录',
+      BrowserSessionMode.confirm => '${plugin.manifest.name} · 访问确认',
+      BrowserSessionMode.challenge => '${plugin.manifest.name} · 安全验证',
+    };
+
     final result = await Navigator.of(context, rootNavigator: true).push<bool>(
       CupertinoPageRoute(
         fullscreenDialog: true,
         builder: (_) => _InteractiveBrowserPage(
           pluginKey: plugin.key,
-          title: title ??
-              (mode == BrowserSessionMode.login
-                  ? '${plugin.manifest.name} · 网页登录'
-                  : '${plugin.manifest.name} · 安全验证'),
+          title: title ?? defaultTitle,
           initialUrl: uri.toString(),
           cookieDomains: cookieDomains,
           navigationDomains: navigationDomains,
@@ -554,6 +985,8 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
   bool _envReady = false;
   bool _loading = true;
   bool _syncing = false;
+  bool _sawChallengePage = false;
+  String? _initialClearanceSignature;
   String _currentHost = '';
   double _progress = 0;
   final Set<String> _grantedMediaPermissions = <String>{};
@@ -565,13 +998,45 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
     _initEnv();
   }
 
+  Future<String?> _readClearanceCookieSignature({String? currentHost}) async {
+    try {
+      final cm = BrowserTransport.instance._cookieManager(_env);
+      final entries = <String>[];
+      for (final host in BrowserTransport.cookieQueryHosts(
+        widget.cookieDomains,
+        currentHost: currentHost,
+      )) {
+        try {
+          final cookies = await cm.getCookies(url: WebUri('https://$host/'));
+          for (final c in cookies) {
+            if (c.name.toLowerCase() == 'cf_clearance' &&
+                c.value != null &&
+                c.value.toString().isNotEmpty) {
+              entries.add('$host=${c.value}');
+            }
+          }
+        } catch (_) {}
+      }
+      if (entries.isEmpty) return null;
+      entries.sort();
+      return entries.join('&');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _initEnv() async {
     final env = await BrowserTransport.instance.ensureWebViewEnvironment(
       pluginKey: widget.pluginKey,
     );
+    if (!mounted) return;
+    _env = env;
+    if (widget.mode == BrowserSessionMode.challenge) {
+      _initialClearanceSignature =
+          await _readClearanceCookieSignature(currentHost: _currentHost);
+    }
     if (mounted) {
       setState(() {
-        _env = env;
         _envReady = true;
       });
     }
@@ -652,21 +1117,56 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
     if (!mounted || _syncing) return;
 
     try {
-      if (widget.mode == BrowserSessionMode.challenge) {
+      if (widget.mode == BrowserSessionMode.challenge ||
+          widget.mode == BrowserSessionMode.confirm) {
         final url = await ctrl.getUrl();
         final host = url?.host.toLowerCase() ?? '';
         if (!PluginUrlGuard.matchesDomain(host, widget.cookieDomains)) return;
-        final isStillChallenge = await ctrl.evaluateJavascript(
-          source: '''
-            (function(){
-              var t = (document.title || '').toLowerCase();
-              if (t.indexOf('just a moment') >= 0 || t.indexOf('attention required') >= 0) return true;
-              if (document.querySelector('#challenge-running, #cf-challenge-running, .cf-browser-verification')) return true;
-              return false;
-            })();
-          ''',
+        final rawInspection =
+            await ctrl.evaluateJavascript(source: BrowserTransport._inspectPageStateJs);
+        final inspection = BrowserTransport.parsePageInspectionResult(rawInspection);
+        if (!inspection.ok) return;
+        if (inspection.isChallenge) {
+          _sawChallengePage = true;
+          return;
+        }
+
+        var clearanceChanged = false;
+        if (widget.mode == BrowserSessionMode.challenge) {
+          final currentClearance =
+              await _readClearanceCookieSignature(currentHost: host);
+          clearanceChanged =
+              currentClearance != null && currentClearance != _initialClearanceSignature;
+        }
+
+        var allRequiredPresent = false;
+        if (widget.requiredCookies.isNotEmpty) {
+          final cm = BrowserTransport.instance._cookieManager(_env);
+          final found = <String>{};
+          for (final d in BrowserTransport.cookieQueryHosts(
+            widget.cookieDomains,
+            currentHost: host.isNotEmpty ? host : null,
+          )) {
+            final cookies = await cm.getCookies(url: WebUri('https://$d/'));
+            for (final c in cookies) {
+              if (c.name.isNotEmpty && c.value != null && c.value.toString().isNotEmpty) {
+                found.add(c.name);
+              }
+            }
+          }
+          allRequiredPresent = widget.requiredCookies.every(found.contains);
+        }
+
+        final shouldClose = BrowserTransport.shouldAutoCompleteChallenge(
+          mode: widget.mode,
+          isStillChallenge: inspection.isChallenge,
+          hasConfirmationGate: inspection.hasGate,
+          sawChallengePage: _sawChallengePage,
+          clearanceCookieChanged: clearanceChanged,
+          hasRequiredCookies: widget.requiredCookies.isNotEmpty,
+          allRequiredCookiesPresent: allRequiredPresent,
         );
-        if (isStillChallenge == false) {
+        if (shouldClose) {
           await _completeAndExtract();
         }
       } else if (widget.requiredCookies.isNotEmpty) {
@@ -788,6 +1288,24 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
                   ),
                 ),
               ),
+            if (widget.mode == BrowserSessionMode.challenge ||
+                widget.mode == BrowserSessionMode.confirm)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                color: LiquidTokens.accentSoft(context),
+                child: Text(
+                  widget.mode == BrowserSessionMode.confirm
+                      ? '请在页面中完成年龄或访问确认，然后点击右上角「完成」'
+                      : '请完成安全验证；若页面已正常显示，请点击右上角「完成」',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: LiquidTokens.accentStrong(context),
+                  ),
+                ),
+              ),
             Expanded(
               child: !_envReady
                   ? const Center(child: CupertinoActivityIndicator())
@@ -817,6 +1335,14 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
                               _currentHost = url.host;
                             }
                           });
+                        }
+                      },
+                      onReceivedHttpError: (_, request, errorResponse) {
+                        if (request.isForMainFrame != false &&
+                            (errorResponse.statusCode == 403 ||
+                                errorResponse.statusCode == 503 ||
+                                errorResponse.statusCode == 429)) {
+                          _sawChallengePage = true;
                         }
                       },
                       onLoadStop: (_, url) {
