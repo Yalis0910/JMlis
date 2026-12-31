@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui' show Rect, Size;
+import 'dart:ui' show Offset, Rect, Size;
 
 const Size kDefaultWindowSize = Size(1180, 780);
 const Size kMinWindowSize = Size(360, 560);
@@ -84,6 +84,29 @@ class DesktopWindowBounds {
           : true,
     );
   }
+}
+
+/// Returns true only when [position] and [size] look like real, normal
+/// desktop window geometry rather than Win32 iconic/minimized sentinel values
+/// (e.g. (-32000, -32000) / 160x28).
+bool isPersistableWindowGeometry({
+  required Offset position,
+  required Size size,
+  Size minSize = kMinWindowSize,
+}) {
+  if (!position.dx.isFinite ||
+      !position.dy.isFinite ||
+      !size.width.isFinite ||
+      !size.height.isFinite) {
+    return false;
+  }
+  if (position.dx <= -10000 || position.dy <= -10000) {
+    return false;
+  }
+  if (size.width < minSize.width || size.height < minSize.height) {
+    return false;
+  }
+  return true;
 }
 
 /// Clamps saved desktop window bounds against minimum size and visible displays.

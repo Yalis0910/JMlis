@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pub_semver/pub_semver.dart';
 
 import '../../core/platform/platform_capabilities.dart';
 import '../../plugins/models/plugin_models.dart';
@@ -14,6 +15,7 @@ import '../theme/liquid_glass_theme.dart';
 import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/qr_code_widget.dart';
+import 'plugin_ui_primitives.dart';
 import 'plugin_widgets.dart';
 
 class PluginManagerScreen extends ConsumerStatefulWidget {
@@ -26,8 +28,10 @@ class PluginManagerScreen extends ConsumerStatefulWidget {
 }
 
 class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
-  final _mirrorCtrl = TextEditingController();
-  bool _mirrorSynced = false;
+  String _installedTypeFilter = 'all';
+  String _installedCategoryFilter = '';
+  final TextEditingController _installedSearchCtrl = TextEditingController();
+  String _installedQuery = '';
 
   @override
   void initState() {
@@ -36,6 +40,12 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
       unawaited(ref.read(pluginControllerProvider.notifier).ensureInitialized());
       unawaited(ref.read(pluginLibraryProvider.notifier).ensureLoaded());
     });
+  }
+
+  @override
+  void dispose() {
+    _installedSearchCtrl.dispose();
+    super.dispose();
   }
 
   String _formatCounts(({int favorites, int progress, int bookmarks}) counts) {
@@ -143,12 +153,6 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    _mirrorCtrl.dispose();
-    super.dispose();
-  }
-
   void _notice(String msg) {
     if (!mounted) return;
     showCupertinoDialog<void>(
@@ -210,6 +214,17 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
       await _showRepoBrowser(sub);
     } catch (e) {
       _notice('添加仓库失败：$e');
+    }
+  }
+
+  Future<void> _refreshRepo(PluginRepoSubscription sub) async {
+    try {
+      final fresh =
+          await ref.read(pluginControllerProvider.notifier).addOrRefreshRepo(sub.normalizedUrl);
+      if (!mounted) return;
+      _notice('已刷新「${fresh.name}」，共 ${fresh.lastIndex?.plugins.length ?? 0} 个插件');
+    } catch (e) {
+      _notice('刷新仓库失败：$e');
     }
   }
 
@@ -415,71 +430,15 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
       context: context,
       maxWidth: 580,
       builder: (ctx) {
-        final isDialog = isAdaptiveDialogPresentation(ctx);
-        final inner = SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(18, isDialog ? 18 : 12, 18, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!isDialog) ...[
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: LiquidTokens.separator(ctx),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${plugin.manifest.name} · 诊断日志（已脱敏）',
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      minimumSize: const Size(32, 32),
-                      onPressed: () {
-                        ref.read(pluginControllerProvider.notifier).runtimePool.clearLogsFor(plugin.key);
-                        Navigator.of(ctx).pop();
-                      },
-                      child: const Text('清空'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: (MediaQuery.sizeOf(ctx).height * 0.45).clamp(160.0, 280.0),
-                  child: logs.isEmpty
-                      ? Center(child: Text('暂无日志', style: TextStyle(color: LiquidTokens.muted(ctx))))
-                      : ListView.builder(
-                          itemCount: logs.length,
-                          itemBuilder: (_, idx) {
-                            final entry = logs[logs.length - 1 - idx];
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Text(
-                                '[${entry.level.toUpperCase()}] ${entry.message}',
-                                style: TextStyle(fontSize: 12, color: LiquidTokens.ink(ctx)),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          ),
+        return _PluginLogsSheet(
+          plugin: plugin,
+          logs: logs,
+          onClear: () {
+            ref.read(pluginControllerProvider.notifier).runtimePool.clearLogsFor(plugin.key);
+            Navigator.of(ctx).pop();
+            if (mounted) setState(() {});
+          },
         );
-        return _wrapCompactSheetSurface(isDialog: isDialog, child: inner);
       },
     );
   }
@@ -492,145 +451,222 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
     final orphanKeys = libState.orphanedSourceKeys(
       state.plugins.map((p) => p.key).toSet(),
     );
-    if (state.initialized && !_mirrorSynced) {
-      _mirrorSynced = true;
-      _mirrorCtrl.text = state.mirrorPrefix;
-    }
+
+    final installedTypeFiltered = state.plugins
+        .where((p) => p.manifest.matchesFilter(_installedTypeFilter))
+        .toList(growable: false);
+    final installedCategories = <String>{
+      for (final p in installedTypeFiltered)
+        if (p.manifest.category.trim().isNotEmpty) p.manifest.category.trim(),
+    }.toList(growable: false);
+    final effectiveInstalledCategory =
+        installedCategories.contains(_installedCategoryFilter) ? _installedCategoryFilter : '';
+    final normalizedInstalledQuery = _installedQuery.trim().toLowerCase();
+    final filteredPlugins = installedTypeFiltered.where((p) {
+      if (effectiveInstalledCategory.isNotEmpty &&
+          p.manifest.category.trim() != effectiveInstalledCategory) {
+        return false;
+      }
+      if (normalizedInstalledQuery.isEmpty) return true;
+      final m = p.manifest;
+      return m.name.toLowerCase().contains(normalizedInstalledQuery) ||
+          m.key.toLowerCase().contains(normalizedInstalledQuery) ||
+          m.description.toLowerCase().contains(normalizedInstalledQuery) ||
+          m.category.toLowerCase().contains(normalizedInstalledQuery) ||
+          pluginCategoryLabel(m.category.trim()).toLowerCase().contains(normalizedInstalledQuery) ||
+          m.domains.any((d) => d.toLowerCase().contains(normalizedInstalledQuery));
+    }).toList(growable: false);
+    final hasInstalledFilter = _installedTypeFilter != 'all' ||
+        effectiveInstalledCategory.isNotEmpty ||
+        normalizedInstalledQuery.isNotEmpty;
 
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LiquidSolidCard(
+          borderRadius: 16,
           padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              const Text('GitHub Raw 加速镜像前缀', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: CupertinoTextField(
-                      controller: _mirrorCtrl,
-                      placeholder: '留空直连，例如 https://ghfast.top/',
-                      autocorrect: false,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  CupertinoButton.filled(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    minimumSize: Size.zero,
-                    onPressed: () async {
-                      try {
-                        await ctrl.setMirrorPrefix(_mirrorCtrl.text);
-                        _notice('已保存镜像前缀');
-                      } catch (e) {
-                        _notice('$e');
-                      }
-                    },
-                    child: const Text('保存', style: TextStyle(fontSize: 13)),
-                  ),
-                ],
+              CupertinoButton.filled(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                minimumSize: Size.zero,
+                borderRadius: BorderRadius.circular(10),
+                onPressed: state.busy ? null : _promptAddRepo,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(CupertinoIcons.plus_circle_fill, size: 15, color: CupertinoColors.white),
+                    SizedBox(width: 6),
+                    Text('订阅仓库', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  ],
+                ),
               ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  CupertinoButton.filled(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    minimumSize: Size.zero,
-                    onPressed: state.busy ? null : _promptAddRepo,
-                    child: const Text('订阅仓库', style: TextStyle(fontSize: 13)),
-                  ),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    minimumSize: Size.zero,
-                    color: LiquidTokens.elevated(context),
-                    onPressed: state.busy ? null : _checkUpdates,
-                    child: Text('检查更新', style: TextStyle(fontSize: 13, color: LiquidTokens.ink(context))),
-                  ),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    minimumSize: Size.zero,
-                    color: LiquidTokens.elevated(context),
-                    onPressed: _showExportDialog,
-                    child: Text('脱敏导出', style: TextStyle(fontSize: 13, color: LiquidTokens.ink(context))),
-                  ),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    minimumSize: Size.zero,
-                    color: LiquidTokens.elevated(context),
-                    onPressed: _promptImport,
-                    child: Text('导入配置', style: TextStyle(fontSize: 13, color: LiquidTokens.ink(context))),
-                  ),
-                  if (isDesktopPlatform)
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      minimumSize: Size.zero,
-                      color: LiquidTokens.accentSoft(context),
-                      onPressed: _mountLocalPlugin,
-                      child: Text(
-                        '挂载本地插件目录',
-                        style: TextStyle(fontSize: 13, color: LiquidTokens.accentStrong(context)),
-                      ),
-                    ),
-                ],
+              _SmallActionChip(
+                icon: CupertinoIcons.arrow_2_circlepath,
+                label: '检查更新',
+                onTap: state.busy ? () {} : _checkUpdates,
+                disabled: state.busy,
               ),
+              _SmallActionChip(
+                icon: CupertinoIcons.share,
+                label: '脱敏导出',
+                onTap: _showExportDialog,
+              ),
+              _SmallActionChip(
+                icon: CupertinoIcons.tray_arrow_down,
+                label: '导入配置',
+                onTap: _promptImport,
+              ),
+              if (isDesktopPlatform)
+                _SmallActionChip(
+                  icon: CupertinoIcons.folder_badge_plus,
+                  label: '挂载本地插件目录',
+                  tinted: true,
+                  onTap: _mountLocalPlugin,
+                ),
             ],
           ),
         ),
-        const SizedBox(height: 20),
-        Text(
-          '已订阅仓库 (${state.repos.length})',
-          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            Text(
+              '已订阅仓库 (${state.repos.length})',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: LiquidTokens.muted(context),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 8),
         if (state.repos.isEmpty)
-          LiquidSolidCard(
-            padding: const EdgeInsets.all(14),
-            child: Text('尚未订阅任何仓库', style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context))),
+          const LiquidSolidCard(
+            borderRadius: 14,
+            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+            child: PluginEmptyStateView(
+              icon: CupertinoIcons.square_stack_3d_up,
+              title: '尚未订阅任何仓库',
+              description: '点击上方「订阅仓库」添加插件集合索引',
+              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+            ),
           )
         else
           LiquidSolidCard(
+            borderRadius: 14,
             padding: EdgeInsets.zero,
             child: Column(
               children: [
                 for (var i = 0; i < state.repos.length; i++) ...[
-                  CupertinoListTile(
-                    title: Text(state.repos[i].name),
-                    subtitle: Text(
-                      '${state.repos[i].lastIndex?.plugins.length ?? 0} 个插件 · ${state.repos[i].normalizedUrl}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
                       children: [
-                        CupertinoButton(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(30, 30),
-                          onPressed: () => _showRepoBrowser(state.repos[i]),
-                          child: const Text('浏览', style: TextStyle(fontSize: 13)),
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: LiquidTokens.accentSoft(context),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            CupertinoIcons.collections,
+                            size: 17,
+                            color: LiquidTokens.accentStrong(context),
+                          ),
                         ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      state.repos[i].name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: LiquidTokens.ink(context),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  PluginBadgePill(
+                                    label: '${state.repos[i].lastIndex?.plugins.length ?? 0} 个',
+                                    compact: true,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                state.repos[i].normalizedUrl,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: LiquidTokens.muted(context),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        DesktopIconButton(
+                          key: ValueKey('repo_refresh_$i'),
+                          icon: CupertinoIcons.refresh,
+                          tooltip: '刷新仓库索引',
+                          size: 30,
+                          iconSize: 15,
+                          onTap: state.busy ? null : () => unawaited(_refreshRepo(state.repos[i])),
+                        ),
+                        const SizedBox(width: 4),
                         CupertinoButton(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(30, 30),
-                          onPressed: () => ctrl.removeRepo(state.repos[i].normalizedUrl),
-                          child: const Icon(CupertinoIcons.trash, size: 16, color: CupertinoColors.destructiveRed),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          minimumSize: Size.zero,
+                          color: LiquidTokens.accentSoft(context),
+                          borderRadius: BorderRadius.circular(999),
+                          onPressed: () => _showRepoBrowser(state.repos[i]),
+                          child: Text(
+                            '浏览',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.accentStrong(context),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        DesktopIconButton(
+                          icon: CupertinoIcons.trash,
+                          tooltip: '移除仓库',
+                          size: 30,
+                          iconSize: 15,
+                          color: CupertinoColors.destructiveRed,
+                          onTap: () => ctrl.removeRepo(state.repos[i].normalizedUrl),
                         ),
                       ],
                     ),
                   ),
                   if (i < state.repos.length - 1)
-                    Container(height: 0.7, color: LiquidTokens.separator(context)),
+                    Container(height: 0.6, color: LiquidTokens.separator(context)),
                 ],
               ],
             ),
           ),
         const SizedBox(height: 20),
         Text(
-          '已安装插件 (${state.plugins.length})',
+          state.plugins.isNotEmpty && hasInstalledFilter
+              ? '已安装插件 (${filteredPlugins.length} / ${state.plugins.length})'
+              : '已安装插件 (${state.plugins.length})',
           style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: LiquidTokens.muted(context)),
         ),
         const SizedBox(height: 8),
@@ -639,94 +675,263 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
             padding: const EdgeInsets.all(14),
             child: Text('尚未安装任何插件', style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context))),
           )
-        else
-          for (final p in state.plugins) ...[
+        else ...[
+          LiquidSegmentedPill<String>(
+            value: _installedTypeFilter,
+            items: const [
+              (value: 'all', label: '全部'),
+              (value: 'comic', label: '漫画'),
+              (value: 'novel', label: '小说'),
+              (value: 'video', label: '视频'),
+            ],
+            onChanged: (v) => setState(() {
+              _installedTypeFilter = v;
+              _installedCategoryFilter = '';
+            }),
+          ),
+          const SizedBox(height: 8),
+          CupertinoSearchTextField(
+            key: const ValueKey('plugin_manager_search_field'),
+            controller: _installedSearchCtrl,
+            placeholder: '搜索已安装插件名称、分类或域名',
+            onChanged: (value) => setState(() => _installedQuery = value),
+            onSuffixTap: () {
+              _installedSearchCtrl.clear();
+              setState(() => _installedQuery = '');
+            },
+          ),
+          if (installedCategories.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _PluginCategoryPillBar(
+              categories: installedCategories,
+              selectedCategory: effectiveInstalledCategory,
+              keyPrefix: 'plugin_manager_cat',
+              onSelected: (cat) => setState(() => _installedCategoryFilter = cat),
+            ),
+          ],
+          const SizedBox(height: 10),
+          if (filteredPlugins.isEmpty)
             LiquidSolidCard(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(14),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Row(
-                    children: [
-                      Icon(pluginMediaTypeIcon(p.manifest.type), size: 20, color: LiquidTokens.accentStrong(context)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${p.manifest.name} (${p.key} v${p.version})',
-                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                            ),
-                            Text(
-                              '域名：${p.manifest.domains.join(', ')}'
-                              ' · 缓存：${formatPluginBytes(state.cacheBytes[p.key] ?? 0)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
-                            ),
-                          ],
-                        ),
-                      ),
-                      CupertinoSwitch(
-                        value: p.enabled,
-                        onChanged: (v) => ctrl.setPluginEnabled(p.key, v),
-                      ),
-                    ],
+                  Text(
+                    '未找到匹配的已安装插件',
+                    style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
                   ),
-                  if (p.compatStatus != PluginCompatStatus.compatible) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      '版本不兼容（需要应用版本 >= ${p.manifest.minAppVersion}），已暂停运行但保留数据。',
-                      style: const TextStyle(fontSize: 11.5, color: CupertinoColors.destructiveRed),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      _SmallActionChip(
-                        label: '账号 / Cookie',
-                        onTap: () => showPluginAccountSheet(context, ref, p),
-                      ),
-                      if (p.manifest.settings.isNotEmpty)
-                        _SmallActionChip(
-                          label: '设置',
-                          onTap: () => showPluginSettingsSheet(context, ref, p),
-                        ),
-                      _SmallActionChip(
-                        label: '日志',
-                        onTap: () => _showLogs(p),
-                      ),
-                      _SmallActionChip(
-                        label: '清缓存',
-                        onTap: () => ctrl.clearPluginCache(p.key),
-                      ),
-                      if (p.localDevDir != null)
-                        _SmallActionChip(
-                          label: '热重载',
-                          onTap: () async {
-                            try {
-                              await ctrl.reloadLocalDevPlugin(p.key);
-                              _notice('已热重载 ${p.manifest.name}');
-                            } catch (e) {
-                              _notice('热重载失败：$e');
-                            }
-                          },
-                        ),
-                      _SmallActionChip(
-                        label: '卸载',
-                        destructive: true,
-                        onTap: () => unawaited(_confirmUninstallPlugin(p)),
-                      ),
-                    ],
+                  const SizedBox(height: 6),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    minimumSize: Size.zero,
+                    onPressed: () {
+                      _installedSearchCtrl.clear();
+                      setState(() {
+                        _installedTypeFilter = 'all';
+                        _installedCategoryFilter = '';
+                        _installedQuery = '';
+                      });
+                    },
+                    child: const Text('重置筛选', style: TextStyle(fontSize: 13)),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 10),
-          ],
+            )
+          else
+            for (final p in filteredPlugins) ...[
+              Builder(
+                builder: (cardCtx) {
+                  final tint = parsePluginColor(
+                    p.manifest.color,
+                    LiquidTokens.accentStrong(cardCtx),
+                  );
+                  return LiquidSolidCard(
+                    borderRadius: 14,
+                    padding: const EdgeInsets.all(13),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: tint.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(11),
+                                border: Border.all(
+                                  color: tint.withValues(alpha: 0.25),
+                                  width: 0.8,
+                                ),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                pluginMediaTypeIcon(p.manifest.type),
+                                size: 20,
+                                color: tint,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          p.manifest.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: LiquidTokens.ink(cardCtx),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      PluginBadgePill(
+                                        label: p.key,
+                                        compact: true,
+                                        monospace: true,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'v${p.version}',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontFamily: 'Consolas',
+                                          fontFamilyFallback: const ['Menlo', 'monospace'],
+                                          color: LiquidTokens.muted(cardCtx),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      if (p.manifest.domains.isNotEmpty) ...[
+                                        Flexible(
+                                          child: Text(
+                                            '域名：${p.manifest.domains.join(', ')}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: LiquidTokens.muted(cardCtx),
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          ' · ',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: LiquidTokens.muted(cardCtx),
+                                          ),
+                                        ),
+                                      ],
+                                      Text(
+                                        '缓存：${formatPluginBytes(state.cacheBytes[p.key] ?? 0)}',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: LiquidTokens.muted(cardCtx),
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            CupertinoSwitch(
+                              value: p.enabled,
+                              onChanged: (v) => ctrl.setPluginEnabled(p.key, v),
+                            ),
+                          ],
+                        ),
+                        if (p.compatStatus != PluginCompatStatus.compatible) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: CupertinoColors.destructiveRed.withValues(alpha: 0.09),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '版本不兼容（需要应用版本 >= ${p.manifest.minAppVersion}），已暂停运行但保留数据。',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: CupertinoColors.destructiveRed,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Container(height: 0.5, color: LiquidTokens.separator(cardCtx)),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 7,
+                          runSpacing: 6,
+                          children: [
+                            _SmallActionChip(
+                              icon: CupertinoIcons.person_crop_circle,
+                              label: '账号 / Cookie',
+                              onTap: () => showPluginAccountSheet(cardCtx, ref, p),
+                            ),
+                            if (p.manifest.settings.isNotEmpty)
+                              _SmallActionChip(
+                                icon: CupertinoIcons.slider_horizontal_3,
+                                label: '设置',
+                                onTap: () => showPluginSettingsSheet(cardCtx, ref, p),
+                              ),
+                            if (p.localDevDir != null || ctrl.runtimePool.logsFor(p.key).isNotEmpty)
+                              _SmallActionChip(
+                                icon: CupertinoIcons.doc_text_search,
+                                label: '日志',
+                                onTap: () => _showLogs(p),
+                              ),
+                            _SmallActionChip(
+                              icon: CupertinoIcons.sparkles,
+                              label: '清缓存',
+                              onTap: () => ctrl.clearPluginCache(p.key),
+                            ),
+                            if (p.localDevDir != null)
+                              _SmallActionChip(
+                                icon: CupertinoIcons.bolt_horizontal_circle,
+                                label: '热重载',
+                                tinted: true,
+                                onTap: () async {
+                                  try {
+                                    await ctrl.reloadLocalDevPlugin(p.key);
+                                    _notice('已热重载 ${p.manifest.name}');
+                                  } catch (e) {
+                                    _notice('热重载失败：$e');
+                                  }
+                                },
+                              ),
+                            _SmallActionChip(
+                              icon: CupertinoIcons.trash,
+                              label: '卸载',
+                              destructive: true,
+                              onTap: () => unawaited(_confirmUninstallPlugin(p)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 10),
+            ],
+        ],
         if (orphanKeys.isNotEmpty) ...[
           const SizedBox(height: 20),
           Text(
@@ -777,6 +982,31 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
 
     if (widget.embedded) return body;
 
+    final desktop = isDesktopLayout(context);
+    if (desktop) {
+      return CupertinoPageScaffold(
+        backgroundColor: LiquidTokens.canvas(context),
+        child: CustomScrollView(
+          slivers: [
+            DesktopPageHeader(
+              title: '插件与仓库管理',
+              subtitle: '订阅仓库、检查升级、账号凭据与本地调试',
+              showBack: true,
+              maxWidth: 880,
+              onBack: () => Navigator.of(context).maybePop(),
+            ),
+            DesktopSliverContentFrame(
+              maxWidth: 880,
+              sliver: SliverPadding(
+                padding: const EdgeInsets.only(top: 18, bottom: 48),
+                sliver: SliverToBoxAdapter(child: body),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
       navigationBar: CupertinoNavigationBar(
@@ -785,14 +1015,171 @@ class _PluginManagerScreenState extends ConsumerState<PluginManagerScreen> {
       ),
       child: SafeArea(
         child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, isDesktopLayout(context) ? 48 : 112),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 820),
-              child: body,
-            ),
-          ),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
+          child: body,
         ),
+      ),
+    );
+  }
+}
+
+String _formatPluginLogEntry(PluginLogEntry entry) {
+  final t = entry.timestamp.toLocal();
+  final hh = t.hour.toString().padLeft(2, '0');
+  final mm = t.minute.toString().padLeft(2, '0');
+  final ss = t.second.toString().padLeft(2, '0');
+  return '[$hh:$mm:$ss] [${entry.level.toUpperCase()}] ${entry.message}';
+}
+
+class _PluginLogsSheet extends StatefulWidget {
+  final InstalledPluginRecord plugin;
+  final List<PluginLogEntry> logs;
+  final VoidCallback onClear;
+
+  const _PluginLogsSheet({
+    required this.plugin,
+    required this.logs,
+    required this.onClear,
+  });
+
+  @override
+  State<_PluginLogsSheet> createState() => _PluginLogsSheetState();
+}
+
+class _PluginLogsSheetState extends State<_PluginLogsSheet> {
+  bool _copied = false;
+  bool _onlyIssues = false;
+  Timer? _copyFeedbackTimer;
+
+  @override
+  void dispose() {
+    _copyFeedbackTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyText(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copyFeedbackTimer?.cancel();
+    _copyFeedbackTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  Color _levelColor(BuildContext context, String level) {
+    final l = level.toLowerCase();
+    final isDark = LiquidTokens.isDark(context);
+    if (l == 'error') return isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight;
+    if (l == 'warn' || l == 'warning') {
+      return isDark ? const Color(0xFFE6B655) : const Color(0xFFB57A16);
+    }
+    return isDark ? LiquidTokens.darkIce : LiquidTokens.lightScene;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filteredLogs = _onlyIssues
+        ? widget.logs
+            .where((e) {
+              final l = e.level.toLowerCase();
+              return l == 'error' || l == 'warn' || l == 'warning';
+            })
+            .toList(growable: false)
+        : widget.logs;
+
+    return PluginSheetScaffold(
+      title: '诊断日志',
+      subtitle: '${widget.plugin.manifest.name} · 已脱敏',
+      fixedHeight: (MediaQuery.sizeOf(context).height * 0.62).clamp(280.0, 460.0),
+      expandBody: true,
+      headerTrailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(30, 30),
+            onPressed: filteredLogs.isEmpty
+                ? null
+                : () => unawaited(
+                      _copyText(filteredLogs.map(_formatPluginLogEntry).join('\n')),
+                    ),
+            child: Text(_copied ? '已复制' : '复制', style: const TextStyle(fontSize: 13)),
+          ),
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(30, 30),
+            onPressed: widget.logs.isEmpty ? null : widget.onClear,
+            child: const Text('清空', style: TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+      bodyPadding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _SmallActionChip(
+                label: '全部 (${widget.logs.length})',
+                tinted: !_onlyIssues,
+                onTap: () => setState(() => _onlyIssues = false),
+              ),
+              const SizedBox(width: 8),
+              _SmallActionChip(
+                label: '仅警告与错误',
+                tinted: _onlyIssues,
+                onTap: () => setState(() => _onlyIssues = true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: filteredLogs.isEmpty
+                ? Center(
+                    child: Text(
+                      '暂无日志',
+                      style: TextStyle(color: LiquidTokens.muted(context)),
+                    ),
+                  )
+                : LiquidSolidCard(
+                    borderRadius: 12,
+                    color: LiquidTokens.elevated(context).withValues(alpha: 0.6),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: ListView.separated(
+                      itemCount: filteredLogs.length,
+                      separatorBuilder: (_, __) => Container(
+                        height: 0.5,
+                        color: LiquidTokens.separator(context),
+                      ),
+                      itemBuilder: (ctx, idx) {
+                        final entry = filteredLogs[filteredLogs.length - 1 - idx];
+                        final line = _formatPluginLogEntry(entry);
+                        final levelColor = _levelColor(ctx, entry.level);
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => unawaited(_copyText(line)),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Text(
+                              line,
+                              style: TextStyle(
+                                fontFamily: 'Consolas',
+                                fontFamilyFallback: const ['Menlo', 'monospace'],
+                                fontSize: 11.5,
+                                height: 1.4,
+                                color: entry.level.toLowerCase() == 'info'
+                                    ? LiquidTokens.ink(ctx)
+                                    : levelColor,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -815,30 +1202,58 @@ Widget _wrapCompactSheetSurface({
 
 class _SmallActionChip extends StatelessWidget {
   final String label;
+  final IconData? icon;
   final VoidCallback onTap;
   final bool destructive;
+  final bool tinted;
+  final bool disabled;
 
   const _SmallActionChip({
     required this.label,
+    this.icon,
     required this.onTap,
     this.destructive = false,
+    this.tinted = false,
+    this.disabled = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      minimumSize: Size.zero,
-      borderRadius: BorderRadius.circular(999),
-      color: destructive
-          ? CupertinoColors.destructiveRed.withValues(alpha: 0.14)
-          : LiquidTokens.elevated(context),
-      onPressed: onTap,
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 12,
-          color: destructive ? CupertinoColors.destructiveRed : LiquidTokens.ink(context),
+    final isDark = LiquidTokens.isDark(context);
+    final danger = isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight;
+    final fg = destructive
+        ? danger
+        : (tinted ? LiquidTokens.accentStrong(context) : LiquidTokens.ink(context));
+    final bg = destructive
+        ? danger.withValues(alpha: isDark ? 0.16 : 0.11)
+        : (tinted ? LiquidTokens.accentSoft(context) : LiquidTokens.elevated(context));
+    return Opacity(
+      opacity: disabled ? 0.5 : 1.0,
+      child: MouseRegion(
+        cursor: disabled ? SystemMouseCursors.basic : SystemMouseCursors.click,
+        child: CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          minimumSize: Size.zero,
+          borderRadius: BorderRadius.circular(999),
+          color: bg,
+          onPressed: disabled ? null : onTap,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 12.5, color: fg),
+                const SizedBox(width: 4.5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -858,171 +1273,436 @@ class _RepoInstallSheet extends ConsumerStatefulWidget {
   ConsumerState<_RepoInstallSheet> createState() => _RepoInstallSheetState();
 }
 
-class _RepoInstallSheetState extends ConsumerState<_RepoInstallSheet> {
-  String _typeFilter = 'all';
-  String _query = '';
-  final Set<String> _selected = {};
-  bool _installing = false;
-  String? _status;
+bool _hasNewerRepoVersion(String repoVersion, String installedVersion) {
+  try {
+    return Version.parse(repoVersion) > Version.parse(installedVersion);
+  } catch (_) {
+    return false;
+  }
+}
+
+class _PluginCategoryPillBar extends StatelessWidget {
+  final List<String> categories;
+  final String selectedCategory;
+  final ValueChanged<String> onSelected;
+  final Color? inactiveColor;
+  final String keyPrefix;
+
+  const _PluginCategoryPillBar({
+    required this.categories,
+    required this.selectedCategory,
+    required this.onSelected,
+    this.inactiveColor,
+    required this.keyPrefix,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final installed = {for (final p in ref.watch(pluginControllerProvider).plugins) p.key: p};
-    final visible = widget.index.plugins.where((e) {
-      if (!e.matchesFilter(_typeFilter)) return false;
-      if (_query.isNotEmpty) {
-        final q = _query.toLowerCase();
-        return e.name.toLowerCase().contains(q) ||
-            e.key.toLowerCase().contains(q) ||
-            e.description.toLowerCase().contains(q);
+    final fillInactive = inactiveColor ?? LiquidTokens.solid(context);
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: CupertinoButton(
+                key: ValueKey('${keyPrefix}_all'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                color: selectedCategory.isEmpty
+                    ? LiquidTokens.accentSoft(context)
+                    : fillInactive,
+                borderRadius: BorderRadius.circular(999),
+                onPressed: () => onSelected(''),
+                child: Text(
+                  '全部分类',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: selectedCategory.isEmpty ? FontWeight.w600 : FontWeight.w500,
+                    color: selectedCategory.isEmpty
+                        ? LiquidTokens.accentStrong(context)
+                        : LiquidTokens.muted(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          for (final cat in categories)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: CupertinoButton(
+                  key: ValueKey('${keyPrefix}_$cat'),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: Size.zero,
+                  color: selectedCategory == cat
+                      ? LiquidTokens.accentSoft(context)
+                      : fillInactive,
+                  borderRadius: BorderRadius.circular(999),
+                  onPressed: () => onSelected(selectedCategory == cat ? '' : cat),
+                  child: Text(
+                    pluginCategoryLabel(cat),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: selectedCategory == cat ? FontWeight.w600 : FontWeight.w500,
+                      color: selectedCategory == cat
+                          ? LiquidTokens.accentStrong(context)
+                          : LiquidTokens.muted(context),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RepoInstallSheetState extends ConsumerState<_RepoInstallSheet> {
+  String _typeFilter = 'all';
+  String _categoryFilter = '';
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+  final Set<String> _selected = {};
+  bool _installing = false;
+  bool _refreshing = false;
+  String? _status;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshIndex() async {
+    if (_refreshing || _installing) return;
+    setState(() {
+      _refreshing = true;
+      _status = '正在刷新仓库索引…';
+    });
+    try {
+      final fresh =
+          await ref.read(pluginControllerProvider.notifier).addOrRefreshRepo(widget.repoUrl);
+      if (!mounted) return;
+      setState(() {
+        _refreshing = false;
+        _status = '索引已更新（${fresh.lastIndex?.plugins.length ?? 0} 个插件）';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _refreshing = false;
+        _status = '刷新索引失败：$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controllerState = ref.watch(pluginControllerProvider);
+    final activeIndex = controllerState.repos
+            .where((r) => r.normalizedUrl == widget.repoUrl)
+            .firstOrNull
+            ?.lastIndex ??
+        widget.index;
+    final installed = {for (final p in controllerState.plugins) p.key: p};
+    final typeFiltered = activeIndex.plugins
+        .where((e) => e.matchesFilter(_typeFilter))
+        .toList(growable: false);
+    final categories = <String>{
+      for (final e in typeFiltered)
+        if (e.category.trim().isNotEmpty) e.category.trim(),
+    }.toList(growable: false);
+    final effectiveCategory =
+        categories.contains(_categoryFilter) ? _categoryFilter : '';
+    final normalizedQuery = _query.trim().toLowerCase();
+    final visible = typeFiltered.where((e) {
+      if (effectiveCategory.isNotEmpty && e.category.trim() != effectiveCategory) {
+        return false;
       }
-      return true;
+      if (normalizedQuery.isEmpty) return true;
+      return e.name.toLowerCase().contains(normalizedQuery) ||
+          e.key.toLowerCase().contains(normalizedQuery) ||
+          e.description.toLowerCase().contains(normalizedQuery) ||
+          e.category.toLowerCase().contains(normalizedQuery) ||
+          pluginCategoryLabel(e.category.trim()).toLowerCase().contains(normalizedQuery) ||
+          e.domains.any((d) => d.toLowerCase().contains(normalizedQuery));
     }).toList(growable: false);
+
+    final selectedEntries = activeIndex.plugins.where((x) {
+      if (!_selected.contains(x.key)) return false;
+      final inst = installed[x.key];
+      return inst == null || _hasNewerRepoVersion(x.version, inst.version);
+    }).toList(growable: false);
+
+    final upgradableKeys = activeIndex.plugins
+        .where((x) {
+          final inst = installed[x.key];
+          return inst != null && _hasNewerRepoVersion(x.version, inst.version);
+        })
+        .map((x) => x.key)
+        .toList(growable: false);
 
     final media = MediaQuery.of(context);
     final isDialog = isAdaptiveDialogPresentation(context);
     final maxViewport = math.max(0.0, media.size.height - media.viewInsets.bottom);
-    final sheetUpper = math.min(maxViewport, media.size.height * 0.80);
+    final sheetUpper = math.min(maxViewport, media.size.height * 0.84);
     final dialogUpper = math.min(680.0, media.size.height * 0.85);
     final sheetHeight = (isDialog
-            ? (media.size.height * 0.70).clamp(math.min(320.0, dialogUpper), dialogUpper)
-            : (maxViewport * 0.78).clamp(math.min(280.0, sheetUpper), sheetUpper))
+            ? (media.size.height * 0.72).clamp(math.min(340.0, dialogUpper), dialogUpper)
+            : (maxViewport * 0.80).clamp(math.min(300.0, sheetUpper), sheetUpper))
         .toDouble();
 
-    final inner = SizedBox(
-      height: sheetHeight,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(18, isDialog ? 18 : 12, 18, isDialog ? 18 : 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return PluginSheetScaffold(
+      title: activeIndex.name.isNotEmpty ? activeIndex.name : '选择安装插件',
+      subtitle: '共 ${activeIndex.plugins.length} 个插件'
+          '${upgradableKeys.isNotEmpty ? ' · ${upgradableKeys.length} 个可升级' : ''}',
+      fixedHeight: sheetHeight,
+      expandBody: true,
+      closeLabel: '关闭',
+      headerTrailing: CupertinoButton(
+        key: const ValueKey('repo_sheet_refresh_btn'),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(30, 30),
+        onPressed: (_refreshing || _installing) ? null : _refreshIndex,
+        child: Text(_refreshing ? '刷新中…' : '刷新', style: const TextStyle(fontSize: 13)),
+      ),
+      bodyPadding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      footer: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_status != null) ...[
+            Text(
+              _status!,
+              style: TextStyle(fontSize: 12.5, color: LiquidTokens.accentStrong(context)),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Row(
             children: [
-              if (!isDialog) ...[
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.separator(context),
-                      borderRadius: BorderRadius.circular(999),
+              if (upgradableKeys.isNotEmpty) ...[
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  minimumSize: Size.zero,
+                  color: LiquidTokens.accentSoft(context),
+                  borderRadius: BorderRadius.circular(10),
+                  onPressed: (_installing || _refreshing)
+                      ? null
+                      : () {
+                          final allUpSelected =
+                              upgradableKeys.every((k) => _selected.contains(k));
+                          setState(() {
+                            if (allUpSelected) {
+                              _selected.removeAll(upgradableKeys);
+                            } else {
+                              _selected.addAll(upgradableKeys);
+                            }
+                          });
+                        },
+                  child: Text(
+                    upgradableKeys.every((k) => _selected.contains(k))
+                        ? '取消升级'
+                        : '全选可升级 (${upgradableKeys.length})',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: LiquidTokens.accentStrong(context),
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(width: 8),
               ],
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.index.name.isNotEmpty ? widget.index.name : '选择安装插件',
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(32, 32),
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('关闭'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              CupertinoSearchTextField(
-                placeholder: '筛选插件名或说明',
-                onChanged: (v) => setState(() => _query = v.trim()),
-              ),
-              const SizedBox(height: 8),
-              LiquidSegmentedPill<String>(
-                value: _typeFilter,
-                items: const [
-                  (value: 'all', label: '全部'),
-                  (value: 'comic', label: '漫画'),
-                  (value: 'novel', label: '小说'),
-                  (value: 'video', label: '视频'),
-                ],
-                onChanged: (v) => setState(() => _typeFilter = v),
-              ),
-              const SizedBox(height: 10),
               Expanded(
-                child: ListView.separated(
-                  itemCount: visible.length,
-                  separatorBuilder: (_, __) => Container(height: 0.7, color: LiquidTokens.separator(context)),
-                  itemBuilder: (_, idx) {
-                    final e = visible[idx];
-                    final inst = installed[e.key];
-                    final checked = _selected.contains(e.key);
-                    return CupertinoListTile(
-                      onTap: () {
-                        setState(() {
-                          if (checked) {
-                            _selected.remove(e.key);
-                          } else {
-                            _selected.add(e.key);
+                child: CupertinoButton.filled(
+                  borderRadius: BorderRadius.circular(10),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  onPressed: (_installing || _refreshing || selectedEntries.isEmpty)
+                      ? null
+                      : () async {
+                          setState(() {
+                            _installing = true;
+                            _status = '正在验签并安装…';
+                          });
+                          final ctrl = ref.read(pluginControllerProvider.notifier);
+                          var okCount = 0;
+                          String? lastErr;
+                          for (final e in selectedEntries) {
+                            try {
+                              await ctrl.installPlugin(repoUrl: widget.repoUrl, entry: e);
+                              _selected.remove(e.key);
+                              okCount++;
+                            } catch (err) {
+                              lastErr = '$err';
+                            }
                           }
-                        });
-                      },
-                      leading: Icon(
-                        checked ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.circle,
-                        color: checked ? LiquidTokens.scene(context) : LiquidTokens.muted(context),
-                      ),
-                      title: Text('${e.name} (${pluginRepoEntryTypeSummary(e)} · v${e.version})'),
-                      subtitle: Text(
-                        '访问域名：${e.domains.join(', ')}'
-                        '${e.accountType != null ? ' · 需登录(${e.accountType!.name})' : ''}'
-                        '${inst != null ? ' · 已安装 v${inst.version}' : ''}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  },
+                          if (!mounted) return;
+                          setState(() {
+                            _installing = false;
+                            _status = lastErr == null
+                                ? '已成功安装 $okCount 个插件'
+                                : '成功 $okCount 个，失败提示：$lastErr';
+                          });
+                        },
+                  child: Text(
+                    _installing ? '安装中…' : '安装所选 (${selectedEntries.length})',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ),
-              if (_status != null) ...[
-                const SizedBox(height: 6),
-                Text(_status!, style: TextStyle(fontSize: 12.5, color: LiquidTokens.accentStrong(context))),
-              ],
-              const SizedBox(height: 10),
-              CupertinoButton.filled(
-                onPressed: (_installing || _selected.isEmpty)
-                    ? null
-                    : () async {
-                        setState(() {
-                          _installing = true;
-                          _status = '正在验签并安装…';
-                        });
-                        final ctrl = ref.read(pluginControllerProvider.notifier);
-                        var okCount = 0;
-                        String? lastErr;
-                        for (final e in widget.index.plugins.where((x) => _selected.contains(x.key))) {
-                          try {
-                            await ctrl.installPlugin(repoUrl: widget.repoUrl, entry: e);
-                            okCount++;
-                          } catch (err) {
-                            lastErr = '$err';
-                          }
-                        }
-                        if (!mounted) return;
-                        setState(() {
-                          _installing = false;
-                          _status = lastErr == null
-                              ? '已成功安装 $okCount 个插件'
-                              : '成功 $okCount 个，失败提示：$lastErr';
-                        });
-                      },
-                child: Text(_installing ? '安装中…' : '安装所选 (${_selected.length})'),
               ),
             ],
           ),
-        ),
+        ],
       ),
-    );
-    if (isDialog) return inner;
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
-      child: _wrapCompactSheetSurface(isDialog: false, child: inner),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CupertinoSearchTextField(
+            key: const ValueKey('repo_install_search_field'),
+            controller: _searchCtrl,
+            placeholder: '筛选插件名或说明',
+            onChanged: (v) => setState(() => _query = v.trim()),
+            onSuffixTap: () {
+              _searchCtrl.clear();
+              setState(() => _query = '');
+            },
+          ),
+          const SizedBox(height: 8),
+          LiquidSegmentedPill<String>(
+            value: _typeFilter,
+            items: const [
+              (value: 'all', label: '全部'),
+              (value: 'comic', label: '漫画'),
+              (value: 'novel', label: '小说'),
+              (value: 'video', label: '视频'),
+            ],
+            onChanged: (v) => setState(() {
+              _typeFilter = v;
+              _categoryFilter = '';
+            }),
+          ),
+          if (categories.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _PluginCategoryPillBar(
+              categories: categories,
+              selectedCategory: effectiveCategory,
+              inactiveColor: LiquidTokens.elevated(context),
+              keyPrefix: 'repo_install_cat',
+              onSelected: (cat) => setState(() => _categoryFilter = cat),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Expanded(
+            child: ListView.separated(
+              itemCount: visible.length,
+              separatorBuilder: (_, __) => Container(
+                height: 0.6,
+                color: LiquidTokens.separator(context),
+              ),
+              itemBuilder: (ctx, idx) {
+                final e = visible[idx];
+                final inst = installed[e.key];
+                final isInstalled = inst != null;
+                final hasUpdate = isInstalled && _hasNewerRepoVersion(e.version, inst.version);
+                final isLockedInstalled = isInstalled && !hasUpdate;
+                final checked = !isLockedInstalled && _selected.contains(e.key);
+                final catLabel = pluginCategoryLabel(e.category.trim());
+                final showCategory =
+                    catLabel.isNotEmpty && catLabel != pluginMediaTypeLabel(e.type);
+
+                return MouseRegion(
+                  cursor: isLockedInstalled
+                      ? SystemMouseCursors.basic
+                      : SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: isLockedInstalled
+                        ? null
+                        : () {
+                            setState(() {
+                              if (checked) {
+                                _selected.remove(e.key);
+                              } else {
+                                _selected.add(e.key);
+                              }
+                            });
+                          },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isLockedInstalled
+                                ? CupertinoIcons.check_mark_circled_solid
+                                : checked
+                                    ? CupertinoIcons.check_mark_circled_solid
+                                    : hasUpdate
+                                        ? CupertinoIcons.arrow_up_circle
+                                        : CupertinoIcons.circle,
+                            size: 21,
+                            color: isLockedInstalled
+                                ? LiquidTokens.muted(ctx).withValues(alpha: 0.50)
+                                : checked
+                                    ? LiquidTokens.scene(ctx)
+                                    : hasUpdate
+                                        ? LiquidTokens.accentStrong(ctx)
+                                        : LiquidTokens.muted(ctx),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${e.name} (${pluginRepoEntryTypeSummary(e)}${showCategory ? ' · $catLabel' : ''} · v${e.version})',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: LiquidTokens.ink(ctx),
+                                  ),
+                                ),
+                                const SizedBox(height: 2.5),
+                                Text(
+                                  '访问域名：${e.domains.join(', ')}'
+                                  '${e.accountType != null ? ' · 需登录(${e.accountType!.name})' : ''}'
+                                  '${hasUpdate ? ' · 可升级 v${inst.version} → v${e.version}' : isInstalled ? ' · 已安装 v${inst.version}' : ''}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: LiquidTokens.muted(ctx),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (isLockedInstalled) ...[
+                            const SizedBox(width: 8),
+                            const PluginBadgePill(label: '已安装', compact: true),
+                          ] else if (hasUpdate) ...[
+                            const SizedBox(width: 8),
+                            PluginBadgePill(
+                              label: '可升级',
+                              compact: true,
+                              tint: LiquidTokens.accentStrong(ctx),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

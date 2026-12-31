@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -18,7 +19,6 @@ import '../storage/plugin_library_store.dart';
 class PluginState {
   final bool initialized;
   final bool busy;
-  final String mirrorPrefix;
   final List<PluginRepoSubscription> repos;
   final List<InstalledPluginRecord> plugins;
   final Map<String, PluginAccountStatus> accountStatuses;
@@ -28,7 +28,6 @@ class PluginState {
   const PluginState({
     this.initialized = false,
     this.busy = false,
-    this.mirrorPrefix = '',
     this.repos = const [],
     this.plugins = const [],
     this.accountStatuses = const {},
@@ -42,7 +41,6 @@ class PluginState {
   PluginState copyWith({
     bool? initialized,
     bool? busy,
-    String? mirrorPrefix,
     List<PluginRepoSubscription>? repos,
     List<InstalledPluginRecord>? plugins,
     Map<String, PluginAccountStatus>? accountStatuses,
@@ -53,7 +51,6 @@ class PluginState {
     return PluginState(
       initialized: initialized ?? this.initialized,
       busy: busy ?? this.busy,
-      mirrorPrefix: mirrorPrefix ?? this.mirrorPrefix,
       repos: repos ?? this.repos,
       plugins: plugins ?? this.plugins,
       accountStatuses: accountStatuses ?? this.accountStatuses,
@@ -65,10 +62,18 @@ class PluginState {
 
 class PluginController extends StateNotifier<PluginState> {
   static const int _accountCacheTtlMs = 10 * 60 * 1000;
+  static const int _videoPrefetchTtlMs = 25 * 1000;
+  static const int _maxVideoPrefetchEntries = 6;
 
   final PluginRuntimePool runtimePool;
   final PluginRepositoryManager repoManager;
   final PluginImageService imageService;
+
+  final LinkedHashMap<String, ({List<PluginVideoSource> sources, int cachedAtMs})>
+      _videoPrefetchCache = LinkedHashMap();
+  final Map<String, Future<List<PluginVideoSource>>> _videoPrefetchInFlight = {};
+  int _videoPrefetchGlobalGen = 0;
+  final Map<String, int> _videoPrefetchGen = {};
 
   PluginController._({
     required this.runtimePool,
@@ -135,7 +140,6 @@ class PluginController extends StateNotifier<PluginState> {
     state = state.copyWith(
       initialized: initialized,
       busy: busy,
-      mirrorPrefix: repoManager.mirrorPrefix,
       repos: repoManager.repos,
       plugins: repoManager.installedPlugins,
       lastError: lastError,
@@ -154,12 +158,6 @@ class PluginController extends StateNotifier<PluginState> {
       throw PluginException(PluginErrorCode.notFound, '未安装插件: $pluginKey');
     }
     return runtimePool.bridgeFor(plugin);
-  }
-
-  Future<void> setMirrorPrefix(String prefix) async {
-    await ensureInitialized();
-    await repoManager.setMirrorPrefix(prefix);
-    _syncState(clearError: true);
   }
 
   Future<PluginRepoSubscription> addOrRefreshRepo(String rawInput) async {
@@ -223,6 +221,7 @@ class PluginController extends StateNotifier<PluginState> {
   Future<void> savePluginSettings(String key, Map<String, dynamic> settings) async {
     await ensureInitialized();
     await repoManager.savePluginSettings(key, settings);
+    clearVideoSourcePrefetchCache(key);
     final plugin = repoManager.getInstalled(key);
     if (plugin != null && plugin.isRunnable && plugin.manifest.capabilities.onSettingsChanged) {
       try {
@@ -242,6 +241,7 @@ class PluginController extends StateNotifier<PluginState> {
   Future<InstalledPluginRecord> reloadLocalDevPlugin(String key) async {
     await ensureInitialized();
     final rec = await repoManager.reloadLocalDevPlugin(key);
+    clearVideoSourcePrefetchCache(key);
     _syncState();
     return rec;
   }
@@ -253,6 +253,7 @@ class PluginController extends StateNotifier<PluginState> {
   }) async {
     await ensureInitialized();
     await repoManager.uninstallPlugin(key);
+    clearVideoSourcePrefetchCache(key);
     await MediaDiskCache.instance.clearPluginBucket(key);
     if (clearLibraryData) {
       await (libraryStore ?? PluginLibraryStore.instance).clearPluginData(key);
@@ -281,6 +282,7 @@ class PluginController extends StateNotifier<PluginState> {
   }
 
   Future<void> clearPluginCache(String key) async {
+    clearVideoSourcePrefetchCache(key);
     await MediaDiskCache.instance.clearPluginBucket(key);
     if (!mounted) return;
     final next = Map<String, int>.from(state.cacheBytes)..[key] = 0;
@@ -521,6 +523,7 @@ class PluginController extends StateNotifier<PluginState> {
     String pluginKey,
     String workId, {
     int page = 1,
+    String? cursor,
     String? parentId,
     CancelToken? cancelToken,
   }) async {
@@ -531,6 +534,7 @@ class PluginController extends StateNotifier<PluginState> {
         workId,
         {
           'page': page,
+          if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
           if (parentId != null && parentId.isNotEmpty) 'parentId': parentId,
         },
       ],
@@ -687,6 +691,121 @@ class PluginController extends StateNotifier<PluginState> {
     return const [];
   }
 
+  String _videoPrefetchKey(String pluginKey, String workId, String episodeId) {
+    final acc = state.accountStatuses[pluginKey];
+    final accTag = acc == null ? 'anon' : '${acc.loggedIn ? 1 : 0}:${acc.username}';
+    final pluginGen = _videoPrefetchGen[pluginKey] ?? 0;
+    return '$pluginKey|$_videoPrefetchGlobalGen|$pluginGen|$accTag|$workId|$episodeId';
+  }
+
+  void _pruneVideoPrefetchCache() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final expired = <String>[];
+    _videoPrefetchCache.forEach((k, v) {
+      if (now - v.cachedAtMs >= _videoPrefetchTtlMs) expired.add(k);
+    });
+    for (final k in expired) {
+      _videoPrefetchCache.remove(k);
+    }
+    while (_videoPrefetchCache.length > _maxVideoPrefetchEntries) {
+      _videoPrefetchCache.remove(_videoPrefetchCache.keys.first);
+    }
+  }
+
+  /// Short-lived (25s) in-memory only video source lookup for feed/short-video
+  /// preheating. Never persisted to disk.
+  Future<List<PluginVideoSource>> fetchVideoSourcesCached(
+    String pluginKey, {
+    required String workId,
+    required String episodeId,
+    CancelToken? cancelToken,
+  }) async {
+    _pruneVideoPrefetchCache();
+    final startGlobalGen = _videoPrefetchGlobalGen;
+    final startPluginGen = _videoPrefetchGen[pluginKey] ?? 0;
+    final key = _videoPrefetchKey(pluginKey, workId, episodeId);
+    final hit = _videoPrefetchCache[key];
+    if (hit != null &&
+        DateTime.now().millisecondsSinceEpoch - hit.cachedAtMs < _videoPrefetchTtlMs) {
+      return hit.sources;
+    }
+    final sources = await fetchVideoSources(
+      pluginKey,
+      workId: workId,
+      episodeId: episodeId,
+      cancelToken: cancelToken,
+    );
+    if (sources.isNotEmpty &&
+        mounted &&
+        startGlobalGen == _videoPrefetchGlobalGen &&
+        startPluginGen == (_videoPrefetchGen[pluginKey] ?? 0) &&
+        key == _videoPrefetchKey(pluginKey, workId, episodeId)) {
+      _videoPrefetchCache.remove(key);
+      _videoPrefetchCache[key] = (
+        sources: sources,
+        cachedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      _pruneVideoPrefetchCache();
+    }
+    return sources;
+  }
+
+  void prefetchVideoSources(
+    String pluginKey, {
+    required String workId,
+    required String episodeId,
+  }) {
+    _pruneVideoPrefetchCache();
+    final startGlobalGen = _videoPrefetchGlobalGen;
+    final startPluginGen = _videoPrefetchGen[pluginKey] ?? 0;
+    final key = _videoPrefetchKey(pluginKey, workId, episodeId);
+    final hit = _videoPrefetchCache[key];
+    if (hit != null &&
+        DateTime.now().millisecondsSinceEpoch - hit.cachedAtMs < _videoPrefetchTtlMs) {
+      return;
+    }
+    if (_videoPrefetchInFlight.containsKey(key)) return;
+    late final Future<List<PluginVideoSource>> future;
+    future = fetchVideoSources(
+      pluginKey,
+      workId: workId,
+      episodeId: episodeId,
+    ).then((sources) {
+      if (sources.isNotEmpty &&
+          mounted &&
+          startGlobalGen == _videoPrefetchGlobalGen &&
+          startPluginGen == (_videoPrefetchGen[pluginKey] ?? 0) &&
+          key == _videoPrefetchKey(pluginKey, workId, episodeId)) {
+        _videoPrefetchCache.remove(key);
+        _videoPrefetchCache[key] = (
+          sources: sources,
+          cachedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        _pruneVideoPrefetchCache();
+      }
+      return sources;
+    }).catchError((_) => const <PluginVideoSource>[]).whenComplete(() {
+      if (identical(_videoPrefetchInFlight[key], future)) {
+        _videoPrefetchInFlight.remove(key);
+      }
+    });
+    _videoPrefetchInFlight[key] = future;
+    unawaited(future);
+  }
+
+  void clearVideoSourcePrefetchCache([String? pluginKey]) {
+    if (pluginKey == null || pluginKey.isEmpty) {
+      _videoPrefetchGlobalGen++;
+      _videoPrefetchCache.clear();
+      _videoPrefetchInFlight.clear();
+      return;
+    }
+    _videoPrefetchGen[pluginKey] = (_videoPrefetchGen[pluginKey] ?? 0) + 1;
+    final prefix = '$pluginKey|';
+    _videoPrefetchCache.removeWhere((k, _) => k.startsWith(prefix));
+    _videoPrefetchInFlight.removeWhere((k, _) => k.startsWith(prefix));
+  }
+
   Future<({String url, List<String> navigationDomains})?> fetchWebVideo(
     String pluginKey, {
     required String workId,
@@ -754,6 +873,11 @@ class PluginController extends StateNotifier<PluginState> {
     } else {
       status = PluginAccountStatus(loggedIn: false, checkedAtMs: now);
     }
+    if (force ||
+        cached?.loggedIn != status.loggedIn ||
+        cached?.username != status.username) {
+      clearVideoSourcePrefetchCache(pluginKey);
+    }
     if (mounted) {
       final next = Map<String, PluginAccountStatus>.from(state.accountStatuses)
         ..[pluginKey] = status;
@@ -786,6 +910,7 @@ class PluginController extends StateNotifier<PluginState> {
         ..[pluginKey] = status;
       state = state.copyWith(accountStatuses: next);
     }
+    clearVideoSourcePrefetchCache(pluginKey);
     return status;
   }
 
@@ -797,12 +922,14 @@ class PluginController extends StateNotifier<PluginState> {
     await ensureInitialized();
     final bridge = await bridgeFor(pluginKey);
     final count = await bridge.importCookieHeader(rawCookieHeader, domain: domain);
+    clearVideoSourcePrefetchCache(pluginKey);
     await checkAccount(pluginKey, force: true);
     return count;
   }
 
   Future<void> logout(String pluginKey) async {
     await ensureInitialized();
+    clearVideoSourcePrefetchCache(pluginKey);
     final plugin = repoManager.getInstalled(pluginKey);
     if (plugin != null && plugin.isRunnable && plugin.manifest.capabilities.logout) {
       try {
@@ -824,6 +951,7 @@ class PluginController extends StateNotifier<PluginState> {
         ..remove(pluginKey);
       state = state.copyWith(accountStatuses: next);
     }
+    clearVideoSourcePrefetchCache(pluginKey);
   }
 
   File? peekCachedCoverSync({
@@ -876,6 +1004,9 @@ class PluginController extends StateNotifier<PluginState> {
 
   @override
   void dispose() {
+    _videoPrefetchGlobalGen++;
+    _videoPrefetchCache.clear();
+    _videoPrefetchInFlight.clear();
     unawaited(runtimePool.disposeAll());
     super.dispose();
   }

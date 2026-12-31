@@ -1,0 +1,19 @@
+name: screen_brightness_windows
+description: No-op Windows override for screen_brightness so JMlis never calls Win32 DDC/CI SetMonitorBrightness.
+version: 2.1.2
+publish_to: none
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+  flutter: ">=3.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    implements: screen_brightness
+    platforms:
+      windows:
+        dartPluginClass: ScreenBrightnessWindowsNoop

@@ -75,6 +75,427 @@ PluginMediaType resolvePluginWorkMediaType({
   return manifest.defaultConcreteMediaType;
 }
 
+enum PluginBrowseLayout {
+  grid,
+  list,
+  timeline,
+  shortVideo,
+  masonry;
+
+  String get wireName => switch (this) {
+        PluginBrowseLayout.grid => 'grid',
+        PluginBrowseLayout.list => 'list',
+        PluginBrowseLayout.timeline => 'timeline',
+        PluginBrowseLayout.shortVideo => 'shortVideo',
+        PluginBrowseLayout.masonry => 'masonry',
+      };
+
+  static PluginBrowseLayout? tryParse(String? raw) {
+    return switch ((raw ?? '').trim().toLowerCase()) {
+      'grid' => PluginBrowseLayout.grid,
+      'list' => PluginBrowseLayout.list,
+      'timeline' => PluginBrowseLayout.timeline,
+      'shortvideo' => PluginBrowseLayout.shortVideo,
+      'masonry' => PluginBrowseLayout.masonry,
+      _ => null,
+    };
+  }
+}
+
+enum PluginPaginationMode {
+  paged,
+  infinite;
+
+  String get wireName => name;
+
+  static PluginPaginationMode? tryParse(String? raw) {
+    return switch ((raw ?? '').trim().toLowerCase()) {
+      'paged' => PluginPaginationMode.paged,
+      'infinite' => PluginPaginationMode.infinite,
+      _ => null,
+    };
+  }
+}
+
+enum PluginDetailLayout {
+  standard,
+  post,
+  gallery,
+  article;
+
+  String get wireName => name;
+
+  static PluginDetailLayout? tryParse(String? raw) {
+    return switch ((raw ?? '').trim().toLowerCase()) {
+      'standard' => PluginDetailLayout.standard,
+      'post' => PluginDetailLayout.post,
+      'gallery' => PluginDetailLayout.gallery,
+      'article' => PluginDetailLayout.article,
+      _ => null,
+    };
+  }
+}
+
+@immutable
+class PluginContentBlock {
+  final String type; // 'text' | 'image' | 'video'
+  final String text;
+  final bool heading;
+  final String url;
+  final String preview;
+  final double? aspect;
+  final String caption;
+  final String duration;
+  final String chapterId;
+  final String title;
+
+  const PluginContentBlock({
+    required this.type,
+    this.text = '',
+    this.heading = false,
+    this.url = '',
+    this.preview = '',
+    this.aspect,
+    this.caption = '',
+    this.duration = '',
+    this.chapterId = '',
+    this.title = '',
+  });
+
+  bool get isText => type == 'text';
+  bool get isImage => type == 'image';
+  bool get isVideo => type == 'video';
+  String get displayPreview => preview.isNotEmpty ? preview : url;
+  String get fullUrl => url.isNotEmpty ? url : preview;
+
+  static PluginContentBlock? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final rawType = (map['type']?.toString() ?? '').trim().toLowerCase();
+    if (rawType != 'text' && rawType != 'image' && rawType != 'video') {
+      return null;
+    }
+    if (rawType == 'text') {
+      final text = map['text']?.toString().trim() ?? '';
+      if (text.isEmpty) return null;
+      return PluginContentBlock(
+        type: 'text',
+        text: text,
+        heading: map['heading'] == true,
+      );
+    }
+    final url = map['url']?.toString().trim() ?? '';
+    final preview = map['preview']?.toString().trim() ?? '';
+    if (rawType == 'image' && url.isEmpty && preview.isEmpty) return null;
+    final rawAspect = map['aspect'];
+    final aspectVal = rawAspect is num ? rawAspect.toDouble() : null;
+    final aspect =
+        (aspectVal != null && aspectVal.isFinite && aspectVal > 0.2 && aspectVal < 5.0)
+            ? aspectVal
+            : null;
+    return PluginContentBlock(
+      type: rawType,
+      url: url,
+      preview: preview,
+      aspect: aspect,
+      caption: map['caption']?.toString().trim() ?? '',
+      duration: map['duration']?.toString().trim() ?? '',
+      chapterId: map['chapterId']?.toString().trim() ?? '',
+      title: map['title']?.toString().trim() ?? '',
+    );
+  }
+}
+
+@immutable
+class PluginAuthorProfile {
+  final String name;
+  final String handle;
+  final String avatar;
+  final PluginSearchTarget? search;
+
+  const PluginAuthorProfile({
+    required this.name,
+    this.handle = '',
+    this.avatar = '',
+    this.search,
+  });
+
+  static PluginAuthorProfile? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final name = map['name']?.toString().trim() ?? '';
+    final handle = map['handle']?.toString().trim() ?? '';
+    final avatar = map['avatar']?.toString().trim() ?? '';
+    final search = PluginSearchTarget.fromJson(map['search']);
+    if (name.isEmpty && handle.isEmpty && avatar.isEmpty) return null;
+    return PluginAuthorProfile(
+      name: name.isNotEmpty ? name : handle,
+      handle: handle,
+      avatar: avatar,
+      search: search,
+    );
+  }
+}
+
+@immutable
+class PluginMediaAttachment {
+  final String type; // 'image' | 'video'
+  final String url;
+  final String preview;
+  final double? aspect;
+  final int? width;
+  final int? height;
+  final String duration;
+  final String chapterId;
+  final String alt;
+  final bool blurred;
+  final Map<String, String> headers;
+
+  const PluginMediaAttachment({
+    required this.type,
+    this.url = '',
+    this.preview = '',
+    this.aspect,
+    this.width,
+    this.height,
+    this.duration = '',
+    this.chapterId = '',
+    this.alt = '',
+    this.blurred = false,
+    this.headers = const {},
+  });
+
+  bool get isVideo => type == 'video';
+  bool get isImage => type == 'image';
+  String get displayPreview => preview.isNotEmpty ? preview : url;
+  String get fullUrl => url.isNotEmpty ? url : preview;
+
+  static PluginMediaAttachment? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final rawType = (map['type']?.toString() ?? 'image').trim().toLowerCase();
+    final type = rawType == 'video' ? 'video' : 'image';
+    final url = map['url']?.toString().trim() ?? '';
+    final preview = map['preview']?.toString().trim() ?? '';
+    if (url.isEmpty && preview.isEmpty && type == 'image') return null;
+    final w = (map['width'] as num?)?.toInt();
+    final h = (map['height'] as num?)?.toInt();
+    final rawAspect = map['aspect'];
+    double? aspectVal = rawAspect is num ? rawAspect.toDouble() : null;
+    if (aspectVal == null && w != null && w > 0 && h != null && h > 0) {
+      aspectVal = w / h;
+    }
+    final aspect =
+        (aspectVal != null && aspectVal.isFinite && aspectVal > 0.2 && aspectVal < 5.0)
+            ? aspectVal
+            : null;
+    final headers = <String, String>{};
+    if (map['headers'] is Map) {
+      (map['headers'] as Map).forEach((k, v) {
+        if (k != null && v != null) headers[k.toString()] = v.toString();
+      });
+    }
+    return PluginMediaAttachment(
+      type: type,
+      url: url,
+      preview: preview,
+      aspect: aspect,
+      width: (w != null && w > 0) ? w : null,
+      height: (h != null && h > 0) ? h : null,
+      duration: map['duration']?.toString().trim() ?? '',
+      chapterId: map['chapterId']?.toString().trim() ?? '',
+      alt: map['alt']?.toString().trim() ?? '',
+      blurred: map['blurred'] == true,
+      headers: headers.isEmpty ? const {} : Map<String, String>.unmodifiable(headers),
+    );
+  }
+}
+
+@immutable
+class PluginWorkStats {
+  final int? views;
+  final String likes;
+  final int? comments;
+  final int? reposts;
+  final int? bookmarks;
+
+  const PluginWorkStats({
+    this.views,
+    this.likes = '',
+    this.comments,
+    this.reposts,
+    this.bookmarks,
+  });
+
+  static PluginWorkStats? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final rawViews = (map['views'] as num?)?.toInt();
+    final views = (rawViews != null && rawViews >= 0) ? rawViews : null;
+    final rawLikes = map['likes'];
+    final likes = rawLikes == null ? '' : rawLikes.toString().trim();
+    final rawComments = (map['comments'] as num?)?.toInt();
+    final comments = (rawComments != null && rawComments >= 0) ? rawComments : null;
+    final rawReposts = (map['reposts'] as num?)?.toInt();
+    final reposts = (rawReposts != null && rawReposts >= 0) ? rawReposts : null;
+    final rawBookmarks = (map['bookmarks'] as num?)?.toInt();
+    final bookmarks = (rawBookmarks != null && rawBookmarks >= 0) ? rawBookmarks : null;
+    if (views == null &&
+        likes.isEmpty &&
+        comments == null &&
+        reposts == null &&
+        bookmarks == null) {
+      return null;
+    }
+    return PluginWorkStats(
+      views: views,
+      likes: likes,
+      comments: comments,
+      reposts: reposts,
+      bookmarks: bookmarks,
+    );
+  }
+}
+
+@immutable
+class ResolvedPluginViewConfig {
+  final PluginBrowseLayout defaultLayout;
+  final PluginBrowseLayout activeLayout;
+  final List<PluginBrowseLayout> supportedLayouts;
+  final PluginPaginationMode pagination;
+  final PluginDetailLayout detailLayout;
+
+  const ResolvedPluginViewConfig({
+    required this.defaultLayout,
+    required this.activeLayout,
+    required this.supportedLayouts,
+    required this.pagination,
+    required this.detailLayout,
+  });
+}
+
+PluginBrowseLayout? _categoryDefaultLayout(PluginManifest manifest) {
+  final cat = manifest.category.trim().toLowerCase();
+  if (cat == 'shortvideo') {
+    return manifest.capabilities.videos ? PluginBrowseLayout.shortVideo : null;
+  }
+  if (cat == 'illustration' || cat == 'gallery') return PluginBrowseLayout.masonry;
+  if (cat == 'feed') return PluginBrowseLayout.timeline;
+  return null;
+}
+
+ResolvedPluginViewConfig resolvePluginViewConfig({
+  required PluginManifest manifest,
+  PluginFeedDef? feed,
+  PluginBrowseLayout? userOverride,
+}) {
+  final canShortVideo = manifest.capabilities.videos;
+  var defaultLayout = feed?.layoutMode ??
+      manifest.layout ??
+      _categoryDefaultLayout(manifest) ??
+      PluginBrowseLayout.tryParse(manifest.browseLayout) ??
+      (manifest.type == PluginMediaType.novel
+          ? PluginBrowseLayout.list
+          : PluginBrowseLayout.grid);
+  if (defaultLayout == PluginBrowseLayout.shortVideo && !canShortVideo) {
+    defaultLayout = PluginBrowseLayout.grid;
+  }
+
+  final List<PluginBrowseLayout> supported;
+  switch (defaultLayout) {
+    case PluginBrowseLayout.shortVideo:
+      supported = [
+        if (canShortVideo) PluginBrowseLayout.shortVideo,
+        PluginBrowseLayout.grid,
+        PluginBrowseLayout.list,
+      ];
+    case PluginBrowseLayout.timeline:
+      final isVideoFeed =
+          feed?.mediaType == PluginMediaType.video || manifest.type == PluginMediaType.video;
+      supported = [
+        PluginBrowseLayout.timeline,
+        PluginBrowseLayout.masonry,
+        PluginBrowseLayout.grid,
+        PluginBrowseLayout.list,
+        if (canShortVideo && isVideoFeed) PluginBrowseLayout.shortVideo,
+      ];
+    case PluginBrowseLayout.masonry:
+      supported = const [
+        PluginBrowseLayout.masonry,
+        PluginBrowseLayout.grid,
+        PluginBrowseLayout.list,
+      ];
+    case PluginBrowseLayout.grid:
+    case PluginBrowseLayout.list:
+      supported = const [
+        PluginBrowseLayout.grid,
+        PluginBrowseLayout.list,
+      ];
+  }
+
+  final activeLayout =
+      (userOverride != null && supported.contains(userOverride))
+          ? userOverride
+          : defaultLayout;
+
+  final pagination = feed?.pagination ??
+      manifest.pagination ??
+      switch (activeLayout) {
+        PluginBrowseLayout.timeline ||
+        PluginBrowseLayout.shortVideo ||
+        PluginBrowseLayout.masonry =>
+          PluginPaginationMode.infinite,
+        PluginBrowseLayout.grid || PluginBrowseLayout.list =>
+          PluginPaginationMode.paged,
+      };
+
+  final detailLayout = feed?.detailLayout ??
+      manifest.detailLayout ??
+      switch (activeLayout) {
+        PluginBrowseLayout.timeline => PluginDetailLayout.post,
+        PluginBrowseLayout.masonry => PluginDetailLayout.gallery,
+        _ => PluginDetailLayout.standard,
+      };
+
+  return ResolvedPluginViewConfig(
+    defaultLayout: defaultLayout,
+    activeLayout: activeLayout,
+    supportedLayouts: List<PluginBrowseLayout>.unmodifiable(supported),
+    pagination: pagination,
+    detailLayout: detailLayout,
+  );
+}
+
+PluginDetailLayout resolvePluginDetailLayout({
+  required PluginManifest manifest,
+  PluginWorkDetail? detail,
+  PluginWorkItem? preview,
+  PluginFeedDef? feed,
+  PluginBrowseLayout? activeLayout,
+}) {
+  if (detail?.detailLayout != null) return detail!.detailLayout!;
+  if (detail != null && detail.blocks.isNotEmpty) {
+    return PluginDetailLayout.article;
+  }
+  if (preview?.detailLayout != null) return preview!.detailLayout!;
+  if (feed?.detailLayout != null) return feed!.detailLayout!;
+  if (manifest.detailLayout != null) return manifest.detailLayout!;
+  if (activeLayout == PluginBrowseLayout.timeline) return PluginDetailLayout.post;
+  if (activeLayout == PluginBrowseLayout.masonry) return PluginDetailLayout.gallery;
+  if (feed?.layoutMode == PluginBrowseLayout.timeline ||
+      manifest.layout == PluginBrowseLayout.timeline) {
+    return PluginDetailLayout.post;
+  }
+  if (feed?.layoutMode == PluginBrowseLayout.masonry ||
+      manifest.layout == PluginBrowseLayout.masonry) {
+    return PluginDetailLayout.gallery;
+  }
+  final cat = manifest.category.trim().toLowerCase();
+  if (cat == 'feed') return PluginDetailLayout.post;
+  if (cat == 'illustration' || cat == 'gallery') return PluginDetailLayout.gallery;
+  return PluginDetailLayout.standard;
+}
+
 enum PluginNetworkMode {
   native,
   auto,
@@ -307,7 +728,9 @@ class PluginFeedDef {
   final String key;
   final String label;
   final PluginMediaType? mediaType;
-  final String? layout; // 'grid' | 'list'
+  final String? layout; // 'grid' | 'list' | 'timeline' | 'shortVideo' | 'masonry'
+  final PluginPaginationMode? pagination;
+  final PluginDetailLayout? detailLayout;
   final List<PluginFilterDef> options;
 
   const PluginFeedDef({
@@ -315,19 +738,25 @@ class PluginFeedDef {
     required this.label,
     this.mediaType,
     this.layout,
+    this.pagination,
+    this.detailLayout,
     this.options = const [],
   });
 
+  PluginBrowseLayout? get layoutMode => PluginBrowseLayout.tryParse(layout);
+
   factory PluginFeedDef.fromJson(Map<String, dynamic> json) {
     final rawOpts = json['options'];
-    final rawLayout = (json['layout']?.toString() ?? '').trim().toLowerCase();
+    final parsedLayout = PluginBrowseLayout.tryParse(json['layout']?.toString());
     return PluginFeedDef(
       key: json['key']?.toString() ?? '',
       label: json['label']?.toString() ?? json['key']?.toString() ?? '',
       mediaType: PluginMediaType.tryParseConcrete(
         (json['mediaType'] ?? json['mediaKind'])?.toString(),
       ),
-      layout: (rawLayout == 'grid' || rawLayout == 'list') ? rawLayout : null,
+      layout: parsedLayout?.wireName,
+      pagination: PluginPaginationMode.tryParse(json['pagination']?.toString()),
+      detailLayout: PluginDetailLayout.tryParse(json['detailLayout']?.toString()),
       options: rawOpts is List
           ? rawOpts
               .whereType<Map>()
@@ -342,6 +771,8 @@ class PluginFeedDef {
         'label': label,
         if (mediaType != null && mediaType!.isConcrete) 'mediaType': mediaType!.name,
         if (layout != null) 'layout': layout,
+        if (pagination != null) 'pagination': pagination!.wireName,
+        if (detailLayout != null) 'detailLayout': detailLayout!.wireName,
         if (options.isNotEmpty) 'options': options.map((e) => e.toJson()).toList(),
       };
 }
@@ -351,6 +782,7 @@ class PluginAccountConfig {
   final String loginUrl;
   final String cookieUrl;
   final List<String> requiredCookies;
+  final List<String> loginDomains;
   final List<String> fields;
 
   const PluginAccountConfig({
@@ -358,6 +790,7 @@ class PluginAccountConfig {
     this.loginUrl = '',
     this.cookieUrl = '',
     this.requiredCookies = const [],
+    this.loginDomains = const [],
     this.fields = const ['username', 'password'],
   });
 
@@ -373,6 +806,20 @@ class PluginAccountConfig {
             .where((e) => e.isNotEmpty)
             .toList(growable: false)
         : const <String>[];
+    final rawLoginDomains = map['loginDomains'];
+    final seenLoginDomains = <String>{};
+    final loginDomains = <String>[];
+    if (rawLoginDomains is List) {
+      for (final entry in rawLoginDomains) {
+        final d = (entry?.toString() ?? '')
+            .trim()
+            .toLowerCase()
+            .replaceFirst(RegExp(r'^\.+'), '');
+        if (d.isNotEmpty && seenLoginDomains.add(d)) {
+          loginDomains.add(d);
+        }
+      }
+    }
     final rawFields = map['fields'];
     final parsedFields = <String>[];
     if (rawFields is List) {
@@ -394,6 +841,7 @@ class PluginAccountConfig {
       loginUrl: map['loginUrl']?.toString() ?? '',
       cookieUrl: map['cookieUrl']?.toString() ?? '',
       requiredCookies: requiredCookies,
+      loginDomains: List<String>.unmodifiable(loginDomains),
       fields: parsedFields.isNotEmpty
           ? List<String>.unmodifiable(parsedFields)
           : const ['username', 'password'],
@@ -405,6 +853,7 @@ class PluginAccountConfig {
         if (loginUrl.isNotEmpty) 'loginUrl': loginUrl,
         if (cookieUrl.isNotEmpty) 'cookieUrl': cookieUrl,
         if (requiredCookies.isNotEmpty) 'requiredCookies': requiredCookies,
+        if (loginDomains.isNotEmpty) 'loginDomains': loginDomains,
         if (fields.isNotEmpty) 'fields': fields,
       };
 }
@@ -526,7 +975,10 @@ class PluginManifest {
   final List<PluginFeedDef> feeds;
   final String searchHint;
   final List<PluginFilterDef> searchFilters;
-  final String browseLayout; // 'grid' | 'list'
+  final PluginBrowseLayout? layout;
+  final PluginPaginationMode? pagination;
+  final PluginDetailLayout? detailLayout;
+  final String browseLayout; // legacy 'grid' | 'list' (or extended wireName)
   final List<String> linkPatterns;
   final String idPattern;
   final PluginCapabilities capabilities;
@@ -557,6 +1009,9 @@ class PluginManifest {
     this.feeds = const [],
     this.searchHint = '',
     this.searchFilters = const [],
+    this.layout,
+    this.pagination,
+    this.detailLayout,
     this.browseLayout = 'grid',
     this.linkPatterns = const [],
     this.idPattern = '',
@@ -624,10 +1079,10 @@ class PluginManifest {
             .map((e) => PluginFeedDef.fromJson(Map<String, dynamic>.from(e)))
             .toList(growable: false) ??
         const <PluginFeedDef>[];
-    final layoutRaw = json['browseLayout']?.toString();
-    final browseLayout = (layoutRaw == 'list' || layoutRaw == 'grid')
-        ? layoutRaw!
-        : (type == PluginMediaType.novel ? 'list' : 'grid');
+    final explicitLayout = PluginBrowseLayout.tryParse(json['layout']?.toString());
+    final parsedBrowseLayout = PluginBrowseLayout.tryParse(json['browseLayout']?.toString());
+    final browseLayout = parsedBrowseLayout?.wireName ??
+        (type == PluginMediaType.novel ? 'list' : 'grid');
 
     return PluginManifest(
       apiVersion: (json['apiVersion'] as num?)?.toInt() ?? 0,
@@ -670,6 +1125,9 @@ class PluginManifest {
               .map((e) => PluginFilterDef.fromJson(Map<String, dynamic>.from(e)))
               .toList(growable: false) ??
           const [],
+      layout: explicitLayout,
+      pagination: PluginPaginationMode.tryParse(json['pagination']?.toString()),
+      detailLayout: PluginDetailLayout.tryParse(json['detailLayout']?.toString()),
       browseLayout: browseLayout,
       linkPatterns: (json['linkPatterns'] as List?)
               ?.map((e) => e.toString())
@@ -712,6 +1170,9 @@ class PluginManifest {
         if (searchHint.isNotEmpty) 'searchHint': searchHint,
         if (searchFilters.isNotEmpty)
           'searchFilters': searchFilters.map((e) => e.toJson()).toList(),
+        if (layout != null) 'layout': layout!.wireName,
+        if (pagination != null) 'pagination': pagination!.wireName,
+        if (detailLayout != null) 'detailLayout': detailLayout!.wireName,
         'browseLayout': browseLayout,
         if (linkPatterns.isNotEmpty) 'linkPatterns': linkPatterns,
         if (idPattern.isNotEmpty) 'idPattern': idPattern,
@@ -1029,6 +1490,19 @@ class PluginWorkItem {
   final PluginMediaType? mediaType;
   final int? views;
   final String likes;
+  final PluginDetailLayout? detailLayout;
+  final PluginAuthorProfile? author;
+  final String content;
+  final String publishedAt;
+  final String community;
+  final PluginSearchTarget? communitySearch;
+  final List<PluginMediaAttachment> media;
+  final PluginWorkStats? stats;
+  final bool? isLiked;
+  final bool? isFavorited;
+  final PluginComment? topComment;
+  final bool locked;
+  final bool? isLive;
 
   const PluginWorkItem({
     required this.id,
@@ -1048,7 +1522,54 @@ class PluginWorkItem {
     this.mediaType,
     this.views,
     this.likes = '',
+    this.detailLayout,
+    this.author,
+    this.content = '',
+    this.publishedAt = '',
+    this.community = '',
+    this.communitySearch,
+    this.media = const [],
+    this.stats,
+    this.isLiked,
+    this.isFavorited,
+    this.topComment,
+    this.locked = false,
+    this.isLive,
   });
+
+  String get effectiveAuthorName =>
+      (author?.name.isNotEmpty == true)
+          ? author!.name
+          : (authors.isNotEmpty ? authors.first : '');
+
+  String get effectiveContent => content.isNotEmpty ? content : subtitle;
+
+  String get effectivePublishedAt => publishedAt.isNotEmpty ? publishedAt : uploaded;
+
+  String get effectiveLikesLabel {
+    if (stats != null && stats!.likes.isNotEmpty) return stats!.likes;
+    return likes;
+  }
+
+  int? get effectiveViews => stats?.views ?? views;
+
+  int? get effectiveCommentCount => stats?.comments;
+
+  List<PluginMediaAttachment> get effectiveMedia {
+    if (media.isNotEmpty) return media;
+    if (cover.isNotEmpty) {
+      return [
+        PluginMediaAttachment(
+          type: mediaType == PluginMediaType.video ? 'video' : 'image',
+          url: mediaType == PluginMediaType.video ? '' : cover,
+          preview: cover,
+          aspect: coverAspect,
+          duration: duration,
+        ),
+      ];
+    }
+    return const [];
+  }
 
   PluginWorkItem withMediaType(PluginMediaType nextType) {
     final safeType = nextType.isConcrete ? nextType : null;
@@ -1071,6 +1592,19 @@ class PluginWorkItem {
       mediaType: safeType,
       views: views,
       likes: likes,
+      detailLayout: detailLayout,
+      author: author,
+      content: content,
+      publishedAt: publishedAt,
+      community: community,
+      communitySearch: communitySearch,
+      media: media,
+      stats: stats,
+      isLiked: isLiked,
+      isFavorited: isFavorited,
+      topComment: topComment,
+      locked: locked,
+      isLive: isLive,
     );
   }
 
@@ -1092,6 +1626,21 @@ class PluginWorkItem {
             : null;
     final rawViews = (json['views'] as num?)?.toInt();
     final views = (rawViews != null && rawViews >= 0) ? rawViews : null;
+    final parsedMedia = <PluginMediaAttachment>[];
+    if (json['media'] is List) {
+      for (final entry in (json['media'] as List)) {
+        final att = PluginMediaAttachment.fromJson(entry);
+        if (att != null) parsedMedia.add(att);
+      }
+    }
+    final rawLiked = json.containsKey('isLiked') ? json['isLiked'] : json['liked'];
+    final rawFav = json.containsKey('isFavorited') ? json['isFavorited'] : json['favorited'];
+    final rawIsLive = json['isLive'];
+    final topComment = json['topComment'] is Map
+        ? PluginComment.fromJson(Map<String, dynamic>.from(json['topComment'] as Map))
+        : null;
+    final stats = PluginWorkStats.fromJson(json['stats']);
+    final likes = json['likes']?.toString() ?? stats?.likes ?? '';
     return PluginWorkItem(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
@@ -1114,8 +1663,21 @@ class PluginWorkItem {
       mediaType: PluginMediaType.tryParseConcrete(
         (json['mediaType'] ?? json['mediaKind'])?.toString(),
       ),
-      views: views,
-      likes: json['likes']?.toString() ?? '',
+      views: views ?? stats?.views,
+      likes: likes,
+      detailLayout: PluginDetailLayout.tryParse(json['detailLayout']?.toString()),
+      author: PluginAuthorProfile.fromJson(json['author']),
+      content: json['content']?.toString() ?? '',
+      publishedAt: json['publishedAt']?.toString() ?? '',
+      community: json['community']?.toString() ?? '',
+      communitySearch: PluginSearchTarget.fromJson(json['communitySearch']),
+      media: parsedMedia.isEmpty ? const [] : List<PluginMediaAttachment>.unmodifiable(parsedMedia),
+      stats: stats,
+      isLiked: rawLiked is bool ? rawLiked : null,
+      isFavorited: rawFav is bool ? rawFav : null,
+      topComment: (topComment != null && topComment.body.trim().isNotEmpty) ? topComment : null,
+      locked: json['locked'] == true,
+      isLive: rawIsLive is bool ? rawIsLive : null,
     );
   }
 }
@@ -1288,10 +1850,19 @@ class PluginComment {
 class PluginCommentPage {
   final List<PluginComment> items;
   final bool hasNext;
+  final String? cursor;
+  final int? total;
 
-  const PluginCommentPage({required this.items, required this.hasNext});
+  const PluginCommentPage({
+    required this.items,
+    required this.hasNext,
+    this.cursor,
+    this.total,
+  });
 
   factory PluginCommentPage.fromJson(Map<String, dynamic> json) {
+    final rawCursor = json['cursor']?.toString().trim() ?? '';
+    final rawTotal = (json['total'] as num?)?.toInt();
     return PluginCommentPage(
       items: (json['items'] as List?)
               ?.whereType<Map>()
@@ -1299,6 +1870,8 @@ class PluginCommentPage {
               .toList(growable: false) ??
           const [],
       hasNext: json['hasNext'] == true,
+      cursor: rawCursor.isNotEmpty ? rawCursor : null,
+      total: (rawTotal != null && rawTotal >= 0) ? rawTotal : null,
     );
   }
 }
@@ -1329,24 +1902,28 @@ class PluginFavoriteFolder {
 
 class PluginInteractionResult {
   final bool ok;
+  final bool? liked;
   final bool? favorited;
   final bool? subscribed;
   final String message;
 
   const PluginInteractionResult({
     this.ok = true,
+    this.liked,
     this.favorited,
     this.subscribed,
     this.message = '',
   });
 
   factory PluginInteractionResult.fromJson(Map<String, dynamic> json) {
+    final rawLiked = json.containsKey('liked') ? json['liked'] : json['isLiked'];
     final rawFav =
         json.containsKey('favorited') ? json['favorited'] : json['isFavorited'];
     final rawSub =
         json.containsKey('subscribed') ? json['subscribed'] : json['isSubscribed'];
     return PluginInteractionResult(
       ok: json['ok'] != false,
+      liked: rawLiked is bool ? rawLiked : null,
       favorited: rawFav is bool ? rawFav : null,
       subscribed: rawSub is bool ? rawSub : null,
       message: json['message']?.toString() ?? '',
@@ -1379,9 +1956,22 @@ class PluginWorkDetail {
   final String seriesTitle;
   final List<PluginWorkItem> series;
   final List<PluginWorkItem> related;
+  final bool? isLiked;
   final bool? isFavorited;
   final String? favoriteFolderId;
   final bool? isSubscribed;
+  final PluginDetailLayout? detailLayout;
+  final PluginAuthorProfile? author;
+  final String content;
+  final String publishedAt;
+  final String community;
+  final PluginSearchTarget? communitySearch;
+  final List<PluginMediaAttachment> media;
+  final List<PluginContentBlock> blocks;
+  final PluginWorkStats? stats;
+  final PluginComment? topComment;
+  final bool locked;
+  final bool? isLive;
 
   const PluginWorkDetail({
     required this.id,
@@ -1408,10 +1998,32 @@ class PluginWorkDetail {
     this.seriesTitle = '',
     this.series = const [],
     this.related = const [],
+    this.isLiked,
     this.isFavorited,
     this.favoriteFolderId,
     this.isSubscribed,
+    this.detailLayout,
+    this.author,
+    this.content = '',
+    this.publishedAt = '',
+    this.community = '',
+    this.communitySearch,
+    this.media = const [],
+    this.blocks = const [],
+    this.stats,
+    this.topComment,
+    this.locked = false,
+    this.isLive,
   });
+
+  String get effectiveAuthorName =>
+      (author?.name.isNotEmpty == true)
+          ? author!.name
+          : (authors.isNotEmpty ? authors.first : uploader);
+
+  String get effectiveContent => content.isNotEmpty ? content : description;
+
+  String get effectivePublishedAt => publishedAt.isNotEmpty ? publishedAt : uploaded;
 
   List<PluginChapter> get effectiveChapters {
     if (chapters != null && chapters!.isNotEmpty) return chapters!;
@@ -1438,6 +2050,7 @@ class PluginWorkDetail {
         tagGroups.add(PluginTagGroup(namespace: 'tag', label: '标签', tags: flat));
       }
     }
+    final rawLiked = json.containsKey('isLiked') ? json['isLiked'] : json['liked'];
     final rawFavorited = json.containsKey('isFavorited')
         ? json['isFavorited']
         : json['favorited'];
@@ -1452,6 +2065,25 @@ class PluginWorkDetail {
         (aspectVal != null && aspectVal.isFinite && aspectVal > 0.2 && aspectVal < 5.0)
             ? aspectVal
             : null;
+    final parsedMedia = <PluginMediaAttachment>[];
+    if (json['media'] is List) {
+      for (final entry in (json['media'] as List)) {
+        final att = PluginMediaAttachment.fromJson(entry);
+        if (att != null) parsedMedia.add(att);
+      }
+    }
+    final parsedBlocks = <PluginContentBlock>[];
+    if (json['blocks'] is List) {
+      for (final entry in (json['blocks'] as List)) {
+        final blk = PluginContentBlock.fromJson(entry);
+        if (blk != null) parsedBlocks.add(blk);
+      }
+    }
+    final rawIsLive = json['isLive'];
+    final stats = PluginWorkStats.fromJson(json['stats']);
+    final topComment = json['topComment'] is Map
+        ? PluginComment.fromJson(Map<String, dynamic>.from(json['topComment'] as Map))
+        : null;
     return PluginWorkDetail(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
@@ -1469,9 +2101,9 @@ class PluginWorkDetail {
       category: json['category']?.toString() ?? '',
       language: json['language']?.toString() ?? '',
       pages: (json['pages'] as num?)?.toInt(),
-      views: (json['views'] as num?)?.toInt(),
+      views: (json['views'] as num?)?.toInt() ?? stats?.views,
       uploaded: json['uploaded']?.toString() ?? '',
-      likes: json['likes']?.toString() ?? '',
+      likes: json['likes']?.toString() ?? stats?.likes ?? '',
       mediaKind: json['mediaKind']?.toString() ?? '',
       mediaType: PluginMediaType.tryParseConcrete(
         (json['mediaType'] ?? json['mediaKind'])?.toString(),
@@ -1500,9 +2132,22 @@ class PluginWorkDetail {
               .where((it) => it.id.isNotEmpty)
               .toList(growable: false)
           : const [],
+      isLiked: rawLiked is bool ? rawLiked : null,
       isFavorited: rawFavorited is bool ? rawFavorited : null,
       favoriteFolderId: folderIdStr.isNotEmpty ? folderIdStr : null,
       isSubscribed: rawSubscribed is bool ? rawSubscribed : null,
+      detailLayout: PluginDetailLayout.tryParse(json['detailLayout']?.toString()),
+      author: PluginAuthorProfile.fromJson(json['author']),
+      content: json['content']?.toString() ?? '',
+      publishedAt: json['publishedAt']?.toString() ?? '',
+      community: json['community']?.toString() ?? '',
+      communitySearch: PluginSearchTarget.fromJson(json['communitySearch']),
+      media: parsedMedia.isEmpty ? const [] : List<PluginMediaAttachment>.unmodifiable(parsedMedia),
+      blocks: parsedBlocks.isEmpty ? const [] : List<PluginContentBlock>.unmodifiable(parsedBlocks),
+      stats: stats,
+      topComment: (topComment != null && topComment.body.trim().isNotEmpty) ? topComment : null,
+      locked: json['locked'] == true,
+      isLive: rawIsLive is bool ? rawIsLive : null,
     );
   }
 }

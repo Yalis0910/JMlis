@@ -200,16 +200,127 @@ class VideoPlayerErrorHelper {
   }
 }
 
-/// Manages real hardware window brightness via `screen_brightness` and falls
-/// back gracefully to a smooth software dim overlay on unsupported displays
-/// (e.g. desktop monitors without DDC/CI or widget tests).
+/// Manages seek-bar scrubbing, horizontal drag seeking, and short-lived
+/// pending seek targets without returning stale preview/scrub positions when
+/// a new drag begins.
+class VideoSeekDragState {
+  bool scrubbing = false;
+  Duration scrubPosition = Duration.zero;
+  bool horizontalSeeking = false;
+  Duration dragStartPosition = Duration.zero;
+  double dragAccumulatedDx = 0.0;
+  Duration dragPreviewPosition = Duration.zero;
+  Duration? pendingSeekTarget;
+  DateTime? pendingSeekUntil;
+
+  Duration displayPosition(Duration playerPosition, {DateTime? now}) {
+    if (scrubbing) return scrubPosition;
+    if (horizontalSeeking) return dragPreviewPosition;
+    final pending = pendingSeekTarget;
+    final until = pendingSeekUntil;
+    if (pending != null && until != null && (now ?? DateTime.now()).isBefore(until)) {
+      return pending;
+    }
+    return playerPosition;
+  }
+
+  Duration beginHorizontalDrag(Duration playerPosition, {DateTime? now}) {
+    final start = displayPosition(playerPosition, now: now);
+    horizontalSeeking = true;
+    dragStartPosition = start;
+    dragAccumulatedDx = 0.0;
+    dragPreviewPosition = start;
+    return start;
+  }
+
+  ({Duration position, int deltaSeconds, double progress})? updateHorizontalDrag({
+    required double dx,
+    required double width,
+    required Duration duration,
+  }) {
+    if (!horizontalSeeking || duration <= Duration.zero || width <= 0) {
+      return null;
+    }
+    dragAccumulatedDx += dx;
+    final durMs = duration.inMilliseconds.toDouble();
+    final maxWindowMs = math.min(
+      durMs,
+      math.max(60000.0, math.min(180000.0, durMs * 0.35)),
+    );
+    final deltaMs = (dragAccumulatedDx / width) * maxWindowMs;
+    final targetMs = (dragStartPosition.inMilliseconds + deltaMs).clamp(0.0, durMs);
+    final nextPos = Duration(milliseconds: targetMs.round());
+    dragPreviewPosition = nextPos;
+    return (
+      position: nextPos,
+      deltaSeconds: (nextPos - dragStartPosition).inSeconds,
+      progress: targetMs / durMs,
+    );
+  }
+
+  Duration? endHorizontalDrag() {
+    if (!horizontalSeeking) return null;
+    final target = dragPreviewPosition;
+    horizontalSeeking = false;
+    return (target - dragStartPosition).inMilliseconds.abs() >= 300 ? target : null;
+  }
+
+  Duration beginScrub(Duration playerPosition, {DateTime? now}) {
+    final start = displayPosition(playerPosition, now: now);
+    scrubbing = true;
+    scrubPosition = start;
+    return start;
+  }
+
+  void updateScrub(Duration pos) => scrubPosition = pos;
+
+  void endScrub() => scrubbing = false;
+
+  void setPendingSeek(
+    Duration target, {
+    DateTime? now,
+    Duration window = const Duration(milliseconds: 700),
+  }) {
+    pendingSeekTarget = target;
+    pendingSeekUntil = (now ?? DateTime.now()).add(window);
+  }
+
+  void clearPendingSeek() {
+    pendingSeekTarget = null;
+    pendingSeekUntil = null;
+  }
+
+  void onPlayerPosition(Duration v, {DateTime? now}) {
+    final pending = pendingSeekTarget;
+    final until = pendingSeekUntil;
+    if (pending != null && until != null) {
+      final converged = (v - pending).inMilliseconds.abs() <= 800;
+      if (converged || (now ?? DateTime.now()).isAfter(until)) {
+        pendingSeekTarget = null;
+        pendingSeekUntil = null;
+      }
+    }
+  }
+
+  void abort() {
+    scrubbing = false;
+    horizontalSeeking = false;
+  }
+}
+
+/// Manages real hardware window brightness via `screen_brightness` on mobile
+/// and uses a smooth software dim overlay on desktop platforms (without
+/// touching physical monitor hardware brightness) or unsupported displays.
 class VideoBrightnessController {
   final VoidCallback? onChanged;
 
-  VideoBrightnessController({this.onChanged});
+  VideoBrightnessController({
+    this.onChanged,
+    bool? preferSoftwareOverlay,
+  }) : usesSoftwareOverlay = preferSoftwareOverlay ?? isDesktopPlatform;
 
   double value = 1.0;
-  bool usesSoftwareOverlay = false;
+  bool usesSoftwareOverlay;
   bool _disposed = false;
   bool _userAdjusted = false;
   bool _attemptedHardwareWrite = false;
@@ -217,6 +328,7 @@ class VideoBrightnessController {
   Future<void>? _hardwarePumpFuture;
 
   Future<void> loadInitial() async {
+    if (_disposed || _userAdjusted || usesSoftwareOverlay) return;
     try {
       final appBrightness = await ScreenBrightness.instance.application;
       if (_disposed || _userAdjusted) return;
@@ -263,9 +375,9 @@ class VideoBrightnessController {
         first = false;
         final target = _pendingHardwareTarget!;
         _pendingHardwareTarget = null;
-        _attemptedHardwareWrite = true;
         try {
           await ScreenBrightness.instance.setApplicationScreenBrightness(target);
+          _attemptedHardwareWrite = true;
         } catch (_) {
           usesSoftwareOverlay = true;
           _pendingHardwareTarget = null;
@@ -861,16 +973,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   Duration _duration = Duration.zero;
   Duration _buffered = Duration.zero;
 
-  bool _scrubbing = false;
-  Duration _scrubPosition = Duration.zero;
-  Duration? _pendingSeekTarget;
-  DateTime? _pendingSeekUntil;
-
-  bool _horizontalSeeking = false;
+  final VideoSeekDragState _seekState = VideoSeekDragState();
   bool _verticalDragging = false;
-  Duration _dragStartPosition = Duration.zero;
-  double _dragAccumulatedDx = 0.0;
-  Duration _dragPreviewPosition = Duration.zero;
 
   IconData? _gestureHudIcon;
   String _gestureHudTitle = '';
@@ -896,16 +1000,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       VideoPlayerScreen.isLiveMode(isLive: widget.isLive, category: _pluginCategory);
   bool get _isAudioMode => _activeSource?.isAudioOnly ?? false;
 
-  Duration get _displayPosition {
-    if (_scrubbing) return _scrubPosition;
-    if (_horizontalSeeking) return _dragPreviewPosition;
-    final pending = _pendingSeekTarget;
-    final until = _pendingSeekUntil;
-    if (pending != null && until != null && DateTime.now().isBefore(until)) {
-      return pending;
-    }
-    return _position;
-  }
+  Duration get _displayPosition => _seekState.displayPosition(_position);
 
   @override
   void initState() {
@@ -968,15 +1063,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       if (v > Duration.zero) {
         _lastResumePosition = v;
       }
-      final pending = _pendingSeekTarget;
-      final until = _pendingSeekUntil;
-      if (pending != null && until != null) {
-        final converged = (v - pending).inMilliseconds.abs() <= 800;
-        if (converged || DateTime.now().isAfter(until)) {
-          _pendingSeekTarget = null;
-          _pendingSeekUntil = null;
-        }
-      }
+      _seekState.onPlayerPosition(v);
       if (_pendingStreamError != null) {
         if ((v - _pendingErrorLastProgressPosition).abs() >=
             VideoPlayerErrorHelper.progressAdvanceThreshold) {
@@ -1010,7 +1097,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         if (mounted) {
           setState(() {
             _error = null;
-            if (!_scrubbing && !_horizontalSeeking) {
+            if (!_seekState.scrubbing && !_seekState.horizontalSeeking) {
               _position = v;
             }
           });
@@ -1018,10 +1105,10 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           _error = null;
           _position = v;
         }
-        if (_scrubbing || _horizontalSeeking) {
+        if (_seekState.scrubbing || _seekState.horizontalSeeking) {
           _position = v;
         }
-      } else if (mounted && !_scrubbing && !_horizontalSeeking) {
+      } else if (mounted && !_seekState.scrubbing && !_seekState.horizontalSeeking) {
         setState(() => _position = v);
       } else {
         _position = v;
@@ -1164,9 +1251,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   void _persistProgress() {
     if (_isLiveMode) return;
-    final pos = (_scrubbing || _horizontalSeeking)
+    final pos = (_seekState.scrubbing || _seekState.horizontalSeeking)
         ? _position
-        : (_pendingSeekTarget ?? _position);
+        : (_seekState.pendingSeekTarget ?? _position);
     if (pos.inSeconds <= 0) return;
     if (_isOfflineMode) {
       widget.onOfflineProgress?.call(
@@ -1306,8 +1393,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         playing: _playing,
         loading: _loading,
         hasSource: _activeSource != null,
-        scrubbing: _scrubbing,
-        horizontalSeeking: _horizontalSeeking,
+        scrubbing: _seekState.scrubbing,
+        horizontalSeeking: _seekState.horizontalSeeking,
         elapsedSinceProgress: elapsed,
       )) {
         _promotePendingStreamError();
@@ -1360,7 +1447,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   void _scheduleHideControls() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _playing && !_loading && !_scrubbing && !_horizontalSeeking) {
+      if (mounted &&
+          _playing &&
+          !_loading &&
+          !_seekState.scrubbing &&
+          !_seekState.horizontalSeeking) {
         setState(() => _controlsVisible = false);
       }
     });
@@ -1456,8 +1547,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     if (clamped > Duration.zero) {
       _lastResumePosition = clamped;
     }
-    _pendingSeekTarget = clamped;
-    _pendingSeekUntil = DateTime.now().add(const Duration(milliseconds: 700));
+    _seekState.setPendingSeek(clamped);
     if (mounted) {
       setState(() {
         _position = clamped;
@@ -1610,58 +1700,53 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       return;
     }
     _hideTimer?.cancel();
-    _horizontalSeeking = true;
-    _dragStartPosition = _displayPosition;
-    _dragAccumulatedDx = 0.0;
-    _dragPreviewPosition = _dragStartPosition;
+    _seekState.beginHorizontalDrag(_position);
   }
 
   void _onHorizontalDragUpdate(double dx, double width) {
-    if (!_horizontalSeeking || _duration <= Duration.zero || width <= 0) return;
-    _dragAccumulatedDx += dx;
-    final durMs = _duration.inMilliseconds.toDouble();
-    final maxWindowMs = math.min(durMs, math.max(60000.0, math.min(180000.0, durMs * 0.35)));
-    final deltaMs = (_dragAccumulatedDx / width) * maxWindowMs;
-    final targetMs = (_dragStartPosition.inMilliseconds + deltaMs).clamp(0.0, durMs);
-    final nextPos = Duration(milliseconds: targetMs.round());
-    final deltaSec = (nextPos - _dragStartPosition).inSeconds;
+    final update = _seekState.updateHorizontalDrag(
+      dx: dx,
+      width: width,
+      duration: _duration,
+    );
+    if (update == null) return;
+    final deltaSec = update.deltaSeconds;
     final deltaLabel = deltaSec >= 0 ? '+${deltaSec}s' : '${deltaSec}s';
-    setState(() => _dragPreviewPosition = nextPos);
+    setState(() {});
     _showGestureHud(
       icon: deltaSec >= 0 ? CupertinoIcons.forward_fill : CupertinoIcons.backward_fill,
-      title: '${_formatVideoDuration(nextPos)} / ${_formatVideoDuration(_duration)}',
+      title: '${_formatVideoDuration(update.position)} / ${_formatVideoDuration(_duration)}',
       subtitle: deltaLabel,
-      progress: targetMs / durMs,
+      progress: update.progress,
     );
   }
 
   void _onHorizontalDragEnd() {
-    if (!_horizontalSeeking) return;
-    final target = _dragPreviewPosition;
-    _horizontalSeeking = false;
+    if (!_seekState.horizontalSeeking) return;
+    final target = _seekState.endHorizontalDrag();
     _clearGestureHud();
-    if ((target - _dragStartPosition).inMilliseconds.abs() >= 300) {
+    if (target != null) {
       unawaited(HapticFeedback.selectionClick());
       _commitSeek(target);
+    } else if (mounted) {
+      setState(() {});
     }
     _scheduleHideControls();
   }
 
   void _abortActiveGestures() {
     _endLongPressBoost(restoreRate: true);
-    _horizontalSeeking = false;
+    _seekState.abort();
     _verticalDragging = false;
     _gestureHudTimer?.cancel();
     if (mounted) {
       setState(() {
-        _scrubbing = false;
         _gestureHudIcon = null;
         _gestureHudTitle = '';
         _gestureHudSubtitle = '';
         _gestureHudProgress = null;
       });
     } else {
-      _scrubbing = false;
       _gestureHudIcon = null;
       _gestureHudTitle = '';
       _gestureHudSubtitle = '';
@@ -1954,11 +2039,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         _sources = const [];
         if (startPos != null) {
           _position = startPos;
-          _pendingSeekTarget = startPos;
-          _pendingSeekUntil = DateTime.now().add(const Duration(seconds: 3));
+          _seekState.setPendingSeek(startPos, window: const Duration(seconds: 3));
         } else {
-          _pendingSeekTarget = null;
-          _pendingSeekUntil = null;
+          _seekState.clearPendingSeek();
         }
         _loading = false;
         _error = null;
@@ -2082,11 +2165,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         _duration = Duration.zero;
         _buffered = Duration.zero;
         if (startPos != null) {
-          _pendingSeekTarget = startPos;
-          _pendingSeekUntil = DateTime.now().add(const Duration(seconds: 3));
+          _seekState.setPendingSeek(startPos, window: const Duration(seconds: 3));
         } else {
-          _pendingSeekTarget = null;
-          _pendingSeekUntil = null;
+          _seekState.clearPendingSeek();
         }
         _errorAtPosition = Duration.zero;
         _errorAtBuffered = Duration.zero;
@@ -2137,8 +2218,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       _position = Duration.zero;
       _duration = Duration.zero;
       _buffered = Duration.zero;
-      _pendingSeekTarget = null;
-      _pendingSeekUntil = null;
+      _seekState.clearPendingSeek();
       _errorAtPosition = Duration.zero;
       _errorAtBuffered = Duration.zero;
       _loading = true;
@@ -2341,19 +2421,37 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     required String label,
     required VoidCallback? onPressed,
   }) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      minimumSize: Size.zero,
-      onPressed: () {
-        onPressed?.call();
-        _scheduleHideControls();
-      },
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: CupertinoColors.white,
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
+    return MouseRegion(
+      cursor: onPressed != null ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onPressed == null
+            ? null
+            : () {
+                onPressed();
+                _scheduleHideControls();
+              },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0x520F1920),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: CupertinoColors.white.withValues(alpha: 0.20),
+              width: 0.7,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: onPressed != null
+                  ? CupertinoColors.white
+                  : CupertinoColors.white.withValues(alpha: 0.45),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         ),
       ),
     );
@@ -2926,22 +3024,19 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                                                 _duration > Duration.zero,
                                             onScrubStart: () {
                                               _hideTimer?.cancel();
-                                              setState(() {
-                                                _scrubbing = true;
-                                                _scrubPosition = _displayPosition;
-                                              });
+                                              setState(() => _seekState.beginScrub(_position));
                                             },
                                             onScrubUpdate: (pos) {
-                                              setState(() => _scrubPosition = pos);
+                                              setState(() => _seekState.updateScrub(pos));
                                             },
                                             onScrubCancel: () {
-                                              if (mounted && _scrubbing) {
-                                                setState(() => _scrubbing = false);
+                                              if (mounted && _seekState.scrubbing) {
+                                                setState(() => _seekState.endScrub());
                                                 _scheduleHideControls();
                                               }
                                             },
                                             onSeek: (target) {
-                                              setState(() => _scrubbing = false);
+                                              setState(() => _seekState.endScrub());
                                               _commitSeek(target);
                                               _scheduleHideControls();
                                             },

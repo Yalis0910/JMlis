@@ -23,13 +23,51 @@ enum BrowserSessionMode {
 /// - Persistent Windows WebView2 `WebViewEnvironment` bound to `CookieManager`
 ///   so `HttpOnly` `cf_clearance` and login cookies survive restarts.
 /// - Zero JS bridge handlers registered inside the untrusted WebView.
-/// - Strict origin allowlist (+ `challenges.cloudflare.com` subframes).
-/// - Syncs both cookies and the matching real WebView User-Agent back to the
-///   plugin's isolated `PluginHostBridge`.
+/// - Strict origin allowlist (+ trusted verification subframes, and trusted
+///   OAuth / plugin-declared `loginDomains` during interactive login only).
+/// - Syncs both cookies (strictly scoped to `plugin.manifest.domains`) and the
+///   matching real WebView User-Agent back to the plugin's isolated
+///   `PluginHostBridge`.
 class BrowserTransport {
   BrowserTransport._();
 
   static final BrowserTransport instance = BrowserTransport._();
+
+  static const List<String> _trustedLoginOAuthDomains = [
+    // Google OAuth / GSI
+    'accounts.google.com',
+    'accounts.youtube.com',
+    'gds.google.com',
+    'myaccount.google.com',
+    'apis.google.com',
+    'content.googleapis.com',
+    'ssl.gstatic.com',
+    'www.google.com',
+    // Apple Sign In
+    'appleid.apple.com',
+    'account.apple.com',
+    'idmsa.apple.com',
+    'gsa.apple.com',
+    'appleid.cdn-apple.com',
+  ];
+
+  static const List<String> _trustedVerificationSubframeDomains = [
+    'challenges.cloudflare.com',
+    'arkoselabs.com',
+    'funcaptcha.com',
+    'hcaptcha.com',
+    'recaptcha.net',
+    'www.google.com',
+    'gstatic.com',
+    'withpersona.com',
+    'geetest.com',
+  ];
+
+  static const Set<String> _supportedMediaPermissionValues = {
+    'CAMERA',
+    'MICROPHONE',
+    'CAMERA_AND_MICROPHONE',
+  };
 
   final Map<String, WebViewEnvironment> _webViewEnvs = {};
   final Map<String, Future<WebViewEnvironment?>> _envFutures = {};
@@ -40,6 +78,122 @@ class BrowserTransport {
         .where((d) => d.isNotEmpty)
         .toSet()
         .toList(growable: false);
+  }
+
+  /// Resolves the navigation allowlist for the interactive WebView.
+  ///
+  /// In [BrowserSessionMode.login], expands beyond [pluginDomains] with valid
+  /// public [loginDomains] and trusted OAuth provider domains (Google / Apple).
+  /// Cookie extraction always remains strictly scoped to [pluginDomains].
+  @visibleForTesting
+  static List<String> navigationDomainsForMode({
+    required List<String> pluginDomains,
+    List<String> loginDomains = const [],
+    required BrowserSessionMode mode,
+  }) {
+    final out = <String>[];
+    final seen = <String>{};
+    void add(String raw) {
+      final host = raw.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+      if (host.isEmpty) return;
+      if (seen.add(host)) out.add(host);
+    }
+
+    for (final d in _normalizeDomains(pluginDomains)) {
+      add(d);
+    }
+    if (mode == BrowserSessionMode.login) {
+      for (final d in _normalizeDomains(loginDomains)) {
+        try {
+          PluginUrlGuard.validateUrl(Uri(scheme: 'https', host: d));
+          add(d);
+        } catch (_) {}
+      }
+      for (final d in _trustedLoginOAuthDomains) {
+        add(d);
+      }
+    }
+    return List<String>.unmodifiable(out);
+  }
+
+  /// Checks whether a main-frame or subframe navigation is allowed in the
+  /// interactive WebView.
+  @visibleForTesting
+  static bool isNavigationAllowed({
+    required Uri? uri,
+    required bool isMainFrame,
+    required List<String> allowedNavigationDomains,
+    required BrowserSessionMode mode,
+    bool allowAboutBlank = false,
+  }) {
+    if (uri == null) return false;
+    final raw = uri.toString().toLowerCase();
+    if (raw == 'about:blank') {
+      return allowAboutBlank || !isMainFrame;
+    }
+    try {
+      PluginUrlGuard.validateUrl(uri);
+    } catch (_) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (PluginUrlGuard.matchesDomain(host, allowedNavigationDomains)) {
+      return true;
+    }
+    if (!isMainFrame &&
+        PluginUrlGuard.matchesDomain(host, _trustedVerificationSubframeDomains)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Checks whether a `window.open` popup request is allowed.
+  @visibleForTesting
+  static bool isPopupWindowAllowed({
+    required Uri? uri,
+    required List<String> allowedNavigationDomains,
+    required BrowserSessionMode mode,
+  }) {
+    if (mode != BrowserSessionMode.login) return false;
+    if (uri == null) return true;
+    final raw = uri.toString().trim().toLowerCase();
+    if (raw.isEmpty || raw == 'about:blank') return true;
+    return isNavigationAllowed(
+      uri: uri,
+      isMainFrame: true,
+      allowedNavigationDomains: allowedNavigationDomains,
+      mode: mode,
+    );
+  }
+
+  /// Checks whether an origin may prompt the user for camera/microphone access.
+  @visibleForTesting
+  static bool isMediaPermissionOriginAllowed({
+    required Uri? origin,
+    required List<String> allowedNavigationDomains,
+  }) {
+    if (origin == null) return false;
+    try {
+      PluginUrlGuard.validateUrl(origin);
+    } catch (_) {
+      return false;
+    }
+    final host = origin.host.toLowerCase();
+    return PluginUrlGuard.matchesDomain(host, allowedNavigationDomains) ||
+        PluginUrlGuard.matchesDomain(host, _trustedVerificationSubframeDomains);
+  }
+
+  /// Returns true only if all requested permission resources are supported
+  /// camera/microphone permissions. Uses `toValue()` to avoid platform-interface
+  /// equality quirks.
+  @visibleForTesting
+  static bool isSupportedMediaPermissionRequest(
+    List<PermissionResourceType> resources,
+  ) {
+    return resources.isNotEmpty &&
+        resources.every(
+          (r) => _supportedMediaPermissionValues.contains(r.toValue()),
+        );
   }
 
   /// Hosts that may hold cookies for the declared plugin domains. Host-only
@@ -262,8 +416,13 @@ class BrowserTransport {
     if (uri == null) {
       throw const PluginException(PluginErrorCode.config, '仅支持打开公网 HTTPS 验证或登录页面');
     }
-    final allowed = _normalizeDomains(plugin.manifest.domains);
-    PluginUrlGuard.validateUrl(uri, allowedDomains: allowed);
+    final cookieDomains = _normalizeDomains(plugin.manifest.domains);
+    final navigationDomains = navigationDomainsForMode(
+      pluginDomains: cookieDomains,
+      loginDomains: plugin.manifest.account?.loginDomains ?? const [],
+      mode: mode,
+    );
+    PluginUrlGuard.validateUrl(uri, allowedDomains: navigationDomains);
 
     final result = await Navigator.of(context, rootNavigator: true).push<bool>(
       CupertinoPageRoute(
@@ -275,7 +434,8 @@ class BrowserTransport {
                   ? '${plugin.manifest.name} · 网页登录'
                   : '${plugin.manifest.name} · 安全验证'),
           initialUrl: uri.toString(),
-          allowedDomains: allowed,
+          cookieDomains: cookieDomains,
+          navigationDomains: navigationDomains,
           requiredCookies: requiredCookies,
           mode: mode,
           bridge: bridge,
@@ -286,11 +446,89 @@ class BrowserTransport {
   }
 }
 
+Future<PermissionResponse> _handleInteractivePermissionRequest({
+  required BuildContext context,
+  required bool Function() isMounted,
+  required PermissionRequest request,
+  required List<String> navigationDomains,
+  required Set<String> grantedMediaPermissions,
+}) async {
+  final origin = Uri.tryParse(request.origin.toString());
+  if (!BrowserTransport.isMediaPermissionOriginAllowed(
+        origin: origin,
+        allowedNavigationDomains: navigationDomains,
+      ) ||
+      !BrowserTransport.isSupportedMediaPermissionRequest(request.resources)) {
+    return PermissionResponse(
+      resources: request.resources,
+      action: PermissionResponseAction.DENY,
+    );
+  }
+  final sortedValues = request.resources.map((r) => r.toValue()).toList()
+    ..sort();
+  final cacheKey = '${origin!.host.toLowerCase()}|${sortedValues.join(',')}';
+  if (grantedMediaPermissions.contains(cacheKey)) {
+    return PermissionResponse(
+      resources: request.resources,
+      action: PermissionResponseAction.GRANT,
+    );
+  }
+  if (!isMounted()) {
+    return PermissionResponse(
+      resources: request.resources,
+      action: PermissionResponseAction.DENY,
+    );
+  }
+  final labels = <String>[];
+  for (final value in sortedValues) {
+    final label = switch (value) {
+      'CAMERA' => '摄像头',
+      'MICROPHONE' => '麦克风',
+      'CAMERA_AND_MICROPHONE' => '摄像头与麦克风',
+      _ => value,
+    };
+    if (!labels.contains(label)) labels.add(label);
+  }
+  final resourceLabel = labels.join('、');
+  final approved = await showCupertinoDialog<bool>(
+    context: context,
+    builder: (dialogCtx) => CupertinoAlertDialog(
+      title: const Text('权限请求'),
+      content: Text(
+        '${origin.host} 请求访问$resourceLabel，用于完成登录或真人验证。是否允许？',
+      ),
+      actions: [
+        CupertinoDialogAction(
+          onPressed: () => Navigator.of(dialogCtx).pop(false),
+          child: const Text('拒绝'),
+        ),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.of(dialogCtx).pop(true),
+          child: const Text('允许'),
+        ),
+      ],
+    ),
+  );
+  if (approved == true) {
+    grantedMediaPermissions.add(cacheKey);
+    return PermissionResponse(
+      resources: request.resources,
+      action: PermissionResponseAction.GRANT,
+    );
+  }
+  return PermissionResponse(
+    resources: request.resources,
+    action: PermissionResponseAction.DENY,
+  );
+}
+
 class _InteractiveBrowserPage extends StatefulWidget {
   final String pluginKey;
   final String title;
   final String initialUrl;
-  final List<String> allowedDomains;
+  final List<String> cookieDomains;
+  final List<String> navigationDomains;
   final List<String> requiredCookies;
   final BrowserSessionMode mode;
   final PluginHostBridge bridge;
@@ -299,7 +537,8 @@ class _InteractiveBrowserPage extends StatefulWidget {
     required this.pluginKey,
     required this.title,
     required this.initialUrl,
-    required this.allowedDomains,
+    required this.cookieDomains,
+    required this.navigationDomains,
     required this.requiredCookies,
     required this.mode,
     required this.bridge,
@@ -317,6 +556,7 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
   bool _syncing = false;
   String _currentHost = '';
   double _progress = 0;
+  final Set<String> _grantedMediaPermissions = <String>{};
 
   @override
   void initState() {
@@ -356,7 +596,7 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
       } catch (_) {}
       await BrowserTransport.instance.syncCookiesAndUaToBridge(
         bridge: widget.bridge,
-        domains: widget.allowedDomains,
+        domains: widget.cookieDomains,
         userAgent: ua,
         currentHost: currentHost,
       );
@@ -364,7 +604,7 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
         try {
           final host = currentHost ?? '';
           if (host.isNotEmpty &&
-              PluginUrlGuard.matchesDomain(host, widget.allowedDomains)) {
+              PluginUrlGuard.matchesDomain(host, widget.cookieDomains)) {
             final rawTokens = await _controller?.evaluateJavascript(
               source: '''
                 (function(){
@@ -415,7 +655,7 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
       if (widget.mode == BrowserSessionMode.challenge) {
         final url = await ctrl.getUrl();
         final host = url?.host.toLowerCase() ?? '';
-        if (!PluginUrlGuard.matchesDomain(host, widget.allowedDomains)) return;
+        if (!PluginUrlGuard.matchesDomain(host, widget.cookieDomains)) return;
         final isStillChallenge = await ctrl.evaluateJavascript(
           source: '''
             (function(){
@@ -435,7 +675,7 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
         final cm = BrowserTransport.instance._cookieManager(_env);
         final found = <String>{};
         for (final d in BrowserTransport.cookieQueryHosts(
-          widget.allowedDomains,
+          widget.cookieDomains,
           currentHost: currentHost.isNotEmpty ? currentHost : null,
         )) {
           final cookies = await cm.getCookies(url: WebUri('https://$d/'));
@@ -452,8 +692,36 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
     } catch (_) {}
   }
 
+  Future<void> _openPopupWindow(CreateWindowAction action) async {
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _InteractiveBrowserPopupPage(
+          windowId: action.windowId,
+          env: _env,
+          title: widget.title,
+          initialHost: action.request.url?.host.isNotEmpty == true
+              ? action.request.url!.host
+              : _currentHost,
+          navigationDomains: widget.navigationDomains,
+          mode: widget.mode,
+          grantedMediaPermissions: _grantedMediaPermissions,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    unawaited(_checkAutoComplete());
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 1500), () {
+        if (mounted) unawaited(_checkAutoComplete());
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final allowPopups = widget.mode == BrowserSessionMode.login;
     return CupertinoPageScaffold(
       backgroundColor: LiquidTokens.canvas(context),
       navigationBar: CupertinoNavigationBar(
@@ -528,8 +796,8 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
                       initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl)),
                       initialSettings: InAppWebViewSettings(
                         javaScriptEnabled: true,
-                        javaScriptCanOpenWindowsAutomatically: false,
-                        supportMultipleWindows: false,
+                        javaScriptCanOpenWindowsAutomatically: allowPopups,
+                        supportMultipleWindows: allowPopups,
                         useShouldOverrideUrlLoading: true,
                         allowFileAccess: false,
                         allowContentAccess: false,
@@ -545,7 +813,9 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
                         if (mounted) {
                           setState(() {
                             _loading = true;
-                            _currentHost = url?.host ?? _currentHost;
+                            if (url != null && url.host.isNotEmpty) {
+                              _currentHost = url.host;
+                            }
                           });
                         }
                       },
@@ -553,27 +823,257 @@ class _InteractiveBrowserPageState extends State<_InteractiveBrowserPage> {
                         if (mounted) {
                           setState(() {
                             _loading = false;
-                            _currentHost = url?.host ?? _currentHost;
+                            if (url != null && url.host.isNotEmpty) {
+                              _currentHost = url.host;
+                            }
                           });
                         }
                         unawaited(_checkAutoComplete());
                       },
                       shouldOverrideUrlLoading: (_, navAction) async {
                         final reqUrl = navAction.request.url;
-                        if (reqUrl == null) return NavigationActionPolicy.CANCEL;
-                        final scheme = reqUrl.scheme.toLowerCase();
-                        final host = reqUrl.host.toLowerCase();
-                        if (scheme != 'https') return NavigationActionPolicy.CANCEL;
-                        final isMainFrame = navAction.isForMainFrame;
-                        if (!isMainFrame && (host == 'challenges.cloudflare.com' || host.endsWith('.challenges.cloudflare.com'))) {
-                          return NavigationActionPolicy.ALLOW;
-                        }
-                        if (PluginUrlGuard.matchesDomain(host, widget.allowedDomains)) {
-                          return NavigationActionPolicy.ALLOW;
-                        }
-                        return NavigationActionPolicy.CANCEL;
+                        final parsed = reqUrl != null ? Uri.tryParse(reqUrl.toString()) : null;
+                        final allowed = BrowserTransport.isNavigationAllowed(
+                          uri: parsed,
+                          isMainFrame: navAction.isForMainFrame,
+                          allowedNavigationDomains: widget.navigationDomains,
+                          mode: widget.mode,
+                        );
+                        return allowed
+                            ? NavigationActionPolicy.ALLOW
+                            : NavigationActionPolicy.CANCEL;
                       },
+                      onCreateWindow: allowPopups
+                          ? (_, createWindowAction) async {
+                              final reqUrl = createWindowAction.request.url;
+                              final parsed =
+                                  reqUrl != null ? Uri.tryParse(reqUrl.toString()) : null;
+                              if (!BrowserTransport.isPopupWindowAllowed(
+                                uri: parsed,
+                                allowedNavigationDomains: widget.navigationDomains,
+                                mode: widget.mode,
+                              )) {
+                                return false;
+                              }
+                              unawaited(_openPopupWindow(createWindowAction));
+                              return true;
+                            }
+                          : null,
+                      onPermissionRequest: (_, permissionRequest) =>
+                          _handleInteractivePermissionRequest(
+                        context: context,
+                        isMounted: () => mounted,
+                        request: permissionRequest,
+                        navigationDomains: widget.navigationDomains,
+                        grantedMediaPermissions: _grantedMediaPermissions,
+                      ),
                     ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InteractiveBrowserPopupPage extends StatefulWidget {
+  final int windowId;
+  final WebViewEnvironment? env;
+  final String title;
+  final String initialHost;
+  final List<String> navigationDomains;
+  final BrowserSessionMode mode;
+  final Set<String> grantedMediaPermissions;
+
+  const _InteractiveBrowserPopupPage({
+    required this.windowId,
+    required this.env,
+    required this.title,
+    required this.initialHost,
+    required this.navigationDomains,
+    required this.mode,
+    required this.grantedMediaPermissions,
+  });
+
+  @override
+  State<_InteractiveBrowserPopupPage> createState() =>
+      _InteractiveBrowserPopupPageState();
+}
+
+class _InteractiveBrowserPopupPageState
+    extends State<_InteractiveBrowserPopupPage> {
+  InAppWebViewController? _controller;
+  bool _loading = true;
+  bool _closed = false;
+  String _currentHost = '';
+  double _progress = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentHost = widget.initialHost;
+  }
+
+  void _closePopup() {
+    if (_closed || !mounted) return;
+    _closed = true;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _openNestedPopup(CreateWindowAction action) async {
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _InteractiveBrowserPopupPage(
+          windowId: action.windowId,
+          env: widget.env,
+          title: widget.title,
+          initialHost: action.request.url?.host.isNotEmpty == true
+              ? action.request.url!.host
+              : _currentHost,
+          navigationDomains: widget.navigationDomains,
+          mode: widget.mode,
+          grantedMediaPermissions: widget.grantedMediaPermissions,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final allowPopups = widget.mode == BrowserSessionMode.login;
+    return CupertinoPageScaffold(
+      backgroundColor: LiquidTokens.canvas(context),
+      navigationBar: CupertinoNavigationBar(
+        leading: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: _closePopup,
+          child: const Text('关闭'),
+        ),
+        middle: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              widget.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            if (_currentHost.isNotEmpty)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(CupertinoIcons.lock_fill, size: 10),
+                  const SizedBox(width: 3),
+                  Text(
+                    _currentHost,
+                    style: TextStyle(fontSize: 10.5, color: LiquidTokens.muted(context)),
+                  ),
+                ],
+              ),
+          ],
+        ),
+        trailing: CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          minimumSize: Size.zero,
+          onPressed: () => _controller?.reload(),
+          child: const Icon(CupertinoIcons.refresh, size: 18),
+        ),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            if (_loading && _progress < 1.0)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FractionallySizedBox(
+                  widthFactor: _progress.clamp(0.05, 1.0),
+                  child: Container(
+                    height: 2,
+                    color: LiquidTokens.accentStrong(context),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: InAppWebView(
+                windowId: widget.windowId,
+                webViewEnvironment: widget.env,
+                initialSettings: InAppWebViewSettings(
+                  javaScriptEnabled: true,
+                  javaScriptCanOpenWindowsAutomatically: allowPopups,
+                  supportMultipleWindows: allowPopups,
+                  useShouldOverrideUrlLoading: true,
+                  allowFileAccess: false,
+                  allowContentAccess: false,
+                  transparentBackground: false,
+                ),
+                onWebViewCreated: (ctrl) {
+                  _controller = ctrl;
+                },
+                onProgressChanged: (_, p) {
+                  if (mounted) setState(() => _progress = p / 100.0);
+                },
+                onLoadStart: (_, url) {
+                  if (mounted) {
+                    setState(() {
+                      _loading = true;
+                      if (url != null && url.host.isNotEmpty) {
+                        _currentHost = url.host;
+                      }
+                    });
+                  }
+                },
+                onLoadStop: (_, url) {
+                  if (mounted) {
+                    setState(() {
+                      _loading = false;
+                      if (url != null && url.host.isNotEmpty) {
+                        _currentHost = url.host;
+                      }
+                    });
+                  }
+                },
+                onCloseWindow: (_) => _closePopup(),
+                shouldOverrideUrlLoading: (_, navAction) async {
+                  final reqUrl = navAction.request.url;
+                  final parsed = reqUrl != null ? Uri.tryParse(reqUrl.toString()) : null;
+                  final allowed = BrowserTransport.isNavigationAllowed(
+                    uri: parsed,
+                    isMainFrame: navAction.isForMainFrame,
+                    allowedNavigationDomains: widget.navigationDomains,
+                    mode: widget.mode,
+                    allowAboutBlank: true,
+                  );
+                  return allowed
+                      ? NavigationActionPolicy.ALLOW
+                      : NavigationActionPolicy.CANCEL;
+                },
+                onCreateWindow: allowPopups
+                    ? (_, createWindowAction) async {
+                        final reqUrl = createWindowAction.request.url;
+                        final parsed =
+                            reqUrl != null ? Uri.tryParse(reqUrl.toString()) : null;
+                        if (!BrowserTransport.isPopupWindowAllowed(
+                          uri: parsed,
+                          allowedNavigationDomains: widget.navigationDomains,
+                          mode: widget.mode,
+                        )) {
+                          return false;
+                        }
+                        unawaited(_openNestedPopup(createWindowAction));
+                        return true;
+                      }
+                    : null,
+                onPermissionRequest: (_, permissionRequest) =>
+                    _handleInteractivePermissionRequest(
+                  context: context,
+                  isMounted: () => mounted,
+                  request: permissionRequest,
+                  navigationDomains: widget.navigationDomains,
+                  grantedMediaPermissions: widget.grantedMediaPermissions,
+                ),
+              ),
             ),
           ],
         ),

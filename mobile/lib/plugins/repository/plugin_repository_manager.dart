@@ -16,8 +16,7 @@ import '../models/plugin_models.dart';
 import '../runtime/plugin_runtime_pool.dart';
 import '../security/plugin_url_guard.dart';
 
-/// Manages multi-repository plugin subscriptions, GitHub Raw mirror prefixes,
-/// SHA-256 verification, blank sandbox manifest probing, transactional installs
+/// Manages multi-repository plugin subscriptions, SHA-256 verification, blank sandbox manifest probing, transactional installs
 /// with crash rollback, origin pinning, local dev hot-reload, and desensitized
 /// export/import.
 class PluginRepositoryManager {
@@ -26,7 +25,6 @@ class PluginRepositoryManager {
 
   static const _kReposPref = 'jmlis_plugin_repos_v1';
   static const _kInstalledPref = 'jmlis_plugin_installed_v1';
-  static const _kMirrorPrefixPref = 'jmlis_plugin_mirror_prefix_v1';
   static const _kSettingsPrefix = 'jmlis_plugin_settings_v1_';
 
   final Directory? _customBaseDir;
@@ -42,7 +40,6 @@ class PluginRepositoryManager {
   Future<void>? _initFuture;
   final Map<String, Future<void>> _installLocks = {};
 
-  String _mirrorPrefix = '';
   final List<PluginRepoSubscription> _repos = [];
   final Map<String, InstalledPluginRecord> _installed = {};
   final Map<String, Map<String, dynamic>> _pluginSettings = {};
@@ -81,7 +78,10 @@ class PluginRepositoryManager {
     return dio;
   }
 
-  Future<Response<String>> _getTextWithSafeRedirects(String initialUrl) async {
+  Future<Response<String>> _getTextWithSafeRedirects(
+    String initialUrl, {
+    bool bypassCache = false,
+  }) async {
     final parsed = Uri.tryParse(initialUrl.trim());
     if (parsed == null) {
       throw PluginException(PluginErrorCode.config, '无效地址: $initialUrl');
@@ -112,6 +112,9 @@ class PluginRepositoryManager {
           responseType: ResponseType.plain,
           followRedirects: false,
           validateStatus: (_) => true,
+          headers: bypassCache
+              ? const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'}
+              : null,
         ),
       );
       final status = resp.statusCode ?? 0;
@@ -128,7 +131,6 @@ class PluginRepositoryManager {
     throw const PluginException(PluginErrorCode.http, '重定向次数过多');
   }
 
-  String get mirrorPrefix => _mirrorPrefix;
   List<PluginRepoSubscription> get repos => List.unmodifiable(_repos);
   List<InstalledPluginRecord> get installedPlugins =>
       _installed.values.toList(growable: false);
@@ -174,7 +176,6 @@ class PluginRepositoryManager {
     final future = () async {
       await _resolveBaseDir();
       final prefs = await _resolvePrefs();
-      _mirrorPrefix = prefs.getString(_kMirrorPrefixPref) ?? '';
 
       _repos.clear();
       final rawRepos = prefs.getString(_kReposPref);
@@ -247,22 +248,6 @@ class PluginRepositoryManager {
     );
   }
 
-  Future<void> setMirrorPrefix(String prefix) async {
-    final clean = prefix.trim();
-    if (clean.isNotEmpty) {
-      final uri = Uri.tryParse(clean);
-      if (uri == null || uri.scheme.toLowerCase() != 'https') {
-        throw const PluginException(PluginErrorCode.config, '镜像前缀必须是合法的 HTTPS 地址');
-      }
-      PluginUrlGuard.validateUrl(uri);
-      _mirrorPrefix = clean.endsWith('/') ? clean : '$clean/';
-    } else {
-      _mirrorPrefix = '';
-    }
-    final prefs = await _resolvePrefs();
-    await prefs.setString(_kMirrorPrefixPref, _mirrorPrefix);
-  }
-
   /// Normalizes `owner/repo`, `owner/repo@branch`, GitHub URL, or direct `index.json`.
   static String normalizeRepoUrl(String rawInput) {
     final input = rawInput.trim();
@@ -309,17 +294,6 @@ class PluginRepositoryManager {
     throw PluginException(PluginErrorCode.config, '无法识别的仓库格式: $input');
   }
 
-  String applyMirrorPrefix(String rawUrl) {
-    if (_mirrorPrefix.isEmpty) return rawUrl;
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null) return rawUrl;
-    final host = uri.host.toLowerCase();
-    if (host == 'raw.githubusercontent.com' || host == 'github.com') {
-      return '$_mirrorPrefix$rawUrl';
-    }
-    return rawUrl;
-  }
-
   PluginCompatStatus evaluateCompatibility({
     required int apiVersion,
     required String minAppVersion,
@@ -347,8 +321,7 @@ class PluginRepositoryManager {
   }
 
   Future<PluginRepoIndex> fetchRepoIndex(String normalizedRepoUrl) async {
-    final fetchUrl = applyMirrorPrefix(normalizedRepoUrl);
-    final resp = await _getTextWithSafeRedirects(fetchUrl);
+    final resp = await _getTextWithSafeRedirects(normalizedRepoUrl, bypassCache: true);
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       throw PluginException(
         PluginErrorCode.http,
@@ -451,13 +424,12 @@ class PluginRepositoryManager {
     }
   }
 
-  Future<InstalledPluginRecord> _installFromRepoLocked({
+  void _validateEntryForInstall({
+    required InstalledPluginRecord? existing,
     required String safeKey,
     required String normalizedRepoUrl,
     required PluginRepoEntry entry,
-  }) async {
-    final existing = _installed[safeKey];
-
+  }) {
     if (existing != null) {
       if (existing.localDevDir != null) {
         throw const PluginException(
@@ -498,6 +470,22 @@ class PluginRepositoryManager {
         '${entry.maxAppVersion != null ? ' 且 < ${entry.maxAppVersion}' : ''}',
       );
     }
+  }
+
+  Future<InstalledPluginRecord> _installFromRepoLocked({
+    required String safeKey,
+    required String normalizedRepoUrl,
+    required PluginRepoEntry entry,
+  }) async {
+    final existing = _installed[safeKey];
+    var activeEntry = entry;
+
+    _validateEntryForInstall(
+      existing: existing,
+      safeKey: safeKey,
+      normalizedRepoUrl: normalizedRepoUrl,
+      entry: activeEntry,
+    );
 
     final txDir = await _txDir;
     await txDir.create(recursive: true);
@@ -510,24 +498,24 @@ class PluginRepositoryManager {
       await targetFile.copy(backupFile.path);
     }
 
+    final hadBackup = await backupFile.exists();
+    final startedAtMs = DateTime.now().millisecondsSinceEpoch;
     await txFile.writeAsString(
       jsonEncode({
         'key': safeKey,
         'status': 'pending',
-        'hadBackup': await backupFile.exists(),
+        'hadBackup': hadBackup,
         'targetPath': targetFile.path,
         'backupPath': backupFile.path,
-        'targetSha256': entry.sha256.toLowerCase(),
-        'startedAtMs': DateTime.now().millisecondsSinceEpoch,
+        'targetSha256': activeEntry.sha256.toLowerCase(),
+        'startedAtMs': startedAtMs,
       }),
       flush: true,
     );
 
     try {
-      final scriptUrl = applyMirrorPrefix(
-        _resolvePluginScriptUrl(normalizedRepoUrl, entry.file),
-      );
-      final resp = await _getTextWithSafeRedirects(scriptUrl);
+      final scriptUrl = _resolvePluginScriptUrl(normalizedRepoUrl, activeEntry.file);
+      final resp = await _getTextWithSafeRedirects(scriptUrl, bypassCache: true);
       if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
         throw PluginException(
           PluginErrorCode.http,
@@ -535,9 +523,82 @@ class PluginRepositoryManager {
           statusCode: resp.statusCode,
         );
       }
-      final source = resp.data ?? '';
-      final actualHash = computeSha256Hex(source);
-      if (entry.sha256.isEmpty || actualHash != entry.sha256.toLowerCase()) {
+      var source = resp.data ?? '';
+      var actualHash = computeSha256Hex(source);
+      if (activeEntry.sha256.isEmpty || actualHash != activeEntry.sha256.toLowerCase()) {
+        // Cached repo index may be stale; do one best-effort live refresh before failing.
+        PluginRepoIndex? freshIndex;
+        try {
+          freshIndex = await fetchRepoIndex(normalizedRepoUrl);
+        } catch (_) {}
+        final freshEntry =
+            freshIndex?.plugins.where((e) => e.key == safeKey).firstOrNull;
+        if (freshEntry != null) {
+          final fileChanged = freshEntry.file != activeEntry.file;
+          if (fileChanged) {
+            _validateEntryForInstall(
+              existing: existing,
+              safeKey: safeKey,
+              normalizedRepoUrl: normalizedRepoUrl,
+              entry: freshEntry,
+            );
+            final freshScriptUrl =
+                _resolvePluginScriptUrl(normalizedRepoUrl, freshEntry.file);
+            final freshResp =
+                await _getTextWithSafeRedirects(freshScriptUrl, bypassCache: true);
+            if ((freshResp.statusCode ?? 0) < 200 ||
+                (freshResp.statusCode ?? 0) >= 300) {
+              throw PluginException(
+                PluginErrorCode.http,
+                '下载插件脚本失败 (HTTP ${freshResp.statusCode})',
+                statusCode: freshResp.statusCode,
+              );
+            }
+            source = freshResp.data ?? '';
+            actualHash = computeSha256Hex(source);
+          }
+          if (freshEntry.sha256.isNotEmpty &&
+              actualHash == freshEntry.sha256.toLowerCase()) {
+            if (!fileChanged) {
+              _validateEntryForInstall(
+                existing: existing,
+                safeKey: safeKey,
+                normalizedRepoUrl: normalizedRepoUrl,
+                entry: freshEntry,
+              );
+            }
+            activeEntry = freshEntry;
+            final repoIdx =
+                _repos.indexWhere((r) => r.normalizedUrl == normalizedRepoUrl);
+            if (repoIdx >= 0 && freshIndex != null) {
+              _repos[repoIdx] = PluginRepoSubscription(
+                normalizedUrl: normalizedRepoUrl,
+                name: freshIndex.name.isNotEmpty
+                    ? freshIndex.name
+                    : normalizedRepoUrl,
+                repoId: freshIndex.repoId,
+                description: freshIndex.description,
+                updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+                lastIndex: freshIndex,
+              );
+              await _saveRepos();
+            }
+            await txFile.writeAsString(
+              jsonEncode({
+                'key': safeKey,
+                'status': 'pending',
+                'hadBackup': hadBackup,
+                'targetPath': targetFile.path,
+                'backupPath': backupFile.path,
+                'targetSha256': activeEntry.sha256.toLowerCase(),
+                'startedAtMs': startedAtMs,
+              }),
+              flush: true,
+            );
+          }
+        }
+      }
+      if (activeEntry.sha256.isEmpty || actualHash != activeEntry.sha256.toLowerCase()) {
         throw const PluginException(
           PluginErrorCode.blocked,
           'SHA-256 校验失败，已拒绝安装（脚本可能被篡改或索引已过期）',
@@ -547,17 +608,17 @@ class PluginRepositoryManager {
       // Blank sandbox probe (no init(), no network)
       final manifest = await _runtimePool.probeManifest(source);
       if (manifest.key != safeKey ||
-          manifest.version != entry.version ||
-          manifest.type != entry.type ||
-          manifest.minAppVersion != entry.minAppVersion ||
+          manifest.version != activeEntry.version ||
+          manifest.type != activeEntry.type ||
+          manifest.minAppVersion != activeEntry.minAppVersion ||
           manifest.apiVersion != supportedApiVersion) {
         throw const PluginException(
           PluginErrorCode.blocked,
           '插件脚本元数据与仓库索引不一致，已中止安装',
         );
       }
-      if (entry.type == PluginMediaType.mixed && entry.mediaTypes.isNotEmpty) {
-        final entrySet = entry.effectiveMediaTypes.toSet();
+      if (activeEntry.type == PluginMediaType.mixed && activeEntry.mediaTypes.isNotEmpty) {
+        final entrySet = activeEntry.effectiveMediaTypes.toSet();
         final manifestSet = manifest.effectiveMediaTypes.toSet();
         if (entrySet.length != manifestSet.length ||
             !entrySet.containsAll(manifestSet)) {
@@ -567,8 +628,8 @@ class PluginRepositoryManager {
           );
         }
       }
-      if (entry.domains.isNotEmpty) {
-        final declared = entry.domains.map((d) => d.trim().toLowerCase()).toSet();
+      if (activeEntry.domains.isNotEmpty) {
+        final declared = activeEntry.domains.map((d) => d.trim().toLowerCase()).toSet();
         for (final dom in manifest.domains) {
           final norm = dom.trim().toLowerCase();
           if (!declared.contains(norm)) {
@@ -834,7 +895,6 @@ class PluginRepositoryManager {
     }
     return {
       'format': 'jmlis-plugins-v1',
-      'mirrorPrefix': _mirrorPrefix,
       'repos': _repos.map((r) => r.normalizedUrl).toList(growable: false),
       'plugins': exportedPlugins,
     };
@@ -863,11 +923,6 @@ class PluginRepositoryManager {
     final decoded = jsonDecode(jsonStr);
     if (decoded is! Map || decoded['format'] != 'jmlis-plugins-v1') {
       throw const PluginException(PluginErrorCode.parse, '不支持的插件配置格式');
-    }
-
-    final mirror = decoded['mirrorPrefix']?.toString() ?? '';
-    if (mirror.isNotEmpty && _mirrorPrefix.isEmpty) {
-      await setMirrorPrefix(mirror);
     }
 
     var reposAdded = 0;

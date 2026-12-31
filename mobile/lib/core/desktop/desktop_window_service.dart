@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io' show exit;
 import 'dart:ui' show Brightness, Color, Offset, PlatformDispatcher, Rect;
 
-import 'package:flutter/foundation.dart' show ValueNotifier, VoidCallback;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, VoidCallback, visibleForTesting;
 import 'package:flutter/services.dart' show PhysicalKeyboardKey;
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:hotkey_manager/hotkey_manager.dart';
@@ -32,6 +33,29 @@ class DesktopWindowService {
 
   VoidCallback? onToggleCoverPrivacy;
   VoidCallback? onBossKeyHidden;
+  final Set<VoidCallback> _bossKeyHiddenListeners = <VoidCallback>{};
+
+  void addBossKeyHiddenListener(VoidCallback listener) {
+    _bossKeyHiddenListeners.add(listener);
+  }
+
+  void removeBossKeyHiddenListener(VoidCallback listener) {
+    _bossKeyHiddenListeners.remove(listener);
+  }
+
+  void _notifyBossKeyHidden() {
+    try {
+      onBossKeyHidden?.call();
+    } catch (_) {}
+    for (final listener in List<VoidCallback>.of(_bossKeyHiddenListeners)) {
+      try {
+        listener();
+      } catch (_) {}
+    }
+  }
+
+  @visibleForTesting
+  void dispatchBossKeyHiddenForTesting() => _notifyBossKeyHidden();
 
   String _trayShowHideLabel = '显示 / 隐藏 JMlis';
   String _trayTopLabel = '窗口置顶';
@@ -174,7 +198,7 @@ class DesktopWindowService {
       case WindowCloseRequestedEvent():
         if (!_quitting && minimizeToTrayNotifier.value) {
           event.request.cancel();
-          onBossKeyHidden?.call();
+          _notifyBossKeyHidden();
           try {
             w?.hide();
           } catch (_) {}
@@ -255,11 +279,15 @@ class DesktopWindowService {
       final w = _resolveWindow();
       if (w == null) return;
       try {
+        if (w.isMinimized || !w.isVisible) return;
         final isMax = w.isMaximized;
         final isFull = w.isFullScreen;
         if (!isMax && !isFull) {
           final pos = w.position.toOffset();
           final size = w.size.toSize();
+          if (!isPersistableWindowGeometry(position: pos, size: size)) {
+            return;
+          }
           _bounds = _bounds.copyWith(
             x: pos.dx,
             y: pos.dy,
@@ -511,7 +539,7 @@ class DesktopWindowService {
           !w.isMinimized &&
           (!requireFocusToHide || w.isFocused);
       if (shouldHide) {
-        onBossKeyHidden?.call();
+        _notifyBossKeyHidden();
         w.hide();
       } else {
         if (w.isMinimized) {
@@ -591,7 +619,7 @@ class DesktopWindowService {
     if (!isDesktopPlatform) return;
     if (minimizeToTrayNotifier.value) {
       try {
-        onBossKeyHidden?.call();
+        _notifyBossKeyHidden();
         _resolveWindow()?.hide();
       } catch (_) {}
     } else {

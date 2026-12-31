@@ -104,7 +104,7 @@ void main() {
     }
   });
 
-  test('normalizes GitHub shorthand, URLs, and applies mirror prefix', () async {
+  test('normalizes GitHub shorthand and URLs', () {
     expect(
       PluginRepositoryManager.normalizeRepoUrl('owner/jmlis-plugins'),
       'https://raw.githubusercontent.com/owner/jmlis-plugins/main/index.json',
@@ -120,23 +120,6 @@ void main() {
     expect(
       PluginRepositoryManager.normalizeRepoUrl('https://cdn.example.com/plugins/index.json'),
       'https://cdn.example.com/plugins/index.json',
-    );
-
-    final pool = PluginRuntimePool(
-      engineFactory: () => _FakeJsEngine(_manifestJson()),
-      secureStorage: InMemoryPluginSecureStorage(),
-      runtimeSourceLoader: () async => '',
-    );
-    final mgr = PluginRepositoryManager(baseDir: tempDir, runtimePool: pool);
-    await mgr.setMirrorPrefix('https://ghfast.top');
-    expect(
-      mgr.applyMirrorPrefix('https://raw.githubusercontent.com/a/b/main/index.json'),
-      'https://ghfast.top/https://raw.githubusercontent.com/a/b/main/index.json',
-    );
-    // Non-GitHub URLs are left untouched.
-    expect(
-      mgr.applyMirrorPrefix('https://cdn.example.com/index.json'),
-      'https://cdn.example.com/index.json',
     );
   });
 
@@ -380,6 +363,7 @@ void main() {
     });
 
     final exported = mgr.buildDesensitizedExport();
+    expect(exported.containsKey('mirrorPrefix'), isFalse);
     final encoded = jsonEncode(exported);
     expect(encoded, contains('paper'));
     expect(encoded, isNot(contains('super-secret-token')));
@@ -441,6 +425,7 @@ void main() {
     await mgr1.savePluginSettings('demo', {'theme': 'dark', 'apiToken': 'keep-me'});
     await mgr1.importDesensitizedConfig(jsonEncode({
       'format': 'jmlis-plugins-v1',
+      'mirrorPrefix': 'https://ghfast.top/',
       'repos': [''],
       'plugins': [
         {
@@ -477,5 +462,101 @@ void main() {
     await Future.wait([mgr2.ensureInitialized(), mgr2.ensureInitialized()]);
     expect(mgr2.repos.length, 1);
     expect(mgr2.getInstalled('demo'), isNotNull);
+  });
+
+  test('auto-refreshes stale repo index on SHA-256 mismatch and still blocks real tampering', () async {
+    const repoUrl = 'https://cdn.example.com/repo-stale/index.json';
+    const scriptV1 = '// demo v1.0.0';
+    const scriptV11 = '// demo v1.1.0';
+    final hashV1 = PluginRepositoryManager.computeSha256Hex(scriptV1);
+    final hashV11 = PluginRepositoryManager.computeSha256Hex(scriptV11);
+
+    final routes = <String, ({int status, String body})>{
+      repoUrl: (
+        status: 200,
+        body: jsonEncode({
+          'apiVersion': 1,
+          'repoId': 'stale-test',
+          'name': 'Stale Test Repo',
+          'plugins': [
+            {
+              'key': 'demo',
+              'name': 'Demo',
+              'version': '1.0.0',
+              'minAppVersion': '3.0.0',
+              'type': 'novel',
+              'file': 'plugins/demo/main.js',
+              'sha256': hashV1,
+              'domains': ['example.com'],
+            },
+          ],
+        }),
+      ),
+      'https://cdn.example.com/repo-stale/plugins/demo/main.js': (
+        status: 200,
+        body: scriptV11,
+      ),
+    };
+    final dio = Dio();
+    dio.httpClientAdapter = _StubHttpAdapter(routes);
+
+    var currentManifest = _manifestJson(version: '1.1.0');
+    final pool = PluginRuntimePool(
+      engineFactory: () => _FakeJsEngine(currentManifest),
+      secureStorage: InMemoryPluginSecureStorage(),
+      runtimeSourceLoader: () async => '',
+    );
+
+    final mgr = PluginRepositoryManager(baseDir: tempDir, dio: dio, runtimePool: pool);
+    await mgr.addOrRefreshRepo(repoUrl);
+    final staleEntry = mgr.repos.first.lastIndex!.plugins.first;
+
+    // Remote index advances to v1.1.0 matching scriptV11, while caller holds staleEntry (v1.0.0).
+    routes[repoUrl] = (
+      status: 200,
+      body: jsonEncode({
+        'apiVersion': 1,
+        'repoId': 'stale-test',
+        'name': 'Stale Test Repo',
+        'plugins': [
+          {
+            'key': 'demo',
+            'name': 'Demo',
+            'version': '1.1.0',
+            'minAppVersion': '3.0.0',
+            'type': 'novel',
+            'file': 'plugins/demo/main.js',
+            'sha256': hashV11,
+            'domains': ['example.com'],
+          },
+        ],
+      }),
+    );
+
+    final installed = await mgr.installFromRepo(
+      normalizedRepoUrl: repoUrl,
+      entry: staleEntry,
+    );
+    expect(installed.version, '1.1.0');
+    expect(installed.sha256, hashV11);
+    expect(mgr.repos.first.lastIndex!.plugins.first.version, '1.1.0');
+    expect(mgr.repos.first.lastIndex!.plugins.first.sha256, hashV11);
+
+    // If the remote script does NOT match the refreshed index hash, install must still fail as blocked.
+    await mgr.uninstallPlugin('demo');
+    routes['https://cdn.example.com/repo-stale/plugins/demo/main.js'] = (
+      status: 200,
+      body: '// tampered script',
+    );
+    await expectLater(
+      mgr.installFromRepo(
+        normalizedRepoUrl: repoUrl,
+        entry: mgr.repos.first.lastIndex!.plugins.first,
+      ),
+      throwsA(
+        isA<PluginException>().having((e) => e.code, 'code', PluginErrorCode.blocked),
+      ),
+    );
+    expect(mgr.getInstalled('demo'), isNull);
   });
 }

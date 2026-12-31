@@ -987,6 +987,28 @@ void main() {
     expect(ctrl.value, closeTo(0.42, 0.001));
   });
 
+  test('VideoBrightnessController prefers software overlay on desktop without hardware calls', () async {
+    final ctrl = VideoBrightnessController(preferSoftwareOverlay: true);
+    expect(ctrl.usesSoftwareOverlay, isTrue);
+    await ctrl.loadInitial();
+    expect(ctrl.usesSoftwareOverlay, isTrue);
+    expect(ctrl.value, closeTo(1.0, 0.001));
+    await ctrl.setBrightness(0.5);
+    expect(ctrl.value, closeTo(0.5, 0.001));
+    expect(ctrl.softwareOverlayOpacity, greaterThan(0.0));
+    await ctrl.reset();
+  });
+
+  test('VideoBrightnessController falls back cleanly to software overlay when hardware channel fails', () async {
+    final ctrl = VideoBrightnessController(preferSoftwareOverlay: false);
+    expect(ctrl.usesSoftwareOverlay, isFalse);
+    await ctrl.setBrightness(0.5);
+    expect(ctrl.usesSoftwareOverlay, isTrue);
+    expect(ctrl.value, closeTo(0.5, 0.001));
+    expect(ctrl.softwareOverlayOpacity, greaterThan(0.0));
+    await ctrl.reset();
+  });
+
   group('VideoPlayerScreen.rewriteUrlWithHost', () {
     test('replaces host while preserving scheme, path, query, fragment, and standard port', () {
       expect(
@@ -1106,6 +1128,112 @@ void main() {
         );
         expect(src.isAudioOnly, isFalse, reason: 'Expected non-audio for "$fmt"');
       }
+    });
+  });
+
+  group('VideoSeekDragState', () {
+    test('first horizontal drag starts from current playback position instead of zero', () {
+      final state = VideoSeekDragState();
+      final t0 = DateTime(2026, 12, 31, 12, 0, 0);
+      const duration = Duration(seconds: 20);
+      const livePos = Duration(seconds: 10);
+
+      final start = state.beginHorizontalDrag(livePos, now: t0);
+      expect(start, livePos);
+      expect(state.horizontalSeeking, isTrue);
+      expect(state.displayPosition(livePos, now: t0), livePos);
+
+      final update = state.updateHorizontalDrag(dx: 100, width: 400, duration: duration);
+      expect(update, isNotNull);
+      expect(update!.position, const Duration(seconds: 15));
+      expect(update.deltaSeconds, 5);
+      expect(update.progress, closeTo(0.75, 0.001));
+      expect(state.endHorizontalDrag(), const Duration(seconds: 15));
+      expect(state.horizontalSeeking, isFalse);
+    });
+
+    test('subsequent horizontal drag starts from live position after natural playback', () {
+      final state = VideoSeekDragState();
+      final t0 = DateTime(2026, 12, 31, 12, 0, 0);
+      const duration = Duration(seconds: 20);
+
+      // First drag from 0s to 5s and commit seek.
+      expect(state.beginHorizontalDrag(Duration.zero, now: t0), Duration.zero);
+      final firstUpdate = state.updateHorizontalDrag(dx: 100, width: 400, duration: duration);
+      expect(firstUpdate!.position, const Duration(seconds: 5));
+      final firstTarget = state.endHorizontalDrag();
+      expect(firstTarget, const Duration(seconds: 5));
+      state.setPendingSeek(firstTarget!, now: t0);
+
+      // Player converges to 5s, then naturally plays to 10s.
+      state.onPlayerPosition(const Duration(seconds: 5), now: t0.add(const Duration(milliseconds: 100)));
+      expect(state.pendingSeekTarget, isNull);
+      final tLater = t0.add(const Duration(seconds: 5));
+      const playedPos = Duration(seconds: 10);
+
+      // Second drag must start from 10s, not stale 5s.
+      expect(state.beginHorizontalDrag(playedPos, now: tLater), playedPos);
+      final secondUpdate = state.updateHorizontalDrag(dx: 100, width: 400, duration: duration);
+      expect(secondUpdate, isNotNull);
+      expect(secondUpdate!.position, const Duration(seconds: 15));
+      expect(secondUpdate.deltaSeconds, 5);
+      expect(state.endHorizontalDrag(), const Duration(seconds: 15));
+    });
+
+    test('consecutive drag inside pending seek window starts from pending seek target', () {
+      final state = VideoSeekDragState();
+      final t0 = DateTime(2026, 12, 31, 12, 0, 0);
+
+      state.setPendingSeek(const Duration(seconds: 12), now: t0);
+      final tSoon = t0.add(const Duration(milliseconds: 200));
+
+      // Player position stream has not caught up yet (still at 5s).
+      expect(
+        state.beginHorizontalDrag(const Duration(seconds: 5), now: tSoon),
+        const Duration(seconds: 12),
+      );
+      final update = state.updateHorizontalDrag(
+        dx: 60,
+        width: 400,
+        duration: const Duration(seconds: 20),
+      );
+      expect(update, isNotNull);
+      expect(update!.position, const Duration(seconds: 15));
+      expect(update.deltaSeconds, 3);
+      expect(state.endHorizontalDrag(), const Duration(seconds: 15));
+    });
+
+    test('beginScrub starts from live playback position rather than stale scrub position', () {
+      final state = VideoSeekDragState();
+      final t0 = DateTime(2026, 12, 31, 12, 0, 0);
+
+      expect(state.beginScrub(Duration.zero, now: t0), Duration.zero);
+      state.updateScrub(const Duration(seconds: 5));
+      state.endScrub();
+      state.setPendingSeek(const Duration(seconds: 5), now: t0);
+      state.onPlayerPosition(const Duration(seconds: 5), now: t0.add(const Duration(milliseconds: 100)));
+
+      final tLater = t0.add(const Duration(seconds: 5));
+      expect(state.beginScrub(const Duration(seconds: 10), now: tLater), const Duration(seconds: 10));
+      expect(state.displayPosition(const Duration(seconds: 10), now: tLater), const Duration(seconds: 10));
+      state.endScrub();
+      expect(state.scrubbing, isFalse);
+    });
+
+    test('tiny drag below 300ms returns null and clears horizontalSeeking', () {
+      final state = VideoSeekDragState();
+      final t0 = DateTime(2026, 12, 31, 12, 0, 0);
+
+      state.beginHorizontalDrag(const Duration(seconds: 10), now: t0);
+      final update = state.updateHorizontalDrag(
+        dx: 4,
+        width: 400,
+        duration: const Duration(seconds: 20),
+      );
+      expect(update, isNotNull);
+      expect((update!.position - const Duration(seconds: 10)).inMilliseconds.abs(), lessThan(300));
+      expect(state.endHorizontalDrag(), isNull);
+      expect(state.horizontalSeeking, isFalse);
     });
   });
 }

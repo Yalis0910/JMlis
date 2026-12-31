@@ -185,6 +185,7 @@ class _StubVideoPluginController extends PluginController {
     String pluginKey,
     String workId, {
     int page = 1,
+    String? cursor,
     String? parentId,
     CancelToken? cancelToken,
   }) {
@@ -1354,7 +1355,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('正文内容'), findsOneWidget);
+      // `feed` category uses `post` detail layout without a redundant "正文内容" box header.
+      expect(find.text('正文内容'), findsNothing);
       expect(find.byType(SelectableRegion), findsOneWidget);
       expect(find.text('展开全文'), findsOneWidget);
       expect(find.textContaining('结尾独有标记XYZ'), findsNothing);
@@ -1506,7 +1508,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('正文内容'), findsOneWidget);
+      // `feed` category uses `post` detail layout without a redundant "正文内容" box header.
+      expect(find.text('正文内容'), findsNothing);
       expect(find.byKey(const ValueKey('plugin_detail_description_toggle')), findsNothing);
       expect(find.textContaining('第39段短文本'), findsOneWidget);
 

@@ -433,6 +433,7 @@ class HybridController extends StateNotifier<HybridState>
   );
   LanServerSource? _lanSource;
   String _desktopLanHostSalt = '';
+  String _cachedCustomOfflineDownloadDir = '';
 
   @override
   void dispose() {
@@ -624,6 +625,7 @@ class HybridController extends StateNotifier<HybridState>
     final hostPort = (prefs.getInt(_kDesktopLanHostPort) ?? HybridSettings.defaultDesktopLanHostPort).clamp(1024, 65535);
     final hostPin = prefs.getString(_kDesktopLanHostPin) ?? '';
     final offlineDir = normalizeOfflineStoragePath(prefs.getString(_kOfflineDownloadDir) ?? '');
+    _cachedCustomOfflineDownloadDir = offlineDir;
     final customHiddenCover = (prefs.getString(_kCustomHiddenCoverPath) ?? '').trim();
     final loaded = HybridSettings(
       serverUrl: rawServerUrl,
@@ -1026,6 +1028,7 @@ class HybridController extends StateNotifier<HybridState>
     await prefs.setInt(_kDesktopLanHostPort, sanitized.desktopLanHostPort);
     await prefs.setString(_kDesktopLanHostPin, sanitized.desktopLanHostPin);
     await prefs.setString(_kOfflineDownloadDir, sanitized.offlineDownloadDir);
+    _cachedCustomOfflineDownloadDir = normalizeOfflineStoragePath(sanitized.offlineDownloadDir);
     await prefs.setString(_kCustomHiddenCoverPath, sanitized.customHiddenCoverPath);
     if (sanitized.convertRemoteToSimplified) {
       unawaited(OpenCcManager.instance.ensureInitialized());
@@ -2358,9 +2361,14 @@ class HybridController extends StateNotifier<HybridState>
   }
 
   Future<String> getEffectiveOfflineDownloadDir() async {
-    final custom = normalizeOfflineStoragePath(state.settings.offlineDownloadDir);
-    if (custom.isNotEmpty) {
-      return custom;
+    if (mounted) {
+      final custom = normalizeOfflineStoragePath(state.settings.offlineDownloadDir);
+      _cachedCustomOfflineDownloadDir = custom;
+      if (custom.isNotEmpty) {
+        return custom;
+      }
+    } else if (_cachedCustomOfflineDownloadDir.isNotEmpty) {
+      return _cachedCustomOfflineDownloadDir;
     }
     return getDefaultOfflineDownloadDir();
   }
@@ -2809,16 +2817,21 @@ class HybridController extends StateNotifier<HybridState>
   Future<void> refreshOfflineState({bool normalizeInterruptedTasks = false}) async {
     var shouldNormalize = normalizeInterruptedTasks;
     for (var attempt = 0; attempt < 2; attempt++) {
+      if (!mounted) return;
       final startEpoch = _offlineMutationEpoch;
       final startFoldersRef = state.offlineFolders;
       final startTasksRef = state.offlineTasks;
 
       final folders = await _readOfflineFolders();
+      if (!mounted) return;
       final albumMetas = await _readOfflineAlbums();
+      if (!mounted) return;
       var tasks = await _readOfflineTasks();
+      if (!mounted) return;
       if (shouldNormalize) {
         shouldNormalize = false;
         tasks = await _runOfflineIo(() async {
+          if (!mounted) return tasks;
           final latest = await _readOfflineTasks();
           var changed = false;
           final normalized = latest.map((t) {
@@ -2839,6 +2852,7 @@ class HybridController extends StateNotifier<HybridState>
         });
       }
       final chapters = await listOfflineChapters(tasks: tasks);
+      if (!mounted) return;
       final groups = buildOfflineAlbumGroups(
         chapters: chapters,
         albumMetas: albumMetas,
@@ -3611,8 +3625,9 @@ class HybridController extends StateNotifier<HybridState>
   Future<List<OfflineAlbumGroup>> _resolveOfflineGroupsWithCoverRecovery(
     List<OfflineAlbumGroup> groups,
   ) async {
-    if (groups.isEmpty) return groups;
+    if (groups.isEmpty || !mounted) return groups;
     final root = await _offlineRootDir();
+    if (!mounted) return groups;
     final recovered = <String, String>{};
     final out = <OfflineAlbumGroup>[];
 

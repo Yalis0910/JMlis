@@ -122,6 +122,7 @@ class _StubPluginController extends PluginController {
     String pluginKey,
     String workId, {
     int page = 1,
+    String? cursor,
     String? parentId,
     CancelToken? cancelToken,
   }) {

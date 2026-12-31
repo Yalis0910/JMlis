@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/Yalis0910/JMlis/releases"><img src="https://img.shields.io/github/v/release/Yalis0910/JMlis?style=flat-square&color=25414A&label=Release" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Version-3.1.2-25414A?style=flat-square" alt="Version 3.1.2" />
+  <img src="https://img.shields.io/badge/Version-3.2.0-25414A?style=flat-square" alt="Version 3.2.0" />
   <a href="https://github.com/Yalis0910/JMlis-Plugin"><img src="https://img.shields.io/badge/Plugins-JMlis--Plugin-25414A?style=flat-square" alt="Official Plugin Repository: JMlis-Plugin" /></a>
   <img src="https://img.shields.io/badge/Desktop-Flutter%20Windows-0f172a?style=flat-square" alt="Desktop: Flutter Windows" />
   <img src="https://img.shields.io/badge/Mobile-Flutter%20Android-1e293b?style=flat-square" alt="Mobile: Flutter Android" />
@@ -81,7 +81,7 @@
 
 - **统一跨端客户端 (`mobile/`)**：基于 **Flutter + Riverpod + Dio** 统一构建 Windows 桌面端与 Android 手机端，通过 `platform_capabilities.dart` 隔离平台差异（Windows 窗口/托盘/热键/安装器自更新 vs Android 扫码/生物识别锁/分 ABI APK 自安装）。客户端内置 `JmCrypto`、**Skia GPU 条带还原 (`JmSkiaImageProvider`)**、前台优先队列、磁盘媒体缓存 (`MediaDiskCache`)、**SWR 本地快照 (`SwrSnapshotStore`)** 与安全凭证存储 (`flutter_secure_storage`)。
 - **Windows 桌面内置局域网服务 (`DesktopLanServer`)**：纯 Dart 实现的嵌入式 `desktop_sync` HTTP 服务端，自动对本机 IPv4 网卡评分排序并排除 Clash/TUN/WSL/Hyper-V/Docker/Tailscale 等虚拟网段；提供 `/api/v2/system/*`、`/api/v2/sync/*` 与 `/api/v2/library/*` 兼容路由，支持可选 PIN 码（SHA-256 派生 Bearer Token + 恒定时间比对 + IP 级 429 限流）与 `qr` 原生二维码绘制。
-- **插件引擎与多源生态 (`mobile/lib/plugins/`)**：采用 `PluginRuntimePool`（QuickJS 隔离沙箱 + 共享 `assets/plugins/jmlis_runtime.js`）、`PluginRepositoryManager`（多仓库订阅、GitHub Raw 加速镜像、SHA-256 与空白沙箱 Manifest 校验、来源仓库绑定防劫持、事务安装回滚与 `jmlis://plugins?...` 脱敏导入导出）、`BrowserTransport`（持久化 WebView2 / Android WebView 可见过盾与网页登录）、`LocalMediaProxyServer`（`127.0.0.1:0` 一次性 128-bit Token 回环代理 + HLS 改写 + `AppProxyManager` 代理透传）、`PluginOfflineDownloader`（漫画/小说/视频三类离线下载），以及 `DesktopLanServer` 新增的 `/api/v2/sync/plugins` 无凭据 LWW 同步路由。
+- **插件引擎与多源生态 (`mobile/lib/plugins/`)**：采用 `PluginRuntimePool`（QuickJS 隔离沙箱 + 共享 `assets/plugins/jmlis_runtime.js`）、`PluginRepositoryManager`（多仓库订阅、SHA-256 与空白沙箱 Manifest 校验、来源仓库绑定防劫持、事务安装回滚与 `jmlis://plugins?...` 脱敏导入导出）、`BrowserTransport`（持久化 WebView2 / Android WebView 可见过盾与网页登录）、`LocalMediaProxyServer`（`127.0.0.1:0` 一次性 128-bit Token 回环代理 + HLS 改写 + `AppProxyManager` 代理透传）、`PluginOfflineDownloader`（漫画/小说/视频三类离线下载），以及 `DesktopLanServer` 新增的 `/api/v2/sync/plugins` 无凭据 LWW 同步路由。
 - **离线目录安全迁移 (`offline_storage_helper.dart`)**：切换离线存储目录时拒绝同路径或嵌套路径并先做写权限探针，随后逐文件复制并校验字节长度、重写 `albums.json` / `index.json` 路径并原子合并 `folders.json` / `tasks.json`，确认落盘后再清理旧目录。
 - **可选无头局域网服务端 (`server/`)**：基于 **FastAPI + aiosqlite + Pydantic** 构建 API v2（默认监听 `0.0.0.0:8800`，纯无头无网页前端，接口文档见 `/docs`）。封装扩展 `jmcomic`（`api`/`html` 双通道与节点测速置顶），支持本地文件夹 / `.zip` / `.cbz` / `.pdf` 书库扫描与元信息刮削、单本或按章节独立打包批量下载（`folder` / `zip` / `cbz` / `pdf` / `long_img` + SSE 进度推送）、全量 JSON 备份恢复，以及带严格 SSRF 防护、Cookie 剥离与双上限 LRU + ETag `304` 缓存的图片/媒体代理。
 
@@ -102,7 +102,7 @@ JMlis 采用**主程序与站点规则分离**的架构：主程序仓库专注�
 ### 三步快速启用
 
 1. **打开插件管理入口**：桌面端点击左侧 **「专区 → 插件」**（`Ctrl + 7`）或 **「我的与设置 → 插件与仓库」**；手机端在 **「探索」顶栏点击「插件」** 或进入 **「我的与设置 → 插件」**。
-2. **订阅官方仓库**：点击 **「订阅插件仓库」**，输入 `Yalis0910/JMlis-Plugin` 或 `https://github.com/Yalis0910/JMlis-Plugin` 拉取索引（若国内直连 GitHub 较慢，可先在同一页面配置 HTTPS 加速镜像前缀）。
+2. **订阅官方仓库**：点击 **「订阅插件仓库」**，输入 `Yalis0910/JMlis-Plugin` 或 `https://github.com/Yalis0910/JMlis-Plugin` 拉取索引（若国内直连 GitHub 较慢，可在设置中开启本地代理后重试）。
 3. **勾选安装与同步**：按分类（漫画 / 小说 / 视频）勾选安装所需插件即可开始浏览、跨源搜索与离线缓存；亦支持导出脱敏配置（JSON 或 `jmlis://plugins?...` 二维码），或通过内置局域网服务在 PC 与手机间双向同步订阅和书架进度。
 
 ### 安全机制与开发者入口
@@ -190,7 +190,7 @@ cd mobile && flutter analyze --no-fatal-infos && flutter test
 - **图片加载慢或偶尔失败怎么办？**
   在客户端 **我的与设置 → 代理 / 节点测速** 中执行 API 与图床 CDN 节点测速并一键置顶最快节点，或配置本地 HTTP / SOCKS5 代理；单页加载异常时可直接在阅读页点击「重试」。
 - **如何安装更多漫画、小说或视频扩展源？拉取仓库索引超时怎么办？**
-  在插件管理中点击「订阅插件仓库」，输入 `Yalis0910/JMlis-Plugin` 或 `https://github.com/Yalis0910/JMlis-Plugin` 即可浏览并勾选安装官方插件。若国内直连 GitHub 较慢或超时，可在同一页面先填写可用的 HTTPS 加速镜像前缀，或在设置中开启本地代理后重试。
+  在插件管理中点击「订阅插件仓库」，输入 `Yalis0910/JMlis-Plugin` 或 `https://github.com/Yalis0910/JMlis-Plugin` 即可浏览并勾选安装官方插件。若国内直连 GitHub 较慢或超时，可在设置中开启本地代理后重试。
 - **部分插件站点提示需要 Cloudflare 过盾或登录怎么办？**
   遇到安全质询或登录提示时，点击界面引导进入内置的隔离可见浏览器窗口完成验证或登录；客户端会自动将匹配的 Cookie 与真实 User-Agent 同步回该插件的隔离环境，凭据仅加密保存在本机，不会随局域网同步或配置导出泄露。
 

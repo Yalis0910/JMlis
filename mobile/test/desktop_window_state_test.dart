@@ -1,4 +1,4 @@
-import 'dart:ui' show Rect, Size;
+import 'dart:ui' show Offset, Rect, Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmlis/core/desktop/desktop_window_state.dart';
@@ -86,6 +86,62 @@ void main() {
       expect(
         DesktopHotkeyConfig.fromStorageString('{"keyCode":"KeyX","modifiers":[]}'),
         DesktopHotkeyConfig.defaultToggle,
+      );
+    });
+  });
+
+  group('isPersistableWindowGeometry', () {
+    test('accepts normal desktop coordinates and dimensions', () {
+      expect(
+        isPersistableWindowGeometry(
+          position: const Offset(120, 80),
+          size: const Size(1180, 780),
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects Win32 minimized sentinel coordinates', () {
+      expect(
+        isPersistableWindowGeometry(
+          position: const Offset(-32000, -32000),
+          size: const Size(1180, 780),
+        ),
+        isFalse,
+      );
+    });
+
+    test('rejects undersized iconic dimensions', () {
+      expect(
+        isPersistableWindowGeometry(
+          position: const Offset(100, 100),
+          size: const Size(160, 28),
+        ),
+        isFalse,
+      );
+    });
+
+    test('rejects non-finite coordinates and sizes', () {
+      expect(
+        isPersistableWindowGeometry(
+          position: const Offset(double.nan, 0),
+          size: const Size(1180, 780),
+        ),
+        isFalse,
+      );
+      expect(
+        isPersistableWindowGeometry(
+          position: const Offset(10, double.infinity),
+          size: const Size(1180, 780),
+        ),
+        isFalse,
+      );
+      expect(
+        isPersistableWindowGeometry(
+          position: const Offset(10, 20),
+          size: const Size(double.infinity, 780),
+        ),
+        isFalse,
       );
     });
   });

@@ -21,6 +21,15 @@
   var API_VERSION = 1;
   var CONCRETE_TYPES = makeLookup(['comic', 'novel', 'video']);
   var VALID_TYPES = makeLookup(['comic', 'novel', 'video', 'mixed']);
+  var VALID_LAYOUTS = {
+    grid: 'grid',
+    list: 'list',
+    timeline: 'timeline',
+    shortvideo: 'shortVideo',
+    masonry: 'masonry'
+  };
+  var VALID_PAGINATIONS = makeLookup(['paged', 'infinite']);
+  var VALID_DETAIL_LAYOUTS = makeLookup(['standard', 'post', 'gallery', 'article']);
   var KEY_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
   var RESERVED_KEYS = makeLookup([
     'jm', 'local', 'system', 'builtin', 'default',
@@ -971,6 +980,24 @@
     return out;
   }
 
+  function normalizeLayout(raw) {
+    if (raw === undefined || raw === null) return null;
+    var key = String(raw).trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(VALID_LAYOUTS, key) ? VALID_LAYOUTS[key] : null;
+  }
+
+  function normalizePagination(raw) {
+    if (raw === undefined || raw === null) return null;
+    var key = String(raw).trim().toLowerCase();
+    return VALID_PAGINATIONS[key] ? key : null;
+  }
+
+  function normalizeDetailLayout(raw) {
+    if (raw === undefined || raw === null) return null;
+    var key = String(raw).trim().toLowerCase();
+    return VALID_DETAIL_LAYOUTS[key] ? key : null;
+  }
+
   function normalizeRegisteredFeeds(feeds) {
     if (!Array.isArray(feeds)) return [];
     var rawList = JSON.parse(JSON.stringify(feeds));
@@ -983,9 +1010,19 @@
         else delete f.mediaType;
       }
       if (f.layout !== undefined && f.layout !== null) {
-        var ly = String(f.layout).trim().toLowerCase();
-        if (ly === 'grid' || ly === 'list') f.layout = ly;
+        var ly = normalizeLayout(f.layout);
+        if (ly) f.layout = ly;
         else delete f.layout;
+      }
+      if (f.pagination !== undefined && f.pagination !== null) {
+        var pg = normalizePagination(f.pagination);
+        if (pg) f.pagination = pg;
+        else delete f.pagination;
+      }
+      if (f.detailLayout !== undefined && f.detailLayout !== null) {
+        var dl = normalizeDetailLayout(f.detailLayout);
+        if (dl) f.detailLayout = dl;
+        else delete f.detailLayout;
       }
       return f;
     });
@@ -1014,6 +1051,10 @@
     var caps = deriveCapabilities(def);
     var mediaTypes = resolveRegisteredMediaTypes(def, type, caps);
     var normalizedFeeds = normalizeRegisteredFeeds(def.feeds);
+    var explicitLayout = normalizeLayout(def.layout);
+    var normalizedBrowseLayout = normalizeLayout(def.browseLayout);
+    var pagination = normalizePagination(def.pagination);
+    var detailLayout = normalizeDetailLayout(def.detailLayout);
 
     _registered = def;
     _pluginMeta = {
@@ -1041,9 +1082,10 @@
       feeds: normalizedFeeds,
       searchHint: String(def.searchHint || ''),
       searchFilters: Array.isArray(def.searchFilters) ? JSON.parse(JSON.stringify(def.searchFilters)) : [],
-      browseLayout: def.browseLayout === 'list' || def.browseLayout === 'grid'
-        ? def.browseLayout
-        : (type === 'novel' ? 'list' : 'grid'),
+      layout: explicitLayout,
+      pagination: pagination,
+      detailLayout: detailLayout,
+      browseLayout: normalizedBrowseLayout || (type === 'novel' ? 'list' : 'grid'),
       linkPatterns: Array.isArray(def.linkPatterns) ? def.linkPatterns.map(String) : [],
       idPattern: String(def.idPattern || ''),
       capabilities: caps

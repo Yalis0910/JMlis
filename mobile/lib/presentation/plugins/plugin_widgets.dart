@@ -17,6 +17,7 @@ import '../theme/liquid_glass_theme.dart';
 import '../widgets/comic_widgets.dart';
 import '../widgets/desktop_ui.dart';
 import '../widgets/liquid_glass.dart';
+import 'plugin_ui_primitives.dart';
 
 String pluginMediaTypeLabel(PluginMediaType type) => switch (type) {
       PluginMediaType.comic => '漫画',
@@ -148,12 +149,29 @@ ComicGridMetrics resolvePluginGridMetrics({
   required int gridColumns,
   required bool desktop,
   required bool landscape,
+  bool square = false,
 }) {
-  if (!landscape) {
+  if (!landscape && !square) {
     final crossCount = desktop
         ? resolveComicGridColumnsForContentWidth(contentWidth, gridColumns)
         : resolveComicGridColumnsForWidth(viewportWidth, gridColumns);
     return resolveComicGridMetrics(crossCount);
+  }
+  if (square) {
+    final int crossCount;
+    if (gridColumns >= 2 && gridColumns <= 6) {
+      crossCount = gridColumns;
+    } else if (desktop) {
+      crossCount = contentWidth >= 1120 ? 5 : (contentWidth >= 760 ? 4 : 3);
+    } else {
+      crossCount = viewportWidth >= 680 ? 3 : 2;
+    }
+    return ComicGridMetrics(
+      crossAxisCount: crossCount,
+      mainAxisSpacing: crossCount >= 4 ? 10 : 12,
+      crossAxisSpacing: crossCount >= 4 ? 8 : 12,
+      childAspectRatio: crossCount >= 4 ? 0.74 : 0.78,
+    );
   }
   final int crossCount;
   if (gridColumns >= 2 && gridColumns <= 6) {
@@ -226,6 +244,7 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
   bool _retriedAfterDecodeError = false;
   bool _loadScheduled = false;
   bool _tempReveal = false;
+  bool _fromSyncCache = false;
   CoverPrivacyMode? _lastPrivacy;
 
   String get _currentKey =>
@@ -247,9 +266,11 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
       if (cached != null) {
         _file = cached;
         _loadedKey = _currentKey;
+        _fromSyncCache = true;
       } else {
         _loading = true;
         _loadedKey = _currentKey;
+        _fromSyncCache = false;
         unawaited(_fetchAsync(_currentKey, widget.url, widget.fallbackUrls));
       }
     } else if (!_hasAnyUrl) {
@@ -312,6 +333,7 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
         setState(() {
           _file = cached;
           _loading = false;
+          _fromSyncCache = true;
         });
       }
       return;
@@ -320,6 +342,7 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
       setState(() {
         _file = null;
         _loading = true;
+        _fromSyncCache = false;
       });
     }
     unawaited(_fetchAsync(key, widget.url, widget.fallbackUrls));
@@ -404,7 +427,7 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
 
     Widget content;
     if (_file != null) {
-      content = Image.file(
+      final img = Image.file(
         _file!,
         width: widget.width,
         height: widget.height,
@@ -419,13 +442,26 @@ class _PluginCoverImageState extends ConsumerState<PluginCoverImage> {
           return _fallback(context);
         },
       );
+      content = _fromSyncCache
+          ? img
+          : TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              builder: (_, val, child) => Opacity(opacity: val, child: child),
+              child: img,
+            );
     } else if (_loading) {
       content = Container(
         width: widget.width,
         height: widget.height,
         color: LiquidTokens.elevated(context),
         alignment: Alignment.center,
-        child: const CupertinoActivityIndicator(radius: 9),
+        child: Icon(
+          widget.fallbackIcon,
+          size: 20,
+          color: LiquidTokens.muted(context).withValues(alpha: 0.24),
+        ),
       );
     } else {
       content = _fallback(context);
@@ -569,123 +605,151 @@ class PluginErrorView extends StatelessWidget {
       _ => '加载失败',
     };
     final subtitle = pluginErr?.message ?? '$error'.replaceFirst('Exception: ', '');
+    final iconData = switch (code) {
+      PluginErrorCode.cloudflare => CupertinoIcons.shield_lefthalf_fill,
+      PluginErrorCode.confirmRequired => CupertinoIcons.checkmark_shield,
+      PluginErrorCode.loginRequired => CupertinoIcons.person_crop_circle_badge_exclam,
+      PluginErrorCode.network || PluginErrorCode.timeout => CupertinoIcons.wifi_exclamationmark,
+      PluginErrorCode.notFound => CupertinoIcons.search,
+      PluginErrorCode.blocked => CupertinoIcons.hand_raised,
+      _ => CupertinoIcons.exclamationmark_triangle,
+    };
+    final accent = switch (code) {
+      PluginErrorCode.cloudflare || PluginErrorCode.confirmRequired =>
+        LiquidTokens.accentStrong(context),
+      PluginErrorCode.loginRequired => LiquidTokens.accent(context),
+      PluginErrorCode.blocked || PluginErrorCode.parse =>
+        LiquidTokens.isDark(context) ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+      _ => LiquidTokens.muted(context),
+    };
+    final hasChallengeAction = onSolveChallenge != null &&
+        (code == PluginErrorCode.cloudflare || code == PluginErrorCode.confirmRequired);
 
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              code == PluginErrorCode.loginRequired
-                  ? CupertinoIcons.person_crop_circle_badge_exclam
-                  : CupertinoIcons.exclamationmark_triangle,
-              size: 38,
-              color: LiquidTokens.muted(context),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: LiquidTokens.ink(context),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
-            ),
-            if (code == PluginErrorCode.cloudflare || code == PluginErrorCode.confirmRequired) ...[
-              const SizedBox(height: 6),
-              Text(
-                onSolveChallenge != null
-                    ? '提示：点击「去验证并重试」将在隔离浏览器中完成人机/年龄确认，完成后自动同步 Cookie 并重试一次。'
-                    : '提示：可在「插件管理 → 站点账号」中打开内置浏览器或手动导入 Cookie。',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: LiquidTokens.accentStrong(context)),
-              ),
-            ],
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: LiquidSolidCard(
+            borderRadius: 18,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 26),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                if (onSolveChallenge != null &&
-                    (code == PluginErrorCode.cloudflare ||
-                        code == PluginErrorCode.confirmRequired))
-                  CupertinoButton.filled(
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                    onPressed: onSolveChallenge,
-                    child: const Text('去验证并重试', style: TextStyle(fontSize: 13.5)),
+                Container(
+                  width: 62,
+                  height: 62,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.11),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: accent.withValues(alpha: 0.22), width: 0.9),
                   ),
-                if (onRetry != null)
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                    color: (onSolveChallenge != null &&
-                            (code == PluginErrorCode.cloudflare ||
-                                code == PluginErrorCode.confirmRequired))
-                        ? LiquidTokens.elevated(context)
-                        : LiquidTokens.scene(context),
-                    onPressed: onRetry,
+                  alignment: Alignment.center,
+                  child: Icon(iconData, size: 26, color: accent),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: LiquidTokens.ink(context),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.48,
+                    color: LiquidTokens.muted(context),
+                  ),
+                ),
+                if (code == PluginErrorCode.cloudflare ||
+                    code == PluginErrorCode.confirmRequired) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: LiquidTokens.accentSoft(context),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                     child: Text(
-                      '重试',
+                      onSolveChallenge != null
+                          ? '提示：点击「去验证并重试」将在隔离浏览器中完成人机/年龄确认，完成后自动同步 Cookie 并重试一次。'
+                          : '提示：可在「插件管理 → 站点账号」中打开内置浏览器或手动导入 Cookie。',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 13.5,
-                        color: (onSolveChallenge != null &&
-                                (code == PluginErrorCode.cloudflare ||
-                                    code == PluginErrorCode.confirmRequired))
-                            ? LiquidTokens.ink(context)
-                            : CupertinoColors.white,
+                        fontSize: 12,
+                        height: 1.4,
+                        color: LiquidTokens.accentStrong(context),
                       ),
                     ),
                   ),
-                if (onOpenAccount != null &&
-                    (code == PluginErrorCode.loginRequired ||
-                        code == PluginErrorCode.cloudflare))
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    onPressed: onOpenAccount,
-                    child: const Text('账号 / 导入 Cookie', style: TextStyle(fontSize: 13.5)),
-                  ),
+                ],
+                const SizedBox(height: 18),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (hasChallengeAction)
+                      CupertinoButton.filled(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                        minimumSize: Size.zero,
+                        borderRadius: BorderRadius.circular(10),
+                        onPressed: onSolveChallenge,
+                        child: const Text('去验证并重试', style: TextStyle(fontSize: 13.5)),
+                      ),
+                    if (onRetry != null)
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                        minimumSize: Size.zero,
+                        borderRadius: BorderRadius.circular(10),
+                        color: hasChallengeAction
+                            ? LiquidTokens.elevated(context)
+                            : LiquidTokens.scene(context),
+                        onPressed: onRetry,
+                        child: Text(
+                          '重试',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: hasChallengeAction
+                                ? LiquidTokens.ink(context)
+                                : CupertinoColors.white,
+                          ),
+                        ),
+                      ),
+                    if (onOpenAccount != null &&
+                        (code == PluginErrorCode.loginRequired ||
+                            code == PluginErrorCode.cloudflare))
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                        minimumSize: Size.zero,
+                        borderRadius: BorderRadius.circular(10),
+                        color: LiquidTokens.accentSoft(context),
+                        onPressed: onOpenAccount,
+                        child: Text(
+                          '账号 / 导入 Cookie',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: LiquidTokens.accentStrong(context),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
-}
-
-Widget _wrapKeyboardSafeCompactSheet({
-  required BuildContext context,
-  required bool isDialog,
-  required Widget child,
-}) {
-  if (isDialog) return child;
-  final media = MediaQuery.of(context);
-  final maxViewport = math.max(0.0, media.size.height - media.viewInsets.bottom);
-  final upper = math.min(maxViewport, media.size.height * 0.84);
-  final maxSheetHeight = (maxViewport * 0.86).clamp(math.min(220.0, upper), upper).toDouble();
-  return AnimatedPadding(
-    duration: const Duration(milliseconds: 180),
-    curve: Curves.easeOut,
-    padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
-    child: ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxSheetHeight),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(LiquidTokens.radiusSheet)),
-        child: LiquidGlassSurface(
-          variant: LiquidGlassVariant.tinted,
-          borderRadius: LiquidTokens.radiusSheet,
-          child: child,
-        ),
-      ),
-    ),
-  );
 }
 
 Future<void> showPluginAccountSheet(
@@ -854,156 +918,246 @@ class _PluginAccountSheetState extends ConsumerState<_PluginAccountSheet> {
     final accType = widget.plugin.manifest.account?.type;
     final supportsPassword =
         accType == PluginAccountType.password || widget.plugin.manifest.capabilities.login;
-    final isDialog = isAdaptiveDialogPresentation(context);
+    final loggedIn = _account?.loggedIn == true;
+    final statusColor = loggedIn
+        ? (LiquidTokens.isDark(context) ? LiquidTokens.successDark : LiquidTokens.successLight)
+        : LiquidTokens.muted(context);
 
-    final inner = SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 12, 20, isDialog ? 20 : 28),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (!isDialog) ...[
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.separator(context),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              Row(
+    return PluginSheetScaffold(
+      title: '${widget.plugin.manifest.name} · 站点账号',
+      bodyPadding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LiquidSolidCard(
+              borderRadius: 14,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      '${widget.plugin.manifest.name} · 站点账号',
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: statusColor,
+                          shape: BoxShape.circle,
+                          boxShadow: loggedIn
+                              ? [BoxShadow(color: statusColor.withValues(alpha: 0.5), blurRadius: 6)]
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          loggedIn ? '已登录 · ${_account!.username}' : '未登录 · 游客模式',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: loggedIn ? statusColor : LiquidTokens.ink(context),
+                          ),
+                        ),
+                      ),
+                      PluginBadgePill(
+                        label: '${_cookieNames.length} Cookie',
+                        compact: true,
+                        tint: _cookieNames.isNotEmpty ? LiquidTokens.accentStrong(context) : null,
+                      ),
+                    ],
+                  ),
+                  if (widget.plugin.manifest.domains.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 5,
+                      children: [
+                        for (final domain in widget.plugin.manifest.domains.take(4))
+                          PluginBadgePill(
+                            label: domain,
+                            icon: CupertinoIcons.globe,
+                            compact: true,
+                          ),
+                      ],
                     ),
-                  ),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(32, 32),
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('完成'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              LiquidSolidCard(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                  ],
+                  if (_cookieNames.isNotEmpty) ...[
+                    const SizedBox(height: 8),
                     Text(
-                      _account?.loggedIn == true
-                          ? '状态：已登录（${_account!.username}）'
-                          : '状态：未登录 / 游客模式',
+                      '已存键：${_cookieNames.join(', ')}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: _account?.loggedIn == true
-                            ? LiquidTokens.accentStrong(context)
-                            : LiquidTokens.muted(context),
+                        fontSize: 11.5,
+                        color: LiquidTokens.muted(context),
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '隔离域名：${widget.plugin.manifest.domains.join(', ')}\n'
-                      '已存 Cookie 键 (${_cookieNames.length})：${_cookieNames.isEmpty ? '无' : _cookieNames.join(', ')}',
-                      style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+                  ],
+                ],
+              ),
+            ),
+            if (widget.plugin.manifest.homepage.isNotEmpty ||
+                widget.plugin.manifest.domains.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              CupertinoButton(
+                color: LiquidTokens.scene(context),
+                borderRadius: BorderRadius.circular(12),
+                padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+                onPressed: _busy ? null : _openWebViewLogin,
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(CupertinoIcons.compass, size: 16, color: CupertinoColors.white),
+                    SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        '内置网页登录 / 过盾（自动同步 Cookie & UA）',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: CupertinoColors.white,
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
-              if (supportsPassword) ...[
-                const SizedBox(height: 14),
-                const Text('账号密码登录', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                CupertinoTextField(controller: _userCtrl, placeholder: '用户名 / 邮箱'),
-                const SizedBox(height: 8),
-                CupertinoTextField(controller: _passCtrl, placeholder: '密码', obscureText: true),
-                const SizedBox(height: 10),
-                CupertinoButton.filled(
-                  onPressed: _busy ? null : _doPasswordLogin,
-                  child: const Text('登录并加密保存'),
-                ),
-              ],
-              if (widget.plugin.manifest.homepage.isNotEmpty ||
-                  widget.plugin.manifest.domains.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                CupertinoButton(
-                  color: LiquidTokens.accentSoft(context),
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  onPressed: _busy ? null : _openWebViewLogin,
-                  child: Text(
-                    '内置网页登录 / 过盾（自动同步 Cookie & UA）',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: LiquidTokens.accentStrong(context),
-                    ),
-                  ),
-                ),
-              ],
+            ],
+            if (supportsPassword) ...[
               const SizedBox(height: 16),
-              const Text('手动导入 Cookie（安全加密托管）',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
               Text(
-                '粘贴浏览器请求头中的 Cookie 字符串（如 key1=val1; key2=val2）。导出或 LAN 同步时强制剥离。',
-                style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+                '账号密码登录',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: LiquidTokens.muted(context),
+                ),
               ),
               const SizedBox(height: 8),
               CupertinoTextField(
-                controller: _cookieCtrl,
-                placeholder: 'a=1; b=2; cf_clearance=...',
-                maxLines: 3,
-                minLines: 2,
+                controller: _userCtrl,
+                placeholder: '用户名 / 邮箱',
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: LiquidTokens.elevated(context),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: LiquidTokens.separator(context), width: 0.8),
+                ),
+              ),
+              const SizedBox(height: 8),
+              CupertinoTextField(
+                controller: _passCtrl,
+                placeholder: '密码',
+                obscureText: true,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: LiquidTokens.elevated(context),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: LiquidTokens.separator(context), width: 0.8),
+                ),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: CupertinoButton.filled(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      onPressed: _busy ? null : _doImportCookies,
-                      child: const Text('导入 Cookie', style: TextStyle(fontSize: 14)),
-                    ),
+              CupertinoButton(
+                color: LiquidTokens.accentSoft(context),
+                borderRadius: BorderRadius.circular(10),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                onPressed: _busy ? null : _doPasswordLogin,
+                child: Text(
+                  '登录并加密保存',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.accentStrong(context),
                   ),
-                  const SizedBox(width: 10),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    color: CupertinoColors.destructiveRed.withValues(alpha: 0.14),
-                    onPressed: _busy ? null : _doLogout,
-                    child: const Text(
-                      '退出清零',
-                      style: TextStyle(color: CupertinoColors.destructiveRed, fontSize: 14),
-                    ),
-                  ),
-                ],
+                ),
               ),
-              if (_statusMsg != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  _statusMsg!,
-                  style: TextStyle(fontSize: 12.5, color: LiquidTokens.accentStrong(context)),
+            ],
+            const SizedBox(height: 16),
+            Text(
+              '手动导入 Cookie（安全加密托管）',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: LiquidTokens.muted(context),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '粘贴浏览器请求头中的 Cookie 字符串（如 key1=val1; key2=val2）。导出或 LAN 同步时强制剥离。',
+              style: TextStyle(fontSize: 11.5, color: LiquidTokens.muted(context)),
+            ),
+            const SizedBox(height: 8),
+            CupertinoTextField(
+              controller: _cookieCtrl,
+              placeholder: 'a=1; b=2; cf_clearance=...',
+              maxLines: 3,
+              minLines: 2,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: LiquidTokens.elevated(context),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: LiquidTokens.separator(context), width: 0.8),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: CupertinoButton.filled(
+                    borderRadius: BorderRadius.circular(10),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    onPressed: _busy ? null : _doImportCookies,
+                    child: const Text('导入 Cookie', style: TextStyle(fontSize: 13.5)),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  borderRadius: BorderRadius.circular(10),
+                  color: (LiquidTokens.isDark(context)
+                          ? LiquidTokens.dangerDark
+                          : LiquidTokens.dangerLight)
+                      .withValues(alpha: 0.13),
+                  onPressed: _busy ? null : _doLogout,
+                  child: Text(
+                    '退出清零',
+                    style: TextStyle(
+                      color: LiquidTokens.isDark(context)
+                          ? LiquidTokens.dangerDark
+                          : LiquidTokens.dangerLight,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13.5,
+                    ),
+                  ),
                 ),
               ],
+            ),
+            if (_statusMsg != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: LiquidTokens.accentSoft(context),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  _statusMsg!,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: LiquidTokens.accentStrong(context),
+                  ),
+                ),
+              ),
             ],
-          ),
+          ],
         ),
       ),
-    );
-    return _wrapKeyboardSafeCompactSheet(
-      context: context,
-      isDialog: isDialog,
-      child: inner,
     );
   }
 }
@@ -1102,128 +1256,185 @@ class _PluginSettingsSheetState extends ConsumerState<_PluginSettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final settings = widget.plugin.manifest.settings;
-    final isDialog = isAdaptiveDialogPresentation(context);
-    final inner = SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 12, 20, isDialog ? 20 : 28),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (!isDialog) ...[
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: LiquidTokens.separator(context),
-                      borderRadius: BorderRadius.circular(999),
+    return PluginSheetScaffold(
+      title: '${widget.plugin.manifest.name} · 设置',
+      showHeader: false,
+      bodyPadding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
+      footer: settings.isEmpty
+          ? null
+          : CupertinoButton.filled(
+              borderRadius: BorderRadius.circular(10),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              onPressed: _save,
+              child: const Text('保存设置', style: TextStyle(fontSize: 14)),
+            ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${widget.plugin.manifest.name} · 设置',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: LiquidTokens.ink(context),
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(30, 30),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Icon(
+                    CupertinoIcons.xmark_circle_fill,
+                    size: 22,
+                    color: LiquidTokens.muted(context).withValues(alpha: 0.72),
+                  ),
+                ),
               ],
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${widget.plugin.manifest.name} · 设置',
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(32, 32),
-                    onPressed: _save,
-                    child: const Text('保存'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (settings.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Text(
-                    '此插件未声明额外设置项',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: LiquidTokens.muted(context)),
-                  ),
-                )
-              else
-                for (final def in settings) ...[
-                  if (def.type == 'switch')
-                    CupertinoListTile(
-                      title: Text(def.label),
-                      subtitle: def.description.isNotEmpty ? Text(def.description) : null,
-                      trailing: CupertinoSwitch(
-                        value: _values[def.key] == true,
-                        onChanged: (v) => setState(() => _values[def.key] = v),
-                      ),
-                    )
-                  else if (def.type == 'select') ...[
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(def.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                          const SizedBox(height: 6),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              for (final opt in def.options)
-                                CupertinoButton(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                  minimumSize: Size.zero,
-                                  color: (_values[def.key]?.toString() == opt.value)
-                                      ? LiquidTokens.scene(context)
-                                      : LiquidTokens.elevated(context),
-                                  onPressed: () => setState(() => _values[def.key] = opt.value),
-                                  child: Text(
-                                    opt.label,
+            ),
+            const SizedBox(height: 10),
+            if (settings.isEmpty)
+              const PluginEmptyStateView(
+                icon: CupertinoIcons.slider_horizontal_3,
+                title: '暂无可配置项',
+                description: '此插件未声明额外设置项。',
+                padding: EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+              )
+            else
+              for (var i = 0; i < settings.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                Builder(
+                  builder: (ctx) {
+                    final def = settings[i];
+                    if (def.type == 'switch') {
+                      return LiquidSolidCard(
+                        borderRadius: 12,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    def.label,
                                     style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: (_values[def.key]?.toString() == opt.value)
-                                          ? CupertinoColors.white
-                                          : LiquidTokens.ink(context),
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: LiquidTokens.ink(ctx),
                                     ),
                                   ),
+                                  if (def.description.isNotEmpty) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      def.description,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: LiquidTokens.muted(ctx),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            CupertinoSwitch(
+                              value: _values[def.key] == true,
+                              onChanged: (v) => setState(() => _values[def.key] = v),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+                    if (def.type == 'select') {
+                      return LiquidSolidCard(
+                        borderRadius: 12,
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              def.label,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: LiquidTokens.ink(ctx),
+                              ),
+                            ),
+                            if (def.description.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                def.description,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: LiquidTokens.muted(ctx),
                                 ),
+                              ),
                             ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ] else ...[
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
+                            const SizedBox(height: 9),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 7,
+                              children: [
+                                for (final opt in def.options)
+                                  _buildFilterSheetChoiceChip(
+                                    context: ctx,
+                                    label: opt.label,
+                                    selected: _values[def.key]?.toString() == opt.value,
+                                    maxTextWidth: 260,
+                                    onTap: () => setState(() => _values[def.key] = opt.value),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+                    return LiquidSolidCard(
+                      borderRadius: 12,
+                      padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(def.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                          const SizedBox(height: 6),
+                          Text(
+                            def.label,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: LiquidTokens.ink(ctx),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
                           CupertinoTextField(
                             controller: _textCtrls[def.key],
                             obscureText: def.secret,
                             placeholder: def.description,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: LiquidTokens.elevated(ctx),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: LiquidTokens.separator(ctx),
+                                width: 0.8,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                  ],
-                ],
-            ],
-          ),
+                    );
+                  },
+                ),
+              ],
+          ],
         ),
       ),
-    );
-    return _wrapKeyboardSafeCompactSheet(
-      context: context,
-      isDialog: isDialog,
-      child: inner,
     );
   }
 }
@@ -1292,7 +1503,6 @@ class _PluginSingleFilterSheetState extends State<_PluginSingleFilterSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final isDialog = isAdaptiveDialogPresentation(context);
     final showSearch = widget.choices.length >= 16;
     final filtered = _query.isEmpty
         ? widget.choices
@@ -1300,132 +1510,63 @@ class _PluginSingleFilterSheetState extends State<_PluginSingleFilterSheet> {
             .where((c) => c.label.toLowerCase().contains(_query))
             .toList(growable: false);
 
-    final inner = SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 12, 20, isDialog ? 20 : 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!isDialog) ...[
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: LiquidTokens.separator(context),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-            Row(
-              children: [
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      children: [
-                        TextSpan(
-                          text: widget.title,
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            color: LiquidTokens.ink(context),
-                          ),
-                        ),
-                        TextSpan(
-                          text: ' (${widget.choices.length})',
+    return PluginSheetScaffold(
+      title: '${widget.title} (${widget.choices.length})',
+      bodyPadding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showSearch) ...[
+            CupertinoSearchTextField(
+              controller: _filterCtrl,
+              placeholder: '筛选${widget.title}…',
+              onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+              onSuffixTap: () {
+                _filterCtrl.clear();
+                setState(() => _query = '');
+              },
+            ),
+            const SizedBox(height: 12),
+          ],
+          Flexible(
+            child: SingleChildScrollView(
+              child: filtered.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Center(
+                        child: Text(
+                          '无匹配选项',
                           style: TextStyle(
                             fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
                             color: LiquidTokens.muted(context),
                           ),
                         ),
-                      ],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Semantics(
-                  button: true,
-                  label: '关闭',
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: CupertinoButton(
-                      padding: const EdgeInsets.all(4),
-                      minimumSize: const Size(32, 32),
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: Icon(
-                        CupertinoIcons.xmark,
-                        size: 18,
-                        color: LiquidTokens.muted(context),
                       ),
+                    )
+                  : LayoutBuilder(
+                      builder: (ctx, constraints) {
+                        final maxChipTextW = math.max(40.0, constraints.maxWidth - 40);
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final choice in filtered)
+                              _buildFilterSheetChoiceChip(
+                                context: ctx,
+                                label: choice.label,
+                                selected: choice.value == widget.selectedValue,
+                                maxTextWidth: maxChipTextW,
+                                onTap: () => Navigator.of(ctx).pop(choice.value),
+                              ),
+                          ],
+                        );
+                      },
                     ),
-                  ),
-                ),
-              ],
             ),
-            if (showSearch) ...[
-              const SizedBox(height: 10),
-              CupertinoSearchTextField(
-                controller: _filterCtrl,
-                placeholder: '筛选${widget.title}…',
-                onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
-                onSuffixTap: () {
-                  _filterCtrl.clear();
-                  setState(() => _query = '');
-                },
-              ),
-            ],
-            const SizedBox(height: 12),
-            Flexible(
-              child: SingleChildScrollView(
-                child: filtered.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 28),
-                        child: Center(
-                          child: Text(
-                            '无匹配选项',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: LiquidTokens.muted(context),
-                            ),
-                          ),
-                        ),
-                      )
-                    : LayoutBuilder(
-                        builder: (ctx, constraints) {
-                          final maxChipTextW = math.max(40.0, constraints.maxWidth - 24);
-                          return Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final choice in filtered)
-                                _buildFilterSheetChoiceChip(
-                                  context: ctx,
-                                  label: choice.label,
-                                  selected: choice.value == widget.selectedValue,
-                                  maxTextWidth: maxChipTextW,
-                                  onTap: () => Navigator.of(ctx).pop(choice.value),
-                                ),
-                            ],
-                          );
-                        },
-                      ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
-    );
-
-    return _wrapKeyboardSafeCompactSheet(
-      context: context,
-      isDialog: isDialog,
-      child: inner,
     );
   }
 }
@@ -1498,10 +1639,10 @@ class _PluginMultiFilterSheetState extends State<_PluginMultiFilterSheet> {
 
   Widget _buildSheetBody(BuildContext context, List<PluginFilterGroupData> currentGroups) {
     _ensureDraftDefaults(currentGroups);
-    final isDialog = isAdaptiveDialogPresentation(context);
     final totalChoices = currentGroups.fold<int>(0, (sum, g) => sum + g.choices.length);
     final showSearch = totalChoices >= 24 || currentGroups.any((g) => g.choices.length >= 16);
-    final hasNonDefault = currentGroups.any((g) => _draft[g.key] != g.defaultValue);
+    final modifiedCount = currentGroups.where((g) => _draft[g.key] != g.defaultValue).length;
+    final hasNonDefault = modifiedCount > 0;
 
     final visibleGroups = <({PluginFilterGroupData group, List<PluginOptionChoice> choices})>[];
     for (final g in currentGroups) {
@@ -1512,239 +1653,172 @@ class _PluginMultiFilterSheetState extends State<_PluginMultiFilterSheet> {
       visibleGroups.add((group: g, choices: filtered));
     }
 
-    final inner = SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(20, isDialog ? 18 : 12, 20, isDialog ? 18 : 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!isDialog) ...[
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: LiquidTokens.separator(context),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
+    return PluginSheetScaffold(
+      title: widget.title,
+      subtitle: hasNonDefault ? '已调整 $modifiedCount 项筛选条件' : '共 ${currentGroups.length} 组筛选维度',
+      bodyPadding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+      footer: Row(
+        children: [
+          MouseRegion(
+            cursor: hasNonDefault ? SystemMouseCursors.click : SystemMouseCursors.basic,
+            child: CupertinoButton(
+              key: const ValueKey('plugin_multi_filter_sheet_reset_btn'),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              minimumSize: Size.zero,
+              color: LiquidTokens.elevated(context),
+              borderRadius: BorderRadius.circular(10),
+              onPressed: hasNonDefault
+                  ? () {
+                      setState(() {
+                        for (final g in currentGroups) {
+                          _draft[g.key] = g.defaultValue;
+                        }
+                      });
+                    }
+                  : null,
+              child: Text(
+                '重置',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: hasNonDefault
+                      ? LiquidTokens.ink(context)
+                      : LiquidTokens.muted(context).withValues(alpha: 0.55),
                 ),
-              ),
-              const SizedBox(height: 12),
-            ],
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: LiquidTokens.ink(context),
-                    ),
-                  ),
-                ),
-                Semantics(
-                  button: true,
-                  label: '取消',
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: CupertinoButton(
-                      padding: const EdgeInsets.all(4),
-                      minimumSize: const Size(32, 32),
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: Icon(
-                        CupertinoIcons.xmark,
-                        size: 18,
-                        color: LiquidTokens.muted(context),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (showSearch) ...[
-              const SizedBox(height: 10),
-              CupertinoSearchTextField(
-                controller: _filterCtrl,
-                placeholder: '搜索选项…',
-                onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
-                onSuffixTap: () {
-                  _filterCtrl.clear();
-                  setState(() => _query = '');
-                },
-              ),
-            ],
-            const SizedBox(height: 12),
-            Flexible(
-              child: SingleChildScrollView(
-                child: visibleGroups.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 28),
-                        child: Center(
-                          child: Text(
-                            '无匹配选项',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: LiquidTokens.muted(context),
-                            ),
-                          ),
-                        ),
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (int i = 0; i < visibleGroups.length; i++) ...[
-                            if (i > 0) const SizedBox(height: 16),
-                            Builder(
-                              builder: (ctx) {
-                                final g = visibleGroups[i].group;
-                                final choices = visibleGroups[i].choices;
-                                final currentLabel = _draftLabelFor(g);
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Text(
-                                          g.label,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: LiquidTokens.ink(ctx),
-                                          ),
-                                        ),
-                                        if (g.loading) ...[
-                                          const SizedBox(width: 6),
-                                          const CupertinoActivityIndicator(radius: 6.5),
-                                        ],
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            currentLabel,
-                                            textAlign: TextAlign.right,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w500,
-                                              color: LiquidTokens.accentStrong(ctx),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    LayoutBuilder(
-                                      builder: (wrapCtx, constraints) {
-                                        final maxChipTextW =
-                                            math.max(40.0, constraints.maxWidth - 24);
-                                        return Wrap(
-                                          spacing: 8,
-                                          runSpacing: 8,
-                                          children: [
-                                            for (final choice in choices)
-                                              _buildFilterSheetChoiceChip(
-                                                context: wrapCtx,
-                                                label: choice.label,
-                                                selected: _draft[g.key] == choice.value,
-                                                maxTextWidth: maxChipTextW,
-                                                onTap: () =>
-                                                    setState(() => _draft[g.key] = choice.value),
-                                              ),
-                                          ],
-                                        );
-                                      },
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                        ],
-                      ),
               ),
             ),
-            Container(
-              margin: const EdgeInsets.only(top: 10),
-              padding: const EdgeInsets.only(top: 12),
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: LiquidTokens.separator(context), width: 0.6),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: CupertinoButton(
+                key: const ValueKey('plugin_multi_filter_sheet_apply_btn'),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                minimumSize: Size.zero,
+                color: LiquidTokens.scene(context),
+                borderRadius: BorderRadius.circular(10),
+                onPressed: () =>
+                    Navigator.of(context).pop(Map<String, String>.from(_draft)),
+                child: const Text(
+                  '应用',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: CupertinoColors.white,
+                  ),
                 ),
               ),
-              child: Row(
-                children: [
-                  MouseRegion(
-                    cursor: hasNonDefault ? SystemMouseCursors.click : SystemMouseCursors.basic,
-                    child: CupertinoButton(
-                      key: const ValueKey('plugin_multi_filter_sheet_reset_btn'),
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                      minimumSize: Size.zero,
-                      color: LiquidTokens.elevated(context),
-                      borderRadius: BorderRadius.circular(10),
-                      onPressed: hasNonDefault
-                          ? () {
-                              setState(() {
-                                for (final g in currentGroups) {
-                                  _draft[g.key] = g.defaultValue;
-                                }
-                              });
-                            }
-                          : null,
-                      child: Text(
-                        '重置',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: hasNonDefault
-                              ? LiquidTokens.ink(context)
-                              : LiquidTokens.muted(context).withValues(alpha: 0.55),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: CupertinoButton(
-                        key: const ValueKey('plugin_multi_filter_sheet_apply_btn'),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        minimumSize: Size.zero,
-                        color: LiquidTokens.scene(context),
-                        borderRadius: BorderRadius.circular(10),
-                        onPressed: () =>
-                            Navigator.of(context).pop(Map<String, String>.from(_draft)),
-                        child: const Text(
-                          '应用',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: CupertinoColors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
-    );
-
-    return _wrapKeyboardSafeCompactSheet(
-      context: context,
-      isDialog: isDialog,
-      child: inner,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showSearch) ...[
+            CupertinoSearchTextField(
+              controller: _filterCtrl,
+              placeholder: '搜索选项…',
+              onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+              onSuffixTap: () {
+                _filterCtrl.clear();
+                setState(() => _query = '');
+              },
+            ),
+            const SizedBox(height: 12),
+          ],
+          Flexible(
+            child: SingleChildScrollView(
+              child: visibleGroups.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Center(
+                        child: Text(
+                          '无匹配选项',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: LiquidTokens.muted(context),
+                          ),
+                        ),
+                      ),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (int i = 0; i < visibleGroups.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 16),
+                          Builder(
+                            builder: (ctx) {
+                              final g = visibleGroups[i].group;
+                              final choices = visibleGroups[i].choices;
+                              final currentLabel = _draftLabelFor(g);
+                              final isChanged = _draft[g.key] != g.defaultValue;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(
+                                        g.label,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: LiquidTokens.ink(ctx),
+                                        ),
+                                      ),
+                                      if (g.loading) ...[
+                                        const SizedBox(width: 6),
+                                        const CupertinoActivityIndicator(radius: 6.5),
+                                      ],
+                                      const Spacer(),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 160),
+                                        child: PluginBadgePill(
+                                          label: currentLabel,
+                                          compact: true,
+                                          tint: isChanged ? LiquidTokens.accentStrong(ctx) : null,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 9),
+                                  LayoutBuilder(
+                                    builder: (wrapCtx, constraints) {
+                                      final maxChipTextW =
+                                          math.max(40.0, constraints.maxWidth - 40);
+                                      return Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          for (final choice in choices)
+                                            _buildFilterSheetChoiceChip(
+                                              context: wrapCtx,
+                                              label: choice.label,
+                                              selected: _draft[g.key] == choice.value,
+                                              maxTextWidth: maxChipTextW,
+                                              onTap: () =>
+                                                  setState(() => _draft[g.key] = choice.value),
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                      ],
+                    ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1770,25 +1844,379 @@ Widget _buildFilterSheetChoiceChip({
 }) {
   return MouseRegion(
     cursor: SystemMouseCursors.click,
-    child: CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      minimumSize: Size.zero,
-      color: selected ? LiquidTokens.scene(context) : LiquidTokens.elevated(context),
-      borderRadius: BorderRadius.circular(10),
-      onPressed: onTap,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxTextWidth),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? CupertinoColors.white : LiquidTokens.ink(context),
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOut,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? LiquidTokens.scene(context) : LiquidTokens.elevated(context),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected
+                ? LiquidTokens.accentStrong(context).withValues(alpha: 0.25)
+                : LiquidTokens.separator(context),
+            width: 0.7,
           ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selected) ...[
+              const Icon(
+                CupertinoIcons.checkmark_alt,
+                size: 13,
+                color: CupertinoColors.white,
+              ),
+              const SizedBox(width: 4),
+            ],
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxTextWidth),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? CupertinoColors.white : LiquidTokens.ink(context),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     ),
   );
+}
+
+String pluginBrowseLayoutLabel(PluginBrowseLayout layout) => switch (layout) {
+      PluginBrowseLayout.grid => '网格',
+      PluginBrowseLayout.list => '列表',
+      PluginBrowseLayout.timeline => '信息流',
+      PluginBrowseLayout.shortVideo => '短视频',
+      PluginBrowseLayout.masonry => '瀑布流',
+    };
+
+IconData pluginBrowseLayoutIcon(PluginBrowseLayout layout) => switch (layout) {
+      PluginBrowseLayout.grid => CupertinoIcons.square_grid_2x2,
+      PluginBrowseLayout.list => CupertinoIcons.list_bullet,
+      PluginBrowseLayout.timeline => CupertinoIcons.news,
+      PluginBrowseLayout.shortVideo => CupertinoIcons.play_rectangle,
+      PluginBrowseLayout.masonry => CupertinoIcons.rectangle_3_offgrid,
+    };
+
+String formatPluginRelativeTime(String raw) {
+  final s = raw.trim();
+  if (s.isEmpty) return '';
+  final dt = DateTime.tryParse(s);
+  if (dt == null) return s;
+  final now = DateTime.now();
+  final diff = now.difference(dt.toLocal());
+  if (diff.isNegative) {
+    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+  }
+  if (diff.inMinutes < 1) return '刚刚';
+  if (diff.inHours < 1) return '${diff.inMinutes}分钟前';
+  if (diff.inDays < 1) return '${diff.inHours}小时前';
+  if (diff.inDays < 7) return '${diff.inDays}天前';
+  return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+}
+
+String pluginBrowseLayoutDescription(PluginBrowseLayout layout) => switch (layout) {
+      PluginBrowseLayout.grid => '整齐均衡的封面矩阵，高效浏览',
+      PluginBrowseLayout.list => '左图右文精排列表，适合阅读简介与标签',
+      PluginBrowseLayout.timeline => '社交图文流，多图拼图与视频原地播放',
+      PluginBrowseLayout.shortVideo => '全屏竖屏上下滑，沉浸自动播放',
+      PluginBrowseLayout.masonry => '无界画廊瀑布流，保留原图自然比例',
+    };
+
+Future<({PluginBrowseLayout? layout, bool resetToDefault})?> showPluginLayoutPickerSheet(
+  BuildContext context, {
+  required List<PluginBrowseLayout> supported,
+  required PluginBrowseLayout active,
+  required PluginBrowseLayout defaultLayout,
+  required bool hasUserOverride,
+}) async {
+  return showAdaptiveSheet<({PluginBrowseLayout? layout, bool resetToDefault})>(
+    context: context,
+    maxWidth: 420,
+    builder: (ctx) {
+      return PluginSheetScaffold(
+        title: '切换浏览布局',
+        subtitle: '切换后保留当前已加载内容，不重新请求',
+        bodyPadding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        footer: hasUserOverride
+            ? CupertinoButton(
+                key: const ValueKey('plugin_layout_picker_reset_btn'),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                minimumSize: Size.zero,
+                color: LiquidTokens.accentSoft(ctx),
+                borderRadius: BorderRadius.circular(10),
+                onPressed: () =>
+                    Navigator.of(ctx).pop((layout: null, resetToDefault: true)),
+                child: Text(
+                  '恢复插件默认（${pluginBrowseLayoutLabel(defaultLayout)}）',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: LiquidTokens.accentStrong(ctx),
+                  ),
+                ),
+              )
+            : null,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < supported.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                Builder(
+                  builder: (itemCtx) {
+                    final layout = supported[i];
+                    final isSelected = layout == active;
+                    final isDefault = layout == defaultLayout;
+                    return MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.of(itemCtx)
+                            .pop((layout: layout, resetToDefault: false)),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? LiquidTokens.accentSoft(itemCtx)
+                                : LiquidTokens.elevated(itemCtx).withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: isSelected
+                                  ? LiquidTokens.accent(itemCtx).withValues(alpha: 0.28)
+                                  : LiquidTokens.separator(itemCtx),
+                              width: isSelected ? 0.9 : 0.7,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              PluginLayoutWireframeIcon(
+                                layout: layout,
+                                active: isSelected,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          pluginBrowseLayoutLabel(layout),
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: isSelected
+                                                ? LiquidTokens.accentStrong(itemCtx)
+                                                : LiquidTokens.ink(itemCtx),
+                                          ),
+                                        ),
+                                        if (isDefault) ...[
+                                          const SizedBox(width: 6),
+                                          PluginBadgePill(
+                                            label: '默认',
+                                            compact: true,
+                                            tint: isSelected
+                                                ? LiquidTokens.accentStrong(itemCtx)
+                                                : null,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2.5),
+                                    Text(
+                                      pluginBrowseLayoutDescription(layout),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: LiquidTokens.muted(itemCtx),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(
+                                isSelected
+                                    ? CupertinoIcons.check_mark_circled_solid
+                                    : CupertinoIcons.chevron_right,
+                                size: isSelected ? 18 : 14,
+                                color: isSelected
+                                    ? LiquidTokens.accentStrong(itemCtx)
+                                    : LiquidTokens.muted(itemCtx).withValues(alpha: 0.45),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Future<void> showPluginCommentsSheet(
+  BuildContext context, {
+  required String pluginKey,
+  required String workId,
+  required String title,
+}) async {
+  await showAdaptiveSheet<void>(
+    context: context,
+    maxWidth: 540,
+    builder: (ctx) => _PluginCommentsSheet(
+      pluginKey: pluginKey,
+      workId: workId,
+      title: title,
+    ),
+  );
+}
+
+class _PluginCommentsSheet extends ConsumerStatefulWidget {
+  final String pluginKey;
+  final String workId;
+  final String title;
+
+  const _PluginCommentsSheet({
+    required this.pluginKey,
+    required this.workId,
+    required this.title,
+  });
+
+  @override
+  ConsumerState<_PluginCommentsSheet> createState() => _PluginCommentsSheetState();
+}
+
+class _PluginCommentsSheetState extends ConsumerState<_PluginCommentsSheet> {
+  List<PluginComment> _items = const [];
+  int _page = 1;
+  String? _cursor;
+  int? _total;
+  bool _hasNext = false;
+  bool _loading = true;
+  bool _loadingMore = false;
+  Object? _error;
+  final Map<String, List<PluginComment>> _replies = {};
+  final Set<String> _loadingReplies = {};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_load(loadMore: false));
+    });
+  }
+
+  Future<void> _load({required bool loadMore}) async {
+    if (loadMore && (_loadingMore || !_hasNext)) return;
+    final nextPage = loadMore ? _page + 1 : 1;
+    setState(() {
+      if (loadMore) {
+        _loadingMore = true;
+      } else {
+        _loading = true;
+        _error = null;
+      }
+    });
+    try {
+      final res = await ref.read(pluginControllerProvider.notifier).fetchComments(
+            widget.pluginKey,
+            widget.workId,
+            page: nextPage,
+            cursor: loadMore ? _cursor : null,
+          );
+      if (!mounted) return;
+      setState(() {
+        if (loadMore) {
+          final seen = _items.where((e) => e.id.isNotEmpty).map((e) => e.id).toSet();
+          final merged = List<PluginComment>.from(_items);
+          for (final c in res.items) {
+            if (c.id.isNotEmpty && !seen.add(c.id)) continue;
+            merged.add(c);
+          }
+          _items = merged;
+        } else {
+          _items = res.items;
+        }
+        _page = nextPage;
+        _cursor = res.cursor;
+        if (res.total != null) _total = res.total;
+        _hasNext = res.hasNext;
+        _loading = false;
+        _loadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        if (!loadMore) _error = e;
+      });
+    }
+  }
+
+  Future<void> _loadReplies(String commentId) async {
+    if (_loadingReplies.contains(commentId) || _replies.containsKey(commentId)) return;
+    setState(() => _loadingReplies.add(commentId));
+    try {
+      final res = await ref.read(pluginControllerProvider.notifier).fetchComments(
+            widget.pluginKey,
+            widget.workId,
+            parentId: commentId,
+          );
+      if (!mounted) return;
+      setState(() {
+        _replies[commentId] = res.items;
+        _loadingReplies.remove(commentId);
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingReplies.remove(commentId));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = ref.watch(appI18nProvider);
+    final headerTitle = _total != null ? '评论 ($_total)' : '评论 (${_items.length})';
+    return PluginSheetScaffold(
+      title: headerTitle,
+      subtitle: widget.title.isNotEmpty ? i18n.td(widget.title) : null,
+      fixedHeight: math.min(MediaQuery.sizeOf(context).height * 0.74, 580),
+      expandBody: true,
+      child: PluginCommentThreadView(
+        pluginKey: widget.pluginKey,
+        items: _items,
+        i18n: i18n,
+        loading: _loading,
+        loadingMore: _loadingMore,
+        hasNext: _hasNext,
+        error: _error,
+        loadedReplies: _replies,
+        loadingReplyIds: _loadingReplies,
+        onRetry: () => unawaited(_load(loadMore: false)),
+        onLoadMore: () => unawaited(_load(loadMore: true)),
+        onLoadReplies: (id) => unawaited(_loadReplies(id)),
+        scrollable: true,
+      ),
+    );
+  }
 }

@@ -75,7 +75,6 @@ class PluginLanSyncCoordinator {
 
     return sanitizePayload({
       'format': syncFormat,
-      'mirrorPrefix': repoManager.mirrorPrefix,
       'repos': repoManager.repos.map((r) => r.normalizedUrl).toList(growable: false),
       'plugins': pluginEntries,
       'library': libraryStore.buildSyncPayload(),
@@ -93,13 +92,6 @@ class PluginLanSyncCoordinator {
     await libraryStore.ensureLoaded();
 
     final safe = sanitizePayload(incoming);
-
-    final mirror = safe['mirrorPrefix']?.toString() ?? '';
-    if (mirror.isNotEmpty && repoManager.mirrorPrefix.isEmpty) {
-      try {
-        await repoManager.setMirrorPrefix(mirror);
-      } catch (_) {}
-    }
 
     final existingRepoUrls = repoManager.repos.map((r) => r.normalizedUrl).toSet();
     final incomingRepos = safe['repos'];

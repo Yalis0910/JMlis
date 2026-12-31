@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -52,14 +53,37 @@ class _StubPluginController extends PluginController {
   int feedCallCount = 0;
   int favCallCount = 0;
   int searchCallCount = 0;
+  final List<({String feedKey, int page, String? cursor})> feedCalls = [];
   final List<({String key, bool clearLibraryData})> uninstallCalls = [];
   final Future<PluginWorkDetail> Function(String pluginKey, String workId)? onFetchDetail;
+  final Future<PluginWorkPage> Function(
+    String feedKey,
+    int page,
+    String? cursor,
+    CancelToken? cancelToken,
+  )? onFetchFeed;
+  final Future<PluginWorkPage> Function(
+    String? folder,
+    int page,
+    String? cursor,
+    CancelToken? cancelToken,
+  )? onFetchFavorites;
+  final Future<PluginWorkPage> Function(
+    String keyword,
+    int page,
+    String? cursor,
+    Map<String, dynamic> filters,
+    CancelToken? cancelToken,
+  )? onSearch;
 
   _StubPluginController._({
     required this.pluginMap,
     required super.runtimePool,
     required super.repoManager,
     this.onFetchDetail,
+    this.onFetchFeed,
+    this.onFetchFavorites,
+    this.onSearch,
   }) : super.forTesting(
           initialState: PluginState(
             initialized: true,
@@ -71,6 +95,25 @@ class _StubPluginController extends PluginController {
     required List<InstalledPluginRecord> plugins,
     Directory? baseDir,
     Future<PluginWorkDetail> Function(String pluginKey, String workId)? onFetchDetail,
+    Future<PluginWorkPage> Function(
+      String feedKey,
+      int page,
+      String? cursor,
+      CancelToken? cancelToken,
+    )? onFetchFeed,
+    Future<PluginWorkPage> Function(
+      String? folder,
+      int page,
+      String? cursor,
+      CancelToken? cancelToken,
+    )? onFetchFavorites,
+    Future<PluginWorkPage> Function(
+      String keyword,
+      int page,
+      String? cursor,
+      Map<String, dynamic> filters,
+      CancelToken? cancelToken,
+    )? onSearch,
   }) {
     final pool = PluginRuntimePool(
       engineFactory: () => _NoopJsEngine(),
@@ -84,6 +127,9 @@ class _StubPluginController extends PluginController {
       runtimePool: pool,
       repoManager: repo,
       onFetchDetail: onFetchDetail,
+      onFetchFeed: onFetchFeed,
+      onFetchFavorites: onFetchFavorites,
+      onSearch: onSearch,
     );
   }
 
@@ -100,6 +146,10 @@ class _StubPluginController extends PluginController {
     CancelToken? cancelToken,
   }) async {
     feedCallCount++;
+    feedCalls.add((feedKey: feedKey, page: page, cursor: cursor));
+    if (onFetchFeed != null) {
+      return onFetchFeed!(feedKey, page, cursor, cancelToken);
+    }
     return PluginWorkPage(
       items: [PluginWorkItem(id: 'f1', title: '远程列表作品')],
       page: page,
@@ -116,6 +166,9 @@ class _StubPluginController extends PluginController {
     CancelToken? cancelToken,
   }) async {
     favCallCount++;
+    if (onFetchFavorites != null) {
+      return onFetchFavorites!(folder, page, cursor, cancelToken);
+    }
     return PluginWorkPage(
       items: [PluginWorkItem(id: 'o1', title: '原站收藏作品')],
       page: page,
@@ -134,6 +187,9 @@ class _StubPluginController extends PluginController {
     CancelToken? cancelToken,
   }) async {
     searchCallCount++;
+    if (onSearch != null) {
+      return onSearch!(keyword, page, cursor, filters, cancelToken);
+    }
     return PluginWorkPage(items: const [], page: page, hasNext: false);
   }
 
@@ -169,7 +225,9 @@ InstalledPluginRecord _makePlugin({
   String name = '演示插件',
   PluginMediaType type = PluginMediaType.novel,
   String browseLayout = 'list',
+  PluginPaginationMode? pagination,
   bool favorites = false,
+  bool search = false,
   bool interaction = false,
   List<PluginFeedDef> feeds = const [
     PluginFeedDef(key: 'latest', label: '最新'),
@@ -191,11 +249,13 @@ InstalledPluginRecord _makePlugin({
       minAppVersion: '3.0.0',
       type: type,
       browseLayout: browseLayout,
+      pagination: pagination,
       defaultFeed: feeds.isNotEmpty ? feeds.first.key : '',
       feeds: feeds,
       capabilities: PluginCapabilities(
         feed: feeds.isNotEmpty,
         detail: true,
+        search: search,
         favorites: favorites,
         interaction: interaction,
       ),
@@ -584,6 +644,349 @@ void main() {
         expect(store.isFavorite('plugin_g', 'g1'), isFalse);
       });
     }
+
+    testWidgets('restores feed items, page, and scroll offset without reloading on exit, and pagination still works',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = PluginLibraryStore();
+      final controller = _StubPluginController(
+        plugins: [_makePlugin(key: 'plugin_restore', name: '恢复测试源', pagination: PluginPaginationMode.paged)],
+        baseDir: tempDir,
+        onFetchFeed: (feedKey, page, cursor, cancelToken) async => PluginWorkPage(
+          items: [
+            for (var i = 0; i < 12; i++)
+              PluginWorkItem(id: 'p${page}_$i', title: '第$page页_作品$i'),
+          ],
+          page: page,
+          totalPages: 3,
+          hasNext: page < 3,
+          cursor: 'cur-${page + 1}',
+        ),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          libStore: store,
+          home: const PluginBrowseScreen(pluginKey: 'plugin_restore'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(controller.feedCallCount, 1);
+      expect(find.text('第1页_作品0'), findsOneWidget);
+
+      // Go to page 2
+      final nextBtn = find.text('下一页');
+      await tester.scrollUntilVisible(
+        nextBtn,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 2);
+      expect(controller.feedCalls.last.page, 2);
+      expect(find.text('第2页_作品0'), findsOneWidget);
+
+      // Scroll down on page 2
+      final scrollView = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+      final scrollCtrl = scrollView.controller!;
+      scrollCtrl.jumpTo(320);
+      await tester.pumpAndSettle();
+      final savedOffset = scrollCtrl.offset;
+      expect(savedOffset, greaterThan(100));
+
+      // Enter local shelf and exit back via top local shelf button
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(CupertinoIcons.collections_solid), findsOneWidget);
+      expect(find.text('仅存本地 · 无需登录'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+
+      // Zero reload, page 2 items and scroll offset preserved
+      expect(controller.feedCallCount, 2);
+      expect(find.byIcon(CupertinoIcons.collections), findsOneWidget);
+      expect(scrollCtrl.offset, closeTo(savedOffset, 1.0));
+
+      // Paginate forward to page 3 with preserved cursor
+      await tester.scrollUntilVisible(
+        find.text('下一页'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下一页'));
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 3);
+      expect(controller.feedCalls.last.page, 3);
+      expect(controller.feedCalls.last.cursor, 'cur-3');
+      expect(find.text('第3页_作品0'), findsOneWidget);
+    });
+
+    testWidgets('restores infinite scroll feed and allows _loadMore after exiting local shelf',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = PluginLibraryStore();
+      final controller = _StubPluginController(
+        plugins: [_makePlugin(key: 'plugin_inf', name: '无限流测试', pagination: PluginPaginationMode.infinite)],
+        baseDir: tempDir,
+        onFetchFeed: (feedKey, page, cursor, cancelToken) async {
+          expect(cancelToken?.isCancelled, isFalse);
+          return PluginWorkPage(
+            items: [
+              for (var i = 0; i < 8; i++)
+                PluginWorkItem(id: 'inf_${page}_$i', title: '流_${page}_$i'),
+            ],
+            page: page,
+            hasNext: page < 2,
+            cursor: 'inf-cur-${page + 1}',
+          );
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          libStore: store,
+          home: const PluginBrowseScreen(pluginKey: 'plugin_inf'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 1);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+
+      expect(controller.feedCallCount, 1);
+      expect(find.text('流_1_0'), findsOneWidget);
+
+      // Load more must still work via infinite scroll (fresh non-cancelled CancelToken)
+      final scrollView = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+      final scrollCtrl = scrollView.controller!;
+      scrollCtrl.jumpTo(scrollCtrl.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 2);
+      expect(controller.feedCalls.last.page, 2);
+      expect(controller.feedCalls.last.cursor, 'inf-cur-2');
+      expect(find.text('流_1_0'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('流_2_0'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('流_2_0'), findsOneWidget);
+    });
+
+    testWidgets('tapping same feed chip restores without reload, while tapping different feed loads it',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = PluginLibraryStore();
+      final controller = _StubPluginController(
+        plugins: [
+          _makePlugin(
+            key: 'plugin_feeds',
+            name: '多频道源',
+            feeds: const [
+              PluginFeedDef(key: 'feed_a', label: '频道A'),
+              PluginFeedDef(key: 'feed_b', label: '频道B'),
+            ],
+          ),
+        ],
+        baseDir: tempDir,
+        onFetchFeed: (feedKey, page, cursor, cancelToken) async => PluginWorkPage(
+          items: [PluginWorkItem(id: '${feedKey}_1', title: '内容_$feedKey')],
+          page: page,
+          hasNext: false,
+        ),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          libStore: store,
+          home: const PluginBrowseScreen(pluginKey: 'plugin_feeds'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 1);
+      expect(find.text('内容_feed_a'), findsOneWidget);
+
+      // Enter local shelf, tap same feed chip (频道A) -> zero new fetchFeed calls
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('频道A'));
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 1);
+      expect(find.text('内容_feed_a'), findsOneWidget);
+
+      // Enter local shelf again, tap different feed chip (频道B) -> fetches feed B
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('频道B'));
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 2);
+      expect(controller.feedCalls.last.feedKey, 'feed_b');
+      expect(find.text('内容_feed_b'), findsOneWidget);
+    });
+
+    testWidgets('restores search mode and originFavorites mode without reloading',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = PluginLibraryStore();
+      final controller = _StubPluginController(
+        plugins: [
+          _makePlugin(
+            key: 'plugin_modes',
+            name: '多模式源',
+            favorites: true,
+            search: true,
+          ),
+        ],
+        baseDir: tempDir,
+        onSearch: (keyword, page, cursor, filters, cancelToken) async => PluginWorkPage(
+          items: [PluginWorkItem(id: 's1', title: '搜索结果_$keyword')],
+          page: page,
+          hasNext: false,
+        ),
+        onFetchFavorites: (folder, page, cursor, cancelToken) async => PluginWorkPage(
+          items: [PluginWorkItem(id: 'fav1', title: '原站收藏内容')],
+          page: page,
+          hasNext: false,
+        ),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          libStore: store,
+          home: const PluginBrowseScreen(pluginKey: 'plugin_modes'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search mode round-trip via local shelf button
+      await tester.enterText(find.byType(CupertinoSearchTextField), '猫咪');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(controller.searchCallCount, 1);
+      expect(find.text('搜索结果_猫咪'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('仅存本地 · 无需登录'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.searchCallCount, 1);
+      expect(find.text('搜索结果_猫咪'), findsOneWidget);
+      final searchField = tester.widget<CupertinoSearchTextField>(find.byType(CupertinoSearchTextField));
+      expect(searchField.controller?.text, '猫咪');
+
+      // Origin favorites round-trip via local shelf button
+      await tester.tap(find.byKey(const ValueKey('plugin_top_origin_favorites_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.favCallCount, 1);
+      expect(find.text('原站收藏内容'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.favCallCount, 1);
+      expect(find.byIcon(CupertinoIcons.bookmark_fill), findsOneWidget);
+      expect(find.text('原站收藏内容'), findsOneWidget);
+
+      // Origin favorites round-trip via origin favorites button
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_top_origin_favorites_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.favCallCount, 1);
+      expect(find.byIcon(CupertinoIcons.bookmark_fill), findsOneWidget);
+      expect(find.text('原站收藏内容'), findsOneWidget);
+    });
+
+    testWidgets('cancels pending feed request on enter and reloads it when exiting local shelf',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = PluginLibraryStore();
+      final firstCompleter = Completer<PluginWorkPage>();
+      CancelToken? firstToken;
+      var callIdx = 0;
+
+      final controller = _StubPluginController(
+        plugins: [_makePlugin(key: 'plugin_pending', name: '加载中断源')],
+        baseDir: tempDir,
+        onFetchFeed: (feedKey, page, cursor, cancelToken) {
+          callIdx++;
+          if (callIdx == 1) {
+            firstToken = cancelToken;
+            return firstCompleter.future;
+          }
+          return Future.value(
+            PluginWorkPage(
+              items: [PluginWorkItem(id: 'reloaded_1', title: '重新加载完成')],
+              page: page,
+              hasNext: false,
+            ),
+          );
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          controller: controller,
+          libStore: store,
+          home: const PluginBrowseScreen(pluginKey: 'plugin_pending'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(controller.feedCallCount, 1);
+
+      // Enter local shelf while first request is still pending
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      expect(firstToken?.isCancelled, isTrue);
+
+      // Complete stale request after cancel
+      firstCompleter.complete(
+        PluginWorkPage(
+          items: [PluginWorkItem(id: 'stale', title: '过期结果')],
+          page: 1,
+          hasNext: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Exit local shelf -> must reload instead of staying empty
+      await tester.tap(find.byKey(const ValueKey('plugin_top_local_shelf_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.feedCallCount, 2);
+      expect(find.text('重新加载完成'), findsOneWidget);
+      expect(find.text('过期结果'), findsNothing);
+    });
   });
 
   group('PluginDetailScreen local favorite button', () {

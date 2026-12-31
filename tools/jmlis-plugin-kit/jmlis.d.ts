@@ -13,6 +13,9 @@
 
 export type PluginConcreteMediaType = 'comic' | 'novel' | 'video';
 export type PluginMediaType = PluginConcreteMediaType | 'mixed';
+export type PluginBrowseLayout = 'grid' | 'list' | 'timeline' | 'shortVideo' | 'masonry';
+export type PluginPaginationMode = 'paged' | 'infinite';
+export type PluginDetailLayout = 'standard' | 'post' | 'gallery' | 'article';
 
 /**
  * The 14 category values explicitly recognized by the JMlis Flutter client UI.
@@ -116,7 +119,12 @@ export interface PluginFeedDef {
   mediaType?: PluginConcreteMediaType;
   /** Legacy alias for `mediaType`. */
   mediaKind?: PluginConcreteMediaType;
-  layout?: 'grid' | 'list';
+  /** Initial default layout (users can still switch layouts in-app). */
+  layout?: PluginBrowseLayout;
+  /** Optional pagination override (`'paged'` or `'infinite'`). Defaults based on `layout`. */
+  pagination?: PluginPaginationMode;
+  /** Optional detail template override (`'standard' | 'post' | 'gallery' | 'article'`). */
+  detailLayout?: PluginDetailLayout;
   options?: PluginFilterDef[];
 }
 
@@ -167,6 +175,58 @@ export type PluginAccountConfig =
   | PluginCookiesAccountConfig
   | PluginPasswordAccountConfig;
 
+export interface PluginAuthorProfile {
+  name: string;
+  handle?: string;
+  /** Public HTTPS avatar URL on standard port 443 (non-IP). */
+  avatar?: string;
+  /** Optional search target when tapping the author avatar or name. */
+  search?: PluginSearchTarget;
+}
+
+export interface PluginMediaAttachment {
+  type: 'image' | 'video';
+  /** Original image URL (for videos, playback resolves fresh URLs via `videos(workId, chapterId)`). */
+  url?: string;
+  /** Thumbnail or video poster HTTPS URL. */
+  preview?: string;
+  /** Aspect ratio (width / height) in `(0.2, 5.0)`. */
+  aspect?: number;
+  width?: number;
+  height?: number;
+  duration?: string;
+  /** Optional chapter/episode ID passed to `videos(workId, chapterId)` or `chapter(workId, chapterId)`. */
+  chapterId?: string;
+  alt?: string;
+  /** Set true when the upstream source returns a blurred/paywalled preview. */
+  blurred?: boolean;
+  headers?: Record<string, string>;
+}
+
+export interface PluginWorkStats {
+  views?: number;
+  likes?: number | string;
+  comments?: number;
+  reposts?: number;
+  bookmarks?: number;
+}
+
+export interface PluginContentBlock {
+  type: 'text' | 'image' | 'video';
+  text?: string;
+  heading?: boolean;
+  /** Original image URL (for videos, playback resolves fresh URLs via `videos(workId, chapterId)`). */
+  url?: string;
+  /** Thumbnail or video poster HTTPS URL. */
+  preview?: string;
+  /** Aspect ratio (width / height) in `(0.2, 5.0)`. */
+  aspect?: number;
+  caption?: string;
+  duration?: string;
+  chapterId?: string;
+  title?: string;
+}
+
 export interface PluginWorkItem {
   id: string;
   title: string;
@@ -187,7 +247,28 @@ export interface PluginWorkItem {
   /** Legacy alias for `mediaType`. */
   mediaKind?: PluginConcreteMediaType;
   views?: number;
-  likes?: string;
+  likes?: string | number;
+  /** Optional per-item detail template override (critical for mixed search results). */
+  detailLayout?: PluginDetailLayout;
+  author?: PluginAuthorProfile;
+  /** Post body text for `timeline` cards (falls back to `subtitle`). */
+  content?: string;
+  /** ISO 8601 or relative timestamp string (falls back to `uploaded`). */
+  publishedAt?: string;
+  /** Community / topic / subreddit / channel label. */
+  community?: string;
+  /** Click target for the `community` pill (symmetric to `authorSearch`). */
+  communitySearch?: PluginSearchTarget | null;
+  /** Inline 1..N mixed photo/video attachments rendered in `timeline` carousels and lightboxes. */
+  media?: PluginMediaAttachment[];
+  stats?: PluginWorkStats;
+  isLiked?: boolean | null;
+  isFavorited?: boolean | null;
+  /** Optional featured/top comment preview shown beneath `timeline` cards. */
+  topComment?: PluginComment | null;
+  locked?: boolean;
+  /** Set true for live-streaming rooms to display a LIVE indicator pill. */
+  isLive?: boolean;
 }
 
 export interface PluginWorkPage {
@@ -251,9 +332,23 @@ export interface PluginWorkDetail {
   seriesTitle?: string;
   series?: PluginWorkItem[];
   related?: PluginWorkItem[];
+  isLiked?: boolean | null;
   isFavorited?: boolean | null;
   favoriteFolderId?: string | null;
   isSubscribed?: boolean | null;
+  detailLayout?: PluginDetailLayout;
+  author?: PluginAuthorProfile;
+  content?: string;
+  publishedAt?: string;
+  community?: string;
+  communitySearch?: PluginSearchTarget | null;
+  media?: PluginMediaAttachment[];
+  /** Ordered rich article blocks (`text | image | video`) rendered natively in `article` detail layout. */
+  blocks?: PluginContentBlock[];
+  stats?: PluginWorkStats;
+  topComment?: PluginComment | null;
+  locked?: boolean;
+  isLive?: boolean;
 }
 
 export interface PluginImageTransform {
@@ -342,6 +437,8 @@ export interface PluginCommentPage {
   items: PluginComment[];
   page?: number;
   hasNext: boolean;
+  cursor?: string | null;
+  total?: number;
 }
 
 export interface PluginFavoriteFolder {
@@ -352,6 +449,7 @@ export interface PluginFavoriteFolder {
 
 export interface PluginInteractionResult {
   ok?: boolean;
+  liked?: boolean | null;
   favorited?: boolean | null;
   subscribed?: boolean | null;
   message?: string;
@@ -469,7 +567,14 @@ export interface JmlisPluginDefinition {
   feeds?: PluginFeedDef[];
   searchHint?: string;
   searchFilters?: PluginFilterDef[];
-  browseLayout?: 'grid' | 'list';
+  /** Extended initial default layout (`'grid' | 'list' | 'timeline' | 'shortVideo' | 'masonry'`). */
+  layout?: PluginBrowseLayout;
+  /** Optional default pagination mode (`'paged' | 'infinite'`). */
+  pagination?: PluginPaginationMode;
+  /** Optional default detail template (`'standard' | 'post' | 'gallery'`). */
+  detailLayout?: PluginDetailLayout;
+  /** Legacy client fallback layout (`'grid' | 'list'`). Keep this set when using `layout`. */
+  browseLayout?: PluginBrowseLayout;
   linkPatterns?: string[];
   idPattern?: string;
 
@@ -511,7 +616,7 @@ export interface JmlisPluginDefinition {
   comments?(
     this: PluginContext,
     workId: string,
-    req?: { page?: number; parentId?: string },
+    req?: { page?: number; cursor?: string; parentId?: string },
   ): Promise<PluginCommentPage>;
 
   related?(
@@ -554,7 +659,7 @@ export interface JmlisPluginDefinition {
   interaction?(
     this: PluginContext,
     workId: string,
-    req: { type: 'favorite' | 'subscribe' | string; value?: unknown; folder?: string },
+    req: { type: 'like' | 'favorite' | 'subscribe' | string; value?: unknown; folder?: string },
   ): Promise<PluginInteractionResult | boolean>;
 }
 

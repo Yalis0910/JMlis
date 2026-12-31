@@ -11,6 +11,7 @@ import '../widgets/liquid_glass.dart';
 import 'plugin_aggregate_search_screen.dart';
 import 'plugin_browse_screen.dart';
 import 'plugin_manager_screen.dart';
+import 'plugin_ui_primitives.dart';
 import 'plugin_widgets.dart';
 
 /// Hub entry for all external plugins (`全部 / 漫画 / 小说 / 视频`).
@@ -48,7 +49,7 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
 
     final visiblePlugins =
         state.plugins.where((p) => p.enabled).toList(growable: false);
-    final showHubSearch = visiblePlugins.length > 8;
+    final showHubSearch = visiblePlugins.length > 4;
     final typeFiltered = visiblePlugins.where((p) {
       return p.manifest.matchesFilter(_filter);
     }).toList(growable: false);
@@ -162,31 +163,61 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
             ),
             if (categories.isNotEmpty) ...[
               const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
+              LiquidSoftTagScrollRow(
+                height: 30,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: CupertinoButton(
+                        key: const ValueKey('plugin_hub_cat_all'),
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                        minimumSize: Size.zero,
+                        color: effectiveCategory.isEmpty
+                            ? LiquidTokens.accentSoft(context)
+                            : LiquidTokens.solid(context),
+                        borderRadius: BorderRadius.circular(999),
+                        onPressed: () => setState(() => _categoryFilter = ''),
+                        child: Text(
+                          '全部分类',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: effectiveCategory.isEmpty
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: effectiveCategory.isEmpty
+                                ? LiquidTokens.accentStrong(context)
+                                : LiquidTokens.muted(context),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  for (final cat in categories)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: MouseRegion(
                         cursor: SystemMouseCursors.click,
                         child: CupertinoButton(
-                          key: const ValueKey('plugin_hub_cat_all'),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          key: ValueKey('plugin_hub_cat_$cat'),
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                           minimumSize: Size.zero,
-                          color: effectiveCategory.isEmpty
+                          color: effectiveCategory == cat
                               ? LiquidTokens.accentSoft(context)
                               : LiquidTokens.solid(context),
                           borderRadius: BorderRadius.circular(999),
-                          onPressed: () => setState(() => _categoryFilter = ''),
+                          onPressed: () => setState(() {
+                            _categoryFilter = effectiveCategory == cat ? '' : cat;
+                          }),
                           child: Text(
-                            '全部分类',
+                            pluginCategoryLabel(cat),
                             style: TextStyle(
                               fontSize: 12,
-                              fontWeight: effectiveCategory.isEmpty
+                              fontWeight: effectiveCategory == cat
                                   ? FontWeight.w600
                                   : FontWeight.w500,
-                              color: effectiveCategory.isEmpty
+                              color: effectiveCategory == cat
                                   ? LiquidTokens.accentStrong(context)
                                   : LiquidTokens.muted(context),
                             ),
@@ -194,39 +225,7 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
                         ),
                       ),
                     ),
-                    for (final cat in categories)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: CupertinoButton(
-                            key: ValueKey('plugin_hub_cat_$cat'),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            minimumSize: Size.zero,
-                            color: effectiveCategory == cat
-                                ? LiquidTokens.accentSoft(context)
-                                : LiquidTokens.solid(context),
-                            borderRadius: BorderRadius.circular(999),
-                            onPressed: () => setState(() {
-                              _categoryFilter = effectiveCategory == cat ? '' : cat;
-                            }),
-                            child: Text(
-                              pluginCategoryLabel(cat),
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: effectiveCategory == cat
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                color: effectiveCategory == cat
-                                    ? LiquidTokens.accentStrong(context)
-                                    : LiquidTokens.muted(context),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                ],
               ),
             ],
           ],
@@ -243,50 +242,28 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
     } else if (filtered.isEmpty) {
       body = SliverFillRemaining(
         hasScrollBody: false,
-        child: Center(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(28, 28, 28, desktop ? 28 : 112),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  CupertinoIcons.cube_box,
-                  size: 46,
-                  color: LiquidTokens.muted(context).withValues(alpha: 0.55),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  state.plugins.isEmpty
-                      ? '尚未安装任何扩展源插件'
-                      : visiblePlugins.isEmpty
-                          ? '当前暂无已启用的插件'
-                          : (normalizedQuery.isNotEmpty || effectiveCategory.isNotEmpty)
-                              ? '未找到匹配的插件'
-                              : '该分类下暂无插件',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: LiquidTokens.ink(context),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  state.plugins.isNotEmpty && visiblePlugins.isEmpty
-                      ? '已安装的插件均已停用，可在插件与仓库管理页重新启用。'
-                      : '订阅独立的 GitHub 插件仓库或挂载本地开发插件，即可接入漫画、小说与视频扩展源。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13, color: LiquidTokens.muted(context)),
-                ),
-                const SizedBox(height: 18),
-                CupertinoButton.filled(
-                  onPressed: openManager,
-                  child: Text(
-                    state.plugins.isNotEmpty && visiblePlugins.isEmpty
-                        ? '前往插件管理'
-                        : '前往添加仓库 / 安装插件',
-                  ),
-                ),
-              ],
+        child: PluginEmptyStateView(
+          icon: CupertinoIcons.cube_box,
+          title: state.plugins.isEmpty
+              ? '尚未安装任何扩展源插件'
+              : visiblePlugins.isEmpty
+                  ? '当前暂无已启用的插件'
+                  : (normalizedQuery.isNotEmpty || effectiveCategory.isNotEmpty)
+                      ? '未找到匹配的插件'
+                      : '该分类下暂无插件',
+          description: state.plugins.isNotEmpty && visiblePlugins.isEmpty
+              ? '已安装的插件均已停用，可在插件与仓库管理页重新启用。'
+              : '订阅独立的 GitHub 插件仓库或挂载本地开发插件，即可接入漫画、小说与视频扩展源。',
+          padding: EdgeInsets.fromLTRB(28, 28, 28, desktop ? 28 : 112),
+          action: CupertinoButton.filled(
+            borderRadius: BorderRadius.circular(12),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            onPressed: openManager,
+            child: Text(
+              state.plugins.isNotEmpty && visiblePlugins.isEmpty
+                  ? '前往插件管理'
+                  : '前往添加仓库 / 安装插件',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -296,10 +273,10 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
         padding: EdgeInsets.fromLTRB(desktop ? 0 : 16, 4, desktop ? 0 : 16, desktop ? 40 : 112),
         sliver: SliverGrid(
           gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: desktop ? 340 : 480,
+            maxCrossAxisExtent: desktop ? 360 : 480,
             mainAxisSpacing: 12,
             crossAxisSpacing: 12,
-            mainAxisExtent: 118,
+            mainAxisExtent: 128,
           ),
           delegate: SliverChildBuilderDelegate(
             (ctx, idx) {
@@ -334,6 +311,13 @@ class _PluginHubScreenState extends ConsumerState<PluginHubScreen> {
             DesktopPageHeader(
               title: '插件',
               subtitle: '漫画 · 小说 · 视频扩展源中心',
+              badge: visiblePlugins.isNotEmpty
+                  ? PluginBadgePill(
+                      label: '${visiblePlugins.length} 个源',
+                      compact: true,
+                      tint: LiquidTokens.accentStrong(context),
+                    )
+                  : null,
               actions: headerActions,
             )
           else
@@ -381,124 +365,138 @@ class _PluginCard extends StatelessWidget {
     final showCategoryBadge = categoryLabel.isNotEmpty && categoryLabel != typeLabel;
     final pausedReason =
         plugin.compatStatus != PluginCompatStatus.compatible ? '版本不兼容' : null;
+    final isLoggedIn = accountStatus?.loggedIn == true;
+    final isDark = LiquidTokens.isDark(context);
 
-    return GestureDetector(
+    return PluginInteractiveCard(
       onTap: onTap,
-      child: LiquidSolidCard(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: tint.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              alignment: Alignment.center,
-              child: Icon(pluginMediaTypeIcon(m.type), size: 24, color: tint),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          m.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: LiquidTokens.ink(context),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: tint.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          typeLabel,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: tint,
-                          ),
-                        ),
-                      ),
-                      if (showCategoryBadge) ...[
-                        const SizedBox(width: 5),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: LiquidTokens.elevated(context),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            categoryLabel,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: LiquidTokens.muted(context),
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (pausedReason != null) ...[
-                        const SizedBox(width: 5),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: CupertinoColors.destructiveRed.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            pausedReason,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: CupertinoColors.destructiveRed,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    m.description.isNotEmpty ? m.description : m.domains.join(', '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: LiquidTokens.muted(context)),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'v${plugin.version}'
-                    '${m.type == PluginMediaType.mixed ? ' · ${m.effectiveMediaTypes.map(pluginMediaTypeLabel).join('/')}' : ''}'
-                    '${plugin.localDevDir != null ? ' · 本地调试' : ''}'
-                    '${accountStatus?.loggedIn == true ? ' · 已登录' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 10.5, color: LiquidTokens.muted(context)),
-                  ),
+      borderRadius: isDesktopLayout(context) ? 16 : 18,
+      padding: const EdgeInsets.all(14),
+      accentGlowColor: tint,
+      builder: (ctx, hovered) => Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: 50,
+            height: 50,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  tint.withValues(alpha: isDark ? 0.28 : 0.20),
+                  tint.withValues(alpha: isDark ? 0.14 : 0.10),
                 ],
               ),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: tint.withValues(alpha: hovered ? 0.34 : (isDark ? 0.24 : 0.16)),
+                width: 0.9,
+              ),
+              boxShadow: hovered
+                  ? [
+                      BoxShadow(
+                        color: tint.withValues(alpha: 0.22),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ]
+                  : null,
             ),
-            Icon(
+            alignment: Alignment.center,
+            child: Icon(pluginMediaTypeIcon(m.type), size: 24, color: tint),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        m.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: LiquidTokens.ink(ctx),
+                        ),
+                      ),
+                    ),
+                    if (isLoggedIn) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 6.5,
+                        height: 6.5,
+                        decoration: BoxDecoration(
+                          color: isDark ? LiquidTokens.successDark : LiquidTokens.successLight,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ],
+                    if (plugin.localDevDir != null) ...[
+                      const SizedBox(width: 6),
+                      const PluginBadgePill(label: '本地', compact: true),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  m.description.isNotEmpty ? m.description : m.domains.join(', '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.38,
+                    color: LiquidTokens.muted(ctx),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    PluginBadgePill(label: typeLabel, tint: tint, compact: true),
+                    if (showCategoryBadge)
+                      PluginBadgePill(label: categoryLabel, compact: true),
+                    if (pausedReason != null)
+                      PluginBadgePill(
+                        label: pausedReason,
+                        tint: isDark ? LiquidTokens.dangerDark : LiquidTokens.dangerLight,
+                        compact: true,
+                      ),
+                    Text(
+                      'v${plugin.version}',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: 'Consolas',
+                        fontFamilyFallback: const ['Menlo', 'monospace'],
+                        color: LiquidTokens.muted(ctx).withValues(alpha: 0.78),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          AnimatedSlide(
+            duration: const Duration(milliseconds: 160),
+            offset: hovered ? const Offset(0.16, 0) : Offset.zero,
+            child: Icon(
               CupertinoIcons.chevron_right,
-              size: 16,
-              color: LiquidTokens.muted(context).withValues(alpha: 0.6),
+              size: 15,
+              color: hovered
+                  ? tint
+                  : LiquidTokens.muted(ctx).withValues(alpha: 0.45),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
